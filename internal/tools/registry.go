@@ -1,0 +1,206 @@
+package tools
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	agentic "github.com/regularkevvv/agentic"
+	"github.com/ubpat16/coder/internal/approval"
+	"github.com/ubpat16/coder/internal/config"
+	sshclient "github.com/ubpat16/coder/internal/ssh"
+	"github.com/ubpat16/coder/internal/workspace"
+)
+
+type Registry struct {
+	workspace *workspace.Workspace
+	limits    config.LimitsConfig
+	ssh       sshclient.Client
+	approval  *approval.Broker
+	semaphore chan struct{}
+}
+
+func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Broker) *Registry {
+	return &Registry{
+		workspace: w, limits: cfg.Limits,
+		ssh: sshclient.Client{Binary: cfg.SSH.Binary}, approval: broker,
+		semaphore: make(chan struct{}, max(1, cfg.Limits.MaxConcurrentTools)),
+	}
+}
+
+func (r *Registry) Register(agent *agentic.Agent, sshEnabled bool) error {
+	if err := r.addReadTools(agent); err != nil {
+		return err
+	}
+	if err := r.addApprovalTools(agent, sshEnabled); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r *Registry) addReadTools(agent *agentic.Agent) error {
+	if err := addAuto(agent, "list_files", "List files and directories inside the current workspace. Excludes common generated and dependency directories.", func(ctx context.Context, in listFilesInput) (listFilesOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return listFilesOutput{}, err
+		}
+		defer r.release()
+		return r.listFiles(in)
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "search_files", "Search text inside workspace files. Returns matching paths and line numbers; ignores binary and generated files.", func(ctx context.Context, in searchFilesInput) (searchFilesOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return searchFilesOutput{}, err
+		}
+		defer r.release()
+		return r.searchFiles(ctx, in)
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "read_file", "Read a UTF-8 text file within the workspace. Large files are truncated at the configured output limit.", func(ctx context.Context, in readFileInput) (readFileOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return readFileOutput{}, err
+		}
+		defer r.release()
+		return r.readFile(in)
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "git_status", "Show the current Git working tree status. Read-only.", func(ctx context.Context, in emptyInput) (commandOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return commandOutput{}, err
+		}
+		defer r.release()
+		return r.fixedCommand(ctx, "git", "status", "--short", "--branch")
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "git_diff", "Show the current unstaged and staged Git diff. Read-only.", func(ctx context.Context, in gitDiffInput) (commandOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return commandOutput{}, err
+		}
+		defer r.release()
+		args := []string{"diff", "--no-ext-diff", "--no-color"}
+		if in.Staged {
+			args = append(args, "--cached")
+		}
+		if in.Path != "" {
+			path, err := r.workspace.Resolve(in.Path, false)
+			if err != nil {
+				return commandOutput{}, err
+			}
+			rel, _ := filepath.Rel(r.workspace.Root, path)
+			args = append(args, "--", rel)
+		}
+		return r.fixedCommand(ctx, "git", args...)
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error {
+	if err := addApproval(agent, r.approval, "run_command", "Execute a Bash command in the workspace. This runs with the current user's operating-system permissions; approval is required every time.", func(ctx context.Context, in runCommandInput) (commandOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return commandOutput{}, err
+		}
+		defer r.release()
+		return r.runCommand(ctx, in)
+	}); err != nil {
+		return err
+	}
+	if err := addApproval(agent, r.approval, "write_file", "Create or replace a file inside the workspace. Requires user approval.", func(ctx context.Context, in writeFileInput) (fileOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return fileOutput{}, err
+		}
+		defer r.release()
+		return r.writeFile(in)
+	}); err != nil {
+		return err
+	}
+	if err := addApproval(agent, r.approval, "edit_file", "Replace an exact text fragment in a workspace file. Requires user approval.", func(ctx context.Context, in editFileInput) (fileOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return fileOutput{}, err
+		}
+		defer r.release()
+		return r.editFile(in)
+	}); err != nil {
+		return err
+	}
+	if err := addApproval(agent, r.approval, "apply_patch", "Apply a unified Git patch to files inside the workspace. Requires user approval.", func(ctx context.Context, in applyPatchInput) (commandOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return commandOutput{}, err
+		}
+		defer r.release()
+		return r.applyPatch(ctx, in)
+	}); err != nil {
+		return err
+	}
+	if sshEnabled {
+		if err := addApproval(agent, r.approval, "ssh_exec", "Execute a remote command using the system OpenSSH client and the user's SSH configuration. Requires user approval.", func(ctx context.Context, in sshExecInput) (commandOutput, error) {
+			if err := r.acquire(ctx); err != nil {
+				return commandOutput{}, err
+			}
+			defer r.release()
+			return r.sshExec(ctx, in)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func addAuto[I, O any](a *agentic.Agent, name, description string, fn func(context.Context, I) (O, error)) error {
+	tool, handler, err := agentic.ToolWithContext[I, O](name, description, fn)
+	if err != nil {
+		return fmt.Errorf("register tool %s: %w", name, err)
+	}
+	a.AddTool(tool, handler)
+	return nil
+}
+
+func addApproval[I, O any](a *agentic.Agent, broker *approval.Broker, name, description string, fn func(context.Context, I) (O, error)) error {
+	tool, handler, err := agentic.ApprovalTool[I, O](name, description, fn, func(ctx context.Context, call agentic.ToolUse) (bool, error) {
+		return broker.Ask(ctx, call)
+	})
+	if err != nil {
+		return fmt.Errorf("register approval tool %s: %w", name, err)
+	}
+	a.AddTool(tool, handler)
+	return nil
+}
+
+func (r *Registry) acquire(ctx context.Context) error {
+	select {
+	case r.semaphore <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *Registry) release() { <-r.semaphore }
+
+func (r *Registry) runCommand(ctx context.Context, in runCommandInput) (commandOutput, error) {
+	if in.Command == "" {
+		return commandOutput{}, fmt.Errorf("command is required")
+	}
+	timeout := r.limits.CommandTimeoutSeconds
+	if in.TimeoutSeconds > 0 && in.TimeoutSeconds < timeout {
+		timeout = in.TimeoutSeconds
+	}
+	commandCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(commandCtx, "/bin/bash", "-lc", in.Command)
+	cmd.Dir = r.workspace.Root
+	return runProcess(cmd, r.limits.MaxOutputBytes)
+}
+
+func (r *Registry) sshExec(ctx context.Context, in sshExecInput) (commandOutput, error) {
+	commandCtx, cancel := context.WithTimeout(ctx, time.Duration(r.limits.CommandTimeoutSeconds)*time.Second)
+	defer cancel()
+	result, err := r.ssh.Exec(commandCtx, in.Host, in.Command, r.limits.MaxOutputBytes)
+	return commandOutput{Output: result.Output, Truncated: result.Truncated}, err
+}

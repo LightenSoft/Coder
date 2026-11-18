@@ -1,0 +1,33 @@
+[agent]
+name = "coder"
+max_iterations = 30
+planning = "automatic"
+
+[model]
+# lm_studio, ollama, or openai_compatible
+provider = "lm_studio"
+base_url = "http://localhost:1234/v1"
+model = ""
+api_key = "lm-studio"
+
+[workspace]
+root = "."
+approval_policy = "conservative"
+
+[ssh]
+enabled = true
+binary = "ssh"
+
+[sessions]
+directory = "~/.coder/sessions"
+
+[limits]
+command_timeout_seconds = 120
+max_output_bytes = 65536
+max_concurrent_tools = 1
+history_token_budget = 16000
+summary_after_messages = 30
+
+[tui]
+verbose = true
+compact_tool_activity = true

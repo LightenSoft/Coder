@@ -1,0 +1,75 @@
+package tools
+
+type emptyInput struct{}
+
+type listFilesInput struct {
+	Path       string `json:"path,omitempty" description:"Subdirectory relative to the workspace root. Defaults to the root."`
+	MaxEntries int    `json:"max_entries,omitempty" description:"Maximum number of paths to return (1-500). Defaults to 200."`
+}
+
+type listFilesOutput struct {
+	Files     []string `json:"files"`
+	Truncated bool     `json:"truncated"`
+}
+
+type searchFilesInput struct {
+	Query      string `json:"query" description:"Case-insensitive literal text to search for."`
+	Path       string `json:"path,omitempty" description:"Optional subdirectory to search."`
+	MaxResults int    `json:"max_results,omitempty" description:"Maximum matching lines to return (1-200). Defaults to 80."`
+}
+
+type searchFilesOutput struct {
+	Matches   []string `json:"matches"`
+	Truncated bool     `json:"truncated"`
+}
+
+type readFileInput struct {
+	Path string `json:"path" description:"File path relative to the workspace root."`
+}
+
+type readFileOutput struct {
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated"`
+}
+
+type gitDiffInput struct {
+	Staged bool   `json:"staged,omitempty" description:"When true, show the staged diff."`
+	Path   string `json:"path,omitempty" description:"Optional file path to limit the diff."`
+}
+
+type commandOutput struct {
+	Output    string `json:"output"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+type runCommandInput struct {
+	Command        string `json:"command" description:"Bash command to execute in the workspace."`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" description:"Optional shorter timeout. Cannot exceed the configured command timeout."`
+}
+
+type writeFileInput struct {
+	Path    string `json:"path" description:"File path relative to the workspace root."`
+	Content string `json:"content" description:"Complete file content to write."`
+}
+
+type editFileInput struct {
+	Path       string `json:"path" description:"File path relative to the workspace root."`
+	OldText    string `json:"old_text" description:"Exact text that must exist in the file."`
+	NewText    string `json:"new_text" description:"Replacement text."`
+	ReplaceAll bool   `json:"replace_all,omitempty" description:"Replace every occurrence instead of the first."`
+}
+
+type applyPatchInput struct {
+	Patch string `json:"patch" description:"Unified Git diff to apply. Paths must remain within the workspace."`
+}
+
+type sshExecInput struct {
+	Host    string `json:"host" description:"SSH config alias or user@hostname."`
+	Command string `json:"command" description:"Remote command to execute."`
+}
+
+type fileOutput struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}

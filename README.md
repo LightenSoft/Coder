@@ -1,0 +1,216 @@
+# Coder
+
+**Coder** is a local-first, conversational AI software-engineering CLI written in Go. It connects to local model servers (especially LM Studio), understands a project, runs approved shell commands, edits files, and can execute approved commands on SSH hosts configured in OpenSSH.
+
+> **Project status:** initial implementation. The architecture is intentionally split into small packages so the model provider, agent runtime, tools, session store, and terminal UI can evolve independently. Agentic is a pre-1.0 dependency; see [Architecture](docs/ARCHITECTURE.md).
+
+## Features
+
+- **Go + Agentic:** typed tool registration, streamed agent events, structured model/tool orchestration, and history processors.
+- **LM Studio first:** discovers models from `http://localhost:1234/v1/models` and sends chat/tool requests to its OpenAI-compatible API.
+- **Ollama and compatible endpoints:** Ollama's OpenAI-compatible endpoint and configurable OpenAI-compatible servers are supported through the same provider adapter.
+- **Conversational terminal:** Bubble Tea v2 with a multiline input, streamed responses, visible tool activity, and approval prompts.
+- **Shell-first workflow:** Bash is the primary project exploration and engineering interface. Shell commands always require approval.
+- **File tools:** `list_files`, `search_files`, `read_file`, `write_file`, `edit_file`, and `apply_patch`.
+- **SSH:** invokes the system `ssh` binary and reuses `~/.ssh/config`, SSH keys, and your SSH agent.
+- **Conservative approvals:** every shell command, SSH command, and file mutation requires an individual approval.
+- **Workspace-aware filesystem tools:** built-in file operations reject paths outside the selected workspace and reject symlinks that resolve outside it.
+- **Persistent sessions:** append-only JSONL records with Agentic message history; new launch starts a fresh session, and `/resume` restores a previous one.
+- **Layered project instructions:** global, root, nested `AGENTS.md`, and `AGENTS.override.md` instructions.
+- **Hybrid context management:** Agentic summarization and sliding-window processors reduce prompt history while the full history remains in the session log.
+- **Build-first debugging prompt:** asks the agent to establish a language-appropriate build/check baseline before debugging.
+
+## Requirements
+
+- Go **1.27.4** is the pinned toolchain in `go.mod` and CI. Agentic requires Go 1.25.5 or later.
+- macOS or Linux (AMD64 or ARM64).
+- Bash at `/bin/bash`.
+- Git for `git_status`, `git_diff`, and `apply_patch`.
+- OpenSSH client for remote execution (`ssh`).
+- A local model server with a model that supports tool/function calling. LM Studio is the primary target.
+
+## LM Studio setup
+
+1. Install and open LM Studio.
+2. Download and load a chat/instruct model that supports tool calling.
+3. Start the **Local Server** in LM Studio.
+4. Keep the default API base URL: `http://localhost:1234/v1`.
+5. Confirm the model is listed at `http://localhost:1234/v1/models` (or let Coder discover it).
+
+Coder does not download models. The model must already be loaded in LM Studio. Tool/function-calling quality depends on the selected model and its chat template; Coder currently relies on you to select a model and chat template with tool/function-calling support. Model-list metadata alone does not reliably prove that capability.
+
+### Other providers
+
+- **Ollama:** `http://localhost:11434/v1` (OpenAI-compatible endpoint must be enabled by the installed Ollama version).
+- **Other OpenAI-compatible server:** set `provider = "openai_compatible"` and its API base URL in TOML.
+
+The OpenAI-compatible adapter is used for all three provider types. This keeps model configuration separate from the agent and terminal UI.
+
+## Build and run
+
+```bash
+git clone <your-repository-url>
+cd coder
+
+# Build and run the CLI
+go mod download
+go build -o bin/coder ./cmd/coder
+./bin/coder
+```
+
+Run Coder **from the project directory you want it to work in**. On first launch, it probes the default LM Studio and Ollama endpoints, lists discovered models, and asks you to select one. The selected model is saved in `~/.coder/config.toml`.
+
+You can also run it without installing a binary:
+
+```bash
+go run ./cmd/coder
+```
+
+### CLI options
+
+```text
+coder --help
+coder --version
+coder --config /path/to/config.toml
+coder --provider lm_studio --model <model-id>
+coder --provider ollama --model <model-id>
+coder --provider openai_compatible --base-url http://127.0.0.1:8000/v1 --model <model-id>
+coder --select-model
+```
+
+The default configuration path is `~/.coder/config.toml`. An example is in [`configs/coder.example.toml`](configs/coder.example.toml).
+
+## Configuration
+
+```toml
+[agent]
+name = "coder"
+max_iterations = 30
+planning = "automatic"
+
+[model]
+provider = "lm_studio"
+base_url = "http://localhost:1234/v1"
+model = "your-loaded-model-id"
+api_key = "lm-studio"
+
+[workspace]
+root = "."
+approval_policy = "conservative"
+
+[ssh]
+enabled = true
+binary = "ssh"
+
+[sessions]
+directory = "~/.coder/sessions"
+
+[limits]
+command_timeout_seconds = 120
+max_output_bytes = 65536
+max_concurrent_tools = 1
+history_token_budget = 16000
+summary_after_messages = 30
+
+[tui]
+verbose = true
+compact_tool_activity = true
+```
+
+Execution defaults are configurable. The default command timeout is 120 seconds, captured output is capped at 64 KiB, the agent may perform up to 30 iterations per turn, and tool concurrency is one. Command-level timeout overrides can shorten but not extend the configured maximum.
+
+## Terminal interaction
+
+Coder uses a multiline text area. The current key bindings are:
+
+| Key | Action |
+|---|---|
+| `Enter` | Insert a new line |
+| `Ctrl+S` | Submit the prompt or slash command |
+| `Esc` | Interrupt the current agent turn / reject a pending approval |
+| `Ctrl+C` | Interrupt; press again after the turn has stopped to exit |
+| `Ctrl+L` | Clear the visible transcript |
+| `Y` | Approve the pending operation once |
+| `N` | Reject the pending operation |
+| `E` or `Tab` | Expand/collapse approval arguments |
+
+### Slash commands
+
+| Command | Action |
+|---|---|
+| `/help` | List commands |
+| `/model` | Show current and discovered models |
+| `/model lm_studio <model-id>` | Switch to an LM Studio model |
+| `/model ollama <model-id>` | Switch to an Ollama model |
+| `/model openai_compatible <model-id>` | Switch to a model at the configured compatible endpoint |
+| `/new` | Start a fresh conversation |
+| `/resume <session-id>` | Resume a saved conversation |
+| `/sessions` | List saved conversations |
+| `/status` | Show workspace, model, and session |
+| `/approvals` | Explain the current approval policy |
+| `/compact` | Explain active context compaction |
+| `/plan` | Toggle automatic plan prompting for complex tasks |
+| `/review` | Ask the agent to review current Git changes |
+| `/diff` | Ask the agent to inspect the current diff |
+| `/init` | Ask the agent to prepare a repository `AGENTS.md` |
+| `/config` | Show the active configuration path |
+| `/clear` | Clear the visible transcript |
+| `/exit` | Exit Coder |
+
+Launching Coder always creates a new session. Use `/sessions` and `/resume` to continue earlier work.
+
+## Tools and approvals
+
+| Tool | Approval | Notes |
+|---|---|---|
+| `list_files` | Automatic | Lists workspace paths; skips common generated/dependency directories. |
+| `search_files` | Automatic | Case-insensitive literal text search. |
+| `read_file` | Automatic | Reads a workspace text file, capped by output limit. |
+| `git_status` | Automatic | Read-only `git status`. |
+| `git_diff` | Automatic | Read-only `git diff`. |
+| `run_command` | Every invocation | Runs `/bin/bash -lc` in workspace root. |
+| `write_file` | Every invocation | Atomic file replacement within workspace. |
+| `edit_file` | Every invocation | Exact text replacement in a file within workspace. |
+| `apply_patch` | Every invocation | Validates then applies a Git unified patch. |
+| `ssh_exec` | Every invocation | Runs the remote command through OpenSSH. |
+
+The agent is encouraged to use the shell for project work, while dedicated file tools provide explicit, reviewable file operations.
+
+### Important security boundary
+
+The built-in filesystem tools enforce workspace boundaries. **Approved shell commands are not OS-sandboxed:** they execute as your current user and can access anything that user can access. Approval is a user confirmation step, not a security sandbox. Review commands carefully before approving them. SSH commands execute on the remote host with the identity and permissions configured for that host.
+
+Repository contents, model output, shell output, and remote host output are treated as untrusted data. Project instructions can guide coding style, but cannot override Coder's approval rules.
+
+## Sessions and project instructions
+
+Sessions are stored as JSONL under `~/.coder/sessions/<workspace-hash>/`. The JSONL log includes session metadata, prompts, model changes, and serialized Agentic history snapshots.
+
+Instruction files are loaded in this order:
+
+1. `~/.coder/AGENTS.md`, then `~/.coder/AGENTS.override.md` (global)
+2. `<workspace>/AGENTS.md`, then `<workspace>/AGENTS.override.md`
+3. Nested `AGENTS.md` and `AGENTS.override.md`, from shallower to deeper directories; an override is loaded after the regular file at the same level
+
+These instructions inform the agent; they do not grant tool permissions or bypass workspace checks.
+
+## Development
+
+```bash
+make fmt       # gofmt all Go files
+make test      # go test ./...
+make lint      # go vet ./...
+make build     # build ./cmd/coder
+make tidy      # go mod tidy
+```
+
+The project uses GoReleaser configuration for Darwin/Linux AMD64/ARM64 archives. CI runs formatting-independent test, vet, and build checks on Linux and macOS.
+
+Before publishing, replace the placeholder module path `github.com/ubpat16/coder` with the repository's real module path.
+
+## Current scope / follow-ups
+
+- SSH command execution is implemented through OpenSSH. SCP/SFTP file transfer is not included in this first cut.
+- `/model` changes the active engine for the current process; it does not rewrite the saved default model in TOML.
+- OS-level sandboxing for Bash is intentionally not claimed or implemented. The hybrid policy relies on scoped built-in filesystem tools and per-operation command approval.
+- Rich diff rendering and log scrolling are early TUI capabilities; inspect the full working tree diff with your Git tools as needed.
