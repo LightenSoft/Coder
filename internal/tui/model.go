@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -65,6 +66,7 @@ type Model struct {
 	height              int
 	log                 []string
 	streaming           strings.Builder
+	thinking            strings.Builder
 	stream              *agentic.StreamResult
 	turnCtx             context.Context
 	cancelTurn          context.CancelFunc
@@ -107,6 +109,8 @@ var (
 	assistantStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("81"))
 	mutedStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("243"))
 	warningStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214"))
+	progressStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("141")).Italic(true)
+	thinkingStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("135")).Italic(true)
 	borderStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("240")).Padding(0, 1)
 )
 
@@ -174,7 +178,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case streamReadyMsg:
 		if msg.err != nil {
 			m.turnFailed = true
-			m.addLog(warningStyle.Render("Agent error: ") + msg.err.Error())
+			m.reportAgentError("stream initialization", msg.err)
 			return m, m.finishTurn()
 		}
 		m.stream = msg.stream
@@ -393,21 +397,22 @@ func (m *Model) resizeConversation() {
 }
 
 func (m *Model) conversationContent() string {
-	content := strings.Join(m.log, "\n")
-
-	if m.streaming.Len() > 0 {
-		if content != "" {
-			content += "\n"
-		}
-		content += assistantStyle.Render("Coder: ") + m.streaming.String()
-	} else if m.busy {
-		if content != "" {
-			content += "\n"
-		}
-		content += mutedStyle.Render("Thinking / working…")
+	parts := make([]string, 0, len(m.log)+3)
+	if len(m.log) > 0 {
+		parts = append(parts, strings.Join(m.log, "\n"))
 	}
 
-	return content
+	if thinking := strings.TrimSpace(m.thinking.String()); thinking != "" {
+		parts = append(parts, mutedStyle.Render("Coder · thinking")+"\n"+thinkingStyle.Render(thinking))
+	}
+
+	if streaming := strings.TrimSpace(m.streaming.String()); streaming != "" {
+		parts = append(parts, mutedStyle.Render("Coder · working")+"\n"+progressStyle.Render(streaming))
+	} else if m.busy && m.thinking.Len() == 0 {
+		parts = append(parts, mutedStyle.Render("Working…"))
+	}
+
+	return strings.Join(parts, "\n\n")
 }
 
 func (m *Model) syncConversation(followOutput bool) {
@@ -424,9 +429,12 @@ func (m *Model) refreshConversation() {
 
 func (m *Model) submit(prompt string) tea.Cmd {
 	m.resetActivity()
+	m.stream = nil
+	m.turnFailed = false
 	m.busy = true
 	m.started = time.Now()
 	m.streaming.Reset()
+	m.thinking.Reset()
 	m.appendUserTranscript(prompt)
 
 	if m.sessions != nil {
@@ -470,11 +478,20 @@ func (m *Model) history() []agentic.Message {
 func (m *Model) handleStreamEvent(event agentic.StreamEvent) {
 	switch event.Type {
 	case agentic.StreamEventTextDelta:
+		// Keep text and thinking segments in stream order. When text resumes
+		// after a thinking block, commit the thinking block to the transient
+		// display log before rendering the new text segment.
+		m.flushThinking()
 		followOutput := m.conversation.AtBottom()
 		m.streaming.WriteString(event.Delta)
 		m.syncConversation(followOutput)
 
 	case agentic.StreamEventToolCallStart:
+		// Text emitted immediately before a tool call is progress narration,
+		// not the final answer. Keep it visible in this process only; the
+		// persistent transcript is written exclusively by finishTurn.
+		m.flushThinking()
+		m.flushProgressNarration()
 		m.addToolPreview(event.ToolUse)
 
 	case agentic.StreamEventToolCallDelta:
@@ -486,14 +503,21 @@ func (m *Model) handleStreamEvent(event agentic.StreamEvent) {
 		// lifecycle broker. They intentionally never enter the chat transcript.
 
 	case agentic.StreamEventThinkingDelta:
-		// Reasoning content is intentionally not rendered by default.
+		// Thinking deltas are shown as transient UI content. Provider-specific
+		// thinking blocks may remain in Agentic's protocol snapshot when needed
+		// for signed/replayable provider context, but are never written to the
+		// user-visible session transcript. Flush any preceding narration first
+		// so the visible blocks retain the order emitted by the provider.
+		m.flushProgressNarration()
+		m.thinking.WriteString(event.Delta)
+		m.syncConversation(m.conversation.AtBottom())
 
 	case agentic.StreamEventError:
 		m.turnFailed = true
 		if event.Error != nil {
-			m.addLog(warningStyle.Render("Agent error: ") + event.Error.Error())
+			m.reportAgentError("stream", event.Error)
 		} else {
-			m.addLog(warningStyle.Render("Agent error: provider stream failed without an error detail"))
+			m.reportAgentError("stream", fmt.Errorf("provider stream failed without an error detail"))
 		}
 
 	case agentic.StreamEventDone:
@@ -502,18 +526,23 @@ func (m *Model) handleStreamEvent(event agentic.StreamEvent) {
 }
 
 func (m *Model) finishTurn() tea.Cmd {
-	if m.stream != nil {
-		if snapshot, ok := m.stream.Snapshot(); ok {
-			m.historyCache = snapshot.Messages
-			data, err := agentic.NewHistory(snapshot.Messages...).SaveJSON()
+	// Thinking deltas are retained in the current UI session only. They are
+	// intentionally not appended to the session transcript or restored later.
+	m.flushThinking()
 
-			if err == nil && m.sessions != nil {
-				err = m.sessions.SaveHistory(m.sessionID, data)
-			}
+	// A failed or interrupted turn can contain incomplete assistant/tool
+	// protocol messages. Keep the visible partial transcript and Activity
+	// records, but never replace the last known-good LLM history snapshot.
+	if messages, ok := m.successfulHistorySnapshot(); ok {
+		m.historyCache = messages
+		data, err := agentic.NewHistory(messages...).SaveJSON()
 
-			if err != nil {
-				m.addLog(warningStyle.Render("Session persistence error: ") + err.Error())
-			}
+		if err == nil && m.sessions != nil {
+			err = m.sessions.SaveHistory(m.sessionID, data)
+		}
+
+		if err != nil {
+			m.addLog(warningStyle.Render("Session persistence error: ") + err.Error())
 		}
 	}
 
@@ -537,6 +566,7 @@ func (m *Model) finishTurn() tea.Cmd {
 	}
 
 	m.streaming.Reset()
+	m.thinking.Reset()
 
 	if m.cancelTurn != nil {
 		m.cancelTurn()
@@ -559,6 +589,136 @@ func (m *Model) finishTurn() tea.Cmd {
 
 	m.turnFailed = false
 	return nil
+}
+
+func (m *Model) flushProgressNarration() {
+	narration := strings.TrimSpace(m.streaming.String())
+	m.streaming.Reset()
+	if narration == "" {
+		return
+	}
+	m.appendEphemeralBlock("Coder · narration", narration, progressStyle)
+}
+
+func (m *Model) flushThinking() {
+	thinking := strings.TrimSpace(m.thinking.String())
+	m.thinking.Reset()
+	if thinking == "" {
+		return
+	}
+	m.appendEphemeralBlock("Coder · thinking", thinking, thinkingStyle)
+}
+
+func (m *Model) appendEphemeralBlock(label, content string, style lipgloss.Style) {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return
+	}
+
+	rendered, err := renderMarkdown(content, m.width-6)
+	if err != nil || strings.TrimSpace(rendered) == "" {
+		rendered = content
+	}
+	rendered = strings.Trim(rendered, "\n")
+
+	block := mutedStyle.Render(label) + "\n" + style.Render(rendered)
+	if len(m.log) > 0 && m.log[len(m.log)-1] != "" {
+		m.log = append(m.log, "")
+	}
+	m.log = append(m.log, block)
+	m.syncConversation(m.conversation.AtBottom())
+}
+
+func (m *Model) successfulHistorySnapshot() ([]agentic.Message, bool) {
+	if m.turnFailed || m.stream == nil {
+		return nil, false
+	}
+	snapshot, ok := m.stream.Snapshot()
+	if !ok {
+		return nil, false
+	}
+	return sanitizeTransientAssistantContent(snapshot.Messages), true
+}
+
+// sanitizeTransientAssistantContent removes assistant narration from the
+// current turn's persisted model transcript while retaining the final answer,
+// tool-use protocol parts, and provider-managed thinking blocks. Provider
+// thinking blocks may carry signatures required for valid replay; they are
+// therefore kept in Agentic's private protocol history but never in the
+// user-visible session transcript.
+func sanitizeTransientAssistantContent(messages []agentic.Message) []agentic.Message {
+	if len(messages) == 0 {
+		return nil
+	}
+
+	lastUser := -1
+	for i := range messages {
+		if messages[i].Role == agentic.RoleUser {
+			lastUser = i
+		}
+	}
+	if lastUser < 0 {
+		return append([]agentic.Message(nil), messages...)
+	}
+
+	lastAssistant := -1
+	for i := lastUser + 1; i < len(messages); i++ {
+		if messages[i].Role == agentic.RoleAssistant {
+			lastAssistant = i
+		}
+	}
+
+	filtered := make([]agentic.Message, 0, len(messages))
+	for i, message := range messages {
+		if i <= lastUser || message.Role != agentic.RoleAssistant {
+			filtered = append(filtered, message)
+			continue
+		}
+
+		// Only the last assistant message can be the final user-facing answer.
+		// Text attached to tool calls and earlier assistant messages is progress
+		// narration; keep their non-text protocol parts intact.
+		keepText := i == lastAssistant && len(message.GetToolUses()) == 0
+		parts := make([]agentic.Part, 0, len(message.Content))
+		for _, part := range message.Content {
+			if part.Type == agentic.ContentText && !keepText {
+				continue
+			}
+			if part.Type == agentic.ContentThinking && !thinkingPartRequiresReplay(part) {
+				continue
+			}
+			parts = append(parts, part)
+		}
+		if len(parts) > 0 {
+			message.Content = parts
+			filtered = append(filtered, message)
+		}
+	}
+	return filtered
+}
+
+func thinkingPartRequiresReplay(part agentic.Part) bool {
+	if part.Thinking == nil {
+		return false
+	}
+	// Preserve provider-issued replay material (signatures, reasoning-item IDs,
+	// or provider-specific details). Unsigned thinking text is presentation-only
+	// and is deliberately omitted from persisted model history.
+	return part.Thinking.Signature != "" || part.Thinking.ID != "" || len(part.Thinking.ProviderDetails) > 0
+}
+
+func (m *Model) reportAgentError(source string, err error) {
+	if err == nil {
+		return
+	}
+	slog.Error("agent turn failed", "source", source, "session_id", m.sessionID, "error", err)
+	message := strings.Join(strings.Fields(err.Error()), " ")
+	const maxVisibleErrorRunes = 260
+	runes := []rune(message)
+	if len(runes) > maxVisibleErrorRunes {
+		message = string(runes[:maxVisibleErrorRunes]) + "… (full details in ~/.coder/logs/coder.log)"
+	}
+	m.addLog(warningStyle.Render("Agent error: ") + message)
 }
 
 func (m *Model) addLog(line string) {

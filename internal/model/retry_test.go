@@ -199,6 +199,13 @@ func TestReliableModelDoesNotRetryPermanentError(t *testing.T) {
 	}
 }
 
+func TestRetryableProviderErrorDoesNotRetryWrappedEmptyModelError(t *testing.T) {
+	err := fmt.Errorf("%w: 400 Bad Request: No models loaded", errEmptyProviderResponse)
+	if retryableProviderError(err) {
+		t.Fatalf("retryableProviderError(%v) = true, want false", err)
+	}
+}
+
 func TestReliableStreamingModelRetriesBeforeUsableOutput(t *testing.T) {
 	inner := &fakeStreamModel{
 		fakeModel: &fakeModel{},
@@ -392,6 +399,8 @@ func TestRetryableProviderErrorClassification(t *testing.T) {
 		{"Error code: 429 - rate limit exceeded", true},
 		{"request timed out", true},
 		{"provider returned status 401: unauthorized", false},
+		{"400 Bad Request: No models loaded. Please load a model in the developer page", false},
+		{"invalid_request_error: no models loaded", false},
 		{"invalid model", false},
 	}
 	for _, tc := range cases {

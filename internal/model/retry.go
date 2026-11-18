@@ -323,16 +323,6 @@ func retryableProviderError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	if errors.Is(err, errEmptyProviderResponse) {
-		return true
-	}
-	var networkErr net.Error
-	if errors.As(err, &networkErr) {
-		return true
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
 
 	message := strings.ToLower(err.Error())
 	for _, permanent := range []string{
@@ -342,12 +332,23 @@ func retryableProviderError(err error) bool {
 		"status 404", "status code 404", "error code: 404",
 		"status 405", "status code 405", "error code: 405",
 		"status 422", "status code 422", "error code: 422",
-		"bad request", "invalid api key", "invalid_api_key", "unauthorized",
+		"bad request", "invalid_request_error", "invalid api key", "invalid_api_key", "unauthorized",
 		"forbidden", "model not found", "unsupported model", "context length exceeded",
+		"no models loaded", "no model loaded", "please load a model", "model is not loaded",
 	} {
 		if strings.Contains(message, permanent) {
 			return false
 		}
+	}
+	if errors.Is(err, errEmptyProviderResponse) {
+		return true
+	}
+	var networkErr net.Error
+	if errors.As(err, &networkErr) {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
 	}
 	for _, transient := range []string{
 		"empty response", "no usable response", "unexpected eof", "connection reset",

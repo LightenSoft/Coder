@@ -14,6 +14,7 @@ cmd/coder
        ├── internal/session     JSONL session persistence
        ├── internal/instructions layered AGENTS.md discovery
        ├── internal/tools       tool schemas, registration, orchestration
+       ├── internal/websearch   provider-neutral web search/fetch interface and Tavily adapter
        ├── internal/workspace   workspace root and path boundary checks
        └── internal/ssh         OpenSSH client wrapper
 ```
@@ -23,7 +24,8 @@ cmd/coder
 - `cmd/coder` parses flags and calls `app.Run`.
 - `app` wires configuration, discovery, workspace, persistence, approval, agent, and TUI.
 - `agent` depends on `model`, `tools`, `instructions`, `approval`, and `workspace`.
-- `tools` depends on workspace/config/approval/SSH abstractions. It does not import the TUI.
+- `tools` depends on workspace/config/approval/SSH/web-search abstractions. It does not import the TUI.
+- `websearch` owns the provider contract and external search/extraction clients; it does not know about Agentic or the TUI.
 - `tui` depends on the `ChatEngine` interface and approval/activity/session packages. It does not construct model clients.
 - `activity` receives Agentic instrumentation callbacks and publishes presentation events; it does not write to model history or session transcripts.
 - `model` does not know about sessions, tools, or UI state.
@@ -63,6 +65,14 @@ Activity events are presentation telemetry. They flow through `internal/activity
 Approval is per invocation. There is no “approve for session” or “allow list” in this initial version.
 
 Read-only workspace tools do not request approval. File mutations, Bash, and SSH always do.
+
+## Web research provider
+
+When `[web].enabled` is true, the tool registry loads the configured API key from the named environment variable and registers the read-only `web_search` and `web_fetch` tools. The current Tavily adapter uses the provider's Search and Extract endpoints through the provider-neutral `websearch.Provider` interface. The API key is kept in memory and sent as a Bearer token; it is not written to configuration or session history.
+
+Search queries, extracted URLs, and fetched content are sent to Tavily. Fetch accepts public HTTPS URLs and rejects common local/private forms before forwarding them. Since the remote provider performs extraction, local URL checks are defense-in-depth rather than a guarantee about the provider's DNS resolution. Tool lifecycle events flow through the existing Activity instrumentation; search/fetch results remain ordinary Agentic tool results and are not converted into chat transcript records.
+
+See [Web research setup and security](WEB_RESEARCH.md) for configuration, limits, and privacy considerations.
 
 ## Filesystem boundary
 

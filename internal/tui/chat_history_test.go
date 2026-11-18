@@ -110,3 +110,19 @@ func TestRestoreLegacyTranscriptUsesAgenticHistoryWithoutToolProtocol(t *testing
 		t.Fatalf("Agentic tool protocol leaked into visible chat transcript: %s", transcript)
 	}
 }
+
+func TestFailedTurnDoesNotExposeHistorySnapshotForPersistence(t *testing.T) {
+	previous := []agentic.Message{agentic.NewTextMessage(agentic.RoleUser, "last successful prompt")}
+	m := &Model{turnFailed: true, historyCache: previous}
+
+	messages, ok := m.successfulHistorySnapshot()
+	if ok {
+		t.Fatal("failed turn returned a snapshot eligible for persistence")
+	}
+	if messages != nil {
+		t.Fatalf("failed turn snapshot = %#v, want nil", messages)
+	}
+	if len(m.historyCache) != 1 || m.historyCache[0].GetTextContent() != "last successful prompt" {
+		t.Fatal("failed turn replaced the last known-good in-memory history")
+	}
+}

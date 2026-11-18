@@ -47,6 +47,10 @@ func DiscoverEndpoint(ctx context.Context, baseURL string, timeout time.Duration
 }
 
 func listModels(ctx context.Context, client *http.Client, baseURL string) ([]string, error) {
+	return listModelsWithAPIKey(ctx, client, baseURL, "")
+}
+
+func listModelsWithAPIKey(ctx context.Context, client *http.Client, baseURL, apiKey string) ([]string, error) {
 	parsed, err := url.Parse(strings.TrimRight(baseURL, "/") + "/models")
 	if err != nil {
 		return nil, fmt.Errorf("invalid model endpoint: %w", err)
@@ -58,6 +62,10 @@ func listModels(ctx context.Context, client *http.Client, baseURL string) ([]str
 	if err != nil {
 		return nil, err
 	}
+	if apiKey = strings.TrimSpace(apiKey); apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

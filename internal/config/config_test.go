@@ -66,3 +66,39 @@ func TestValidateModelRequestTimeoutBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultWebConfigIsDisabledAndValid(t *testing.T) {
+	cfg := Default()
+	if cfg.Web.Enabled {
+		t.Fatal("web tools should be disabled by default")
+	}
+	if cfg.Web.Provider != "tavily" || cfg.Web.APIKeyEnv != "TAVILY_API_KEY" {
+		t.Fatalf("default web provider configuration = %+v", cfg.Web)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Default() config should validate: %v", err)
+	}
+}
+
+func TestValidateWebConfigBounds(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{"provider", func(c *Config) { c.Web.Provider = "unknown" }},
+		{"api key env", func(c *Config) { c.Web.APIKeyEnv = "BAD-NAME" }},
+		{"search depth", func(c *Config) { c.Web.SearchDepth = "deepest" }},
+		{"max results", func(c *Config) { c.Web.MaxResults = 11 }},
+		{"timeout", func(c *Config) { c.Web.RequestTimeoutSeconds = 121 }},
+		{"content bytes", func(c *Config) { c.Web.MaxContentBytes = 512 }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			tc.mutate(&cfg)
+			if err := cfg.Validate(); err == nil {
+				t.Fatal("Validate() succeeded, want error")
+			}
+		})
+	}
+}

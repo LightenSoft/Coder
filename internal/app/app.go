@@ -33,6 +33,18 @@ type Options struct {
 }
 
 func Run(ctx context.Context, opts Options) error {
+	restoreLogging, err := configureLogging()
+	if err != nil {
+		return fmt.Errorf("configure file logging: %w", err)
+	}
+	defer func() {
+		if closeErr := restoreLogging(); closeErr != nil {
+			// The interactive session has ended; the default logger is restored,
+			// so this cleanup diagnostic cannot interfere with the TUI.
+			fmt.Fprintln(os.Stderr, "coder: close log file:", closeErr)
+		}
+	}()
+
 	cfg, configPath, err := loadConfig(opts.ConfigPath)
 	if err != nil {
 		return err
@@ -77,7 +89,7 @@ func Run(ctx context.Context, opts Options) error {
 	activityBroker := activity.NewBroker()
 	engine, err := agent.New(cfg, w, broker, activityBroker)
 	if err != nil {
-		return fmt.Errorf("connect to model %q at %s: %w\n\nCheck that the model server is running, the model is loaded, and the configured model ID is correct", cfg.Model.Model, cfg.Model.BaseURL, err)
+		return fmt.Errorf("initialize agent with model %q at %s: %w\n\nCheck that the model server is running, the model is loaded, the configured model ID is correct, and any enabled tool integrations are configured", cfg.Model.Model, cfg.Model.BaseURL, err)
 	}
 
 	switcher := func(provider, modelID string) (tui.ChatEngine, error) {

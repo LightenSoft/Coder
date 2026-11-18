@@ -21,6 +21,7 @@ type Config struct {
 	Sessions  SessionsConfig  `toml:"sessions"`
 	Limits    LimitsConfig    `toml:"limits"`
 	TUI       TUIConfig       `toml:"tui"`
+	Web       WebConfig       `toml:"web"`
 }
 
 type AgentConfig struct {
@@ -64,6 +65,16 @@ type TUIConfig struct {
 	CompactToolActivity bool `toml:"compact_tool_activity"`
 }
 
+type WebConfig struct {
+	Enabled               bool   `toml:"enabled"`
+	Provider              string `toml:"provider"`
+	APIKeyEnv             string `toml:"api_key_env"`
+	SearchDepth           string `toml:"search_depth"`
+	MaxResults            int    `toml:"max_results"`
+	RequestTimeoutSeconds int    `toml:"request_timeout_seconds"`
+	MaxContentBytes       int    `toml:"max_content_bytes"`
+}
+
 func Default() Config {
 	return Config{
 		Agent: AgentConfig{Name: "coder", MaxIterations: 30, Planning: "automatic"},
@@ -79,6 +90,11 @@ func Default() Config {
 			MaxConcurrentTools: 1, HistoryTokenBudget: 16000, SummaryAfterMessages: 30,
 		},
 		TUI: TUIConfig{Verbose: true, CompactToolActivity: true},
+		Web: WebConfig{
+			Enabled: false, Provider: "tavily", APIKeyEnv: "TAVILY_API_KEY",
+			SearchDepth: "basic", MaxResults: 5, RequestTimeoutSeconds: 30,
+			MaxContentBytes: 32 * 1024,
+		},
 	}
 }
 
@@ -133,6 +149,24 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.HistoryTokenBudget < 1000 || c.Limits.SummaryAfterMessages < 2 {
 		return fmt.Errorf("history limits are too small")
+	}
+	if c.Web.Provider != "tavily" {
+		return fmt.Errorf("web.provider must be tavily in this release")
+	}
+	if !validEnvName(c.Web.APIKeyEnv) {
+		return fmt.Errorf("web.api_key_env must be a valid environment variable name")
+	}
+	if c.Web.SearchDepth != "basic" && c.Web.SearchDepth != "advanced" && c.Web.SearchDepth != "fast" && c.Web.SearchDepth != "ultra-fast" {
+		return fmt.Errorf("web.search_depth must be basic, advanced, fast, or ultra-fast")
+	}
+	if c.Web.MaxResults < 1 || c.Web.MaxResults > 10 {
+		return fmt.Errorf("web.max_results must be between 1 and 10")
+	}
+	if c.Web.RequestTimeoutSeconds < 1 || c.Web.RequestTimeoutSeconds > 120 {
+		return fmt.Errorf("web.request_timeout_seconds must be between 1 and 120")
+	}
+	if c.Web.MaxContentBytes < 1024 || c.Web.MaxContentBytes > 256*1024 {
+		return fmt.Errorf("web.max_content_bytes must be between 1024 and 262144")
 	}
 	if c.SSH.Binary == "" {
 		return fmt.Errorf("ssh.binary must not be empty")
@@ -221,4 +255,17 @@ func Save(path string, cfg Config) error {
 		return fmt.Errorf("replace config: %w", err)
 	}
 	return nil
+}
+
+func validEnvName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || r == '_' || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
 }

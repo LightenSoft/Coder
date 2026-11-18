@@ -73,3 +73,15 @@ type fileOutput struct {
 	Path    string `json:"path"`
 	Message string `json:"message"`
 }
+
+type webSearchInput struct {
+	Query      string `json:"query" description:"Search the public web for current information. Keep the query concise and specific (maximum 400 characters)."`
+	Topic      string `json:"topic,omitempty" description:"Search topic: general, news, or finance. Defaults to general." enum:"general,news,finance"`
+	TimeRange  string `json:"time_range,omitempty" description:"Optional freshness filter: day, week, month, or year." enum:"day,week,month,year"`
+	MaxResults int    `json:"max_results,omitempty" description:"Maximum results to return, up to the configured Coder limit (1-10)."`
+}
+
+type webFetchInput struct {
+	URL   string `json:"url" description:"Public HTTPS URL of a webpage to retrieve as Markdown. Local, private, non-HTTPS and credential-bearing URLs are rejected."`
+	Query string `json:"query,omitempty" description:"Optional focus query used to prioritize relevant page content."`
+}

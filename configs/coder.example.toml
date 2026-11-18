@@ -31,3 +31,14 @@ summary_after_messages = 30
 [tui]
 verbose = true
 compact_tool_activity = true
+
+[web]
+# Enable web research tools. The Tavily key is read from TAVILY_API_KEY in the process environment.
+enabled = true
+provider = "tavily"
+api_key_env = "tvly-4ZR2NI-ybabInweSC9MEim5pYf1XBO8H47fFsudjagB585USK"
+# basic, fast, advanced, or ultra-fast
+search_depth = "basic"
+max_results = 5
+request_timeout_seconds = 30
+max_content_bytes = 32768

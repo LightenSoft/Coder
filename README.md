@@ -12,6 +12,7 @@
 - **Conversational terminal:** Bubble Tea v2 with a multiline input, streamed responses, Glamour-rendered Markdown replies, visible tool activity, and approval prompts.
 - **Shell-first workflow:** Bash is the primary project exploration and engineering interface. Shell commands always require approval.
 - **File tools:** `list_files`, `search_files`, `read_file`, `write_file`, `edit_file`, and `apply_patch`.
+- **Web research (optional):** provider-backed `web_search` and `web_fetch` tools using Tavily, independent of the selected LLM provider. Results appear in the Activity panel and include source URLs.
 - **SSH:** invokes the system `ssh` binary and reuses `~/.ssh/config`, SSH keys, and your SSH agent.
 - **Conservative approvals:** every shell command, SSH command, and file mutation requires an individual approval.
 - **Workspace-aware filesystem tools:** built-in file operations reject paths outside the selected workspace and reject symlinks that resolve outside it.
@@ -117,6 +118,15 @@ summary_after_messages = 30
 [tui]
 verbose = true
 compact_tool_activity = true
+
+[web]
+enabled = false
+provider = "tavily"
+api_key_env = "TAVILY_API_KEY"
+search_depth = "basic" # basic, fast, advanced, ultra-fast
+max_results = 5 # 1-10
+request_timeout_seconds = 30 # 1-120
+max_content_bytes = 32768 # 1 KiB-256 KiB
 ```
 
 Execution defaults are configurable. The default command timeout is 120 seconds, captured output is capped at 64 KiB, the agent may perform up to 30 iterations per turn, and tool concurrency is one. Command-level timeout overrides can shorten but not extend the configured maximum.
@@ -165,6 +175,8 @@ Launching Coder always creates a new session. Use `/sessions` and `/resume` to c
 
 ## Tools and approvals
 
+See [Web research setup and security](docs/WEB_RESEARCH.md) to enable internet search and page retrieval.
+
 | Tool | Approval | Notes |
 |---|---|---|
 | `list_files` | Automatic | Lists workspace paths; skips common generated/dependency directories. |
@@ -172,6 +184,8 @@ Launching Coder always creates a new session. Use `/sessions` and `/resume` to c
 | `read_file` | Automatic | Reads a workspace text file, capped by output limit. |
 | `git_status` | Automatic | Read-only `git status`. |
 | `git_diff` | Automatic | Read-only `git diff`. |
+| `web_search` | Automatic | Searches public web results through the configured search provider. Optional; enabled in `[web]`. |
+| `web_fetch` | Automatic | Retrieves Markdown for a public HTTPS URL through the configured provider. Optional; enabled in `[web]`. |
 | `run_command` | Every invocation | Runs `/bin/bash -lc` in workspace root. |
 | `write_file` | Every invocation | Atomic file replacement within workspace. |
 | `edit_file` | Every invocation | Exact text replacement in a file within workspace. |
@@ -218,3 +232,15 @@ Before publishing, replace the placeholder module path `github.com/ubpat16/coder
 - `/model` changes the active engine for the current process; it does not rewrite the saved default model in TOML.
 - OS-level sandboxing for Bash is intentionally not claimed or implemented. The hybrid policy relies on scoped built-in filesystem tools and per-operation command approval.
 - Rich diff rendering and log scrolling are early TUI capabilities; inspect the full working tree diff with your Git tools as needed.
+
+## Diagnostics and local model readiness
+
+Coder writes application diagnostics to `~/.coder/logs/coder.log` while the TUI is running. Standard-library `log` and `log/slog` output is routed to this file so terminal logs do not corrupt Bubble Tea's full-screen interface. The log directory is owner-only (`0700`) and the log file is owner-only (`0600`); on startup, a single backup is retained when the existing log is already at least 10 MiB.
+
+Before each agent turn, Coder checks the configured LM Studio model through the OpenAI-compatible `GET /v1/models` endpoint. If the server is unreachable, has no available models, or does not list the configured model, Coder stops before the agent can invoke tools and shows actionable loading guidance.
+
+## Live narration and thinking
+
+During an active run, Coder displays assistant narration and provider thinking deltas as transient, visually distinct conversation blocks. Text emitted before a tool call is treated as narration; it remains visible in the current TUI process but is not written to the user-visible session transcript. The final assistant answer is persisted normally. Transient blocks are not reconstructed when a session is resumed.
+
+Unsigned thinking content is removed from new persisted Agentic history snapshots. Provider-issued thinking blocks that include replay material (a signature, reasoning-item ID, or provider-specific details) are retained in the private Agentic protocol history when required to make subsequent provider requests valid. These protocol blocks are not rendered as saved chat messages. Tool-call and tool-result protocol messages remain intact.

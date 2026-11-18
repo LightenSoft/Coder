@@ -40,6 +40,7 @@ func (m *Model) restoreSession(id string) error {
 	m.pending = nil
 	m.approvalQueue = nil
 	m.streaming.Reset()
+	m.thinking.Reset()
 	m.stream = nil
 	m.turnCtx = nil
 	m.cancelTurn = nil
@@ -142,7 +143,7 @@ func (m *Model) renderAssistantLines(content string, partial bool) []string {
 		rendered = content
 	}
 	lines := []string{label}
-	lines = append(lines, strings.Split(strings.TrimRight(rendered, "\n"), "\n")...)
+	lines = append(lines, strings.Split(strings.Trim(rendered, "\n"), "\n")...)
 	return lines
 }
 

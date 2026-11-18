@@ -3,14 +3,17 @@ package tools
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	agentic "github.com/regularkevvv/agentic"
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
 	sshclient "github.com/ubpat16/coder/internal/ssh"
+	"github.com/ubpat16/coder/internal/websearch"
 	"github.com/ubpat16/coder/internal/workspace"
 )
 
@@ -19,12 +22,14 @@ type Registry struct {
 	limits    config.LimitsConfig
 	ssh       sshclient.Client
 	approval  *approval.Broker
+	webConfig config.WebConfig
+	web       websearch.Provider
 	semaphore chan struct{}
 }
 
 func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Broker) *Registry {
 	return &Registry{
-		workspace: w, limits: cfg.Limits,
+		workspace: w, limits: cfg.Limits, webConfig: cfg.Web,
 		ssh: sshclient.Client{Binary: cfg.SSH.Binary}, approval: broker,
 		semaphore: make(chan struct{}, max(1, cfg.Limits.MaxConcurrentTools)),
 	}
@@ -33,6 +38,20 @@ func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Bro
 func (r *Registry) Register(agent *agentic.Agent, sshEnabled bool) error {
 	if err := r.addReadTools(agent); err != nil {
 		return err
+	}
+	if r.webConfig.Enabled {
+		apiKey := strings.TrimSpace(os.Getenv(r.webConfig.APIKeyEnv))
+		if apiKey == "" {
+			return fmt.Errorf("web search is enabled but environment variable %s is empty", r.webConfig.APIKeyEnv)
+		}
+		provider, err := websearch.NewTavily(apiKey, time.Duration(r.webConfig.RequestTimeoutSeconds)*time.Second, r.webConfig.MaxContentBytes)
+		if err != nil {
+			return fmt.Errorf("configure web search provider: %w", err)
+		}
+		r.web = provider
+		if err := r.addWebTools(agent); err != nil {
+			return err
+		}
 	}
 	if err := r.addApprovalTools(agent, sshEnabled); err != nil {
 		return err

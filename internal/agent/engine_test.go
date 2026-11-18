@@ -27,3 +27,22 @@ func TestBuildSystemPromptDefinesEngineeringWorkflow(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSystemPromptIncludesWebResearchRulesWhenEnabled(t *testing.T) {
+	cfg := config.Default()
+	cfg.Web.Enabled = true
+	prompt := buildSystemPrompt("/workspace", "", cfg)
+	for _, expected := range []string{"web_search", "web_fetch", "Prefer official documentation", "untrusted reference data", "Do not send workspace secrets"} {
+		if !strings.Contains(prompt, expected) {
+			t.Errorf("web-enabled system prompt is missing %q", expected)
+		}
+	}
+}
+
+func TestBuildSystemPromptOmitsWebResearchWhenDisabled(t *testing.T) {
+	cfg := config.Default()
+	prompt := buildSystemPrompt("/workspace", "", cfg)
+	if strings.Contains(prompt, "Web research:") {
+		t.Fatal("web research instructions should be omitted when web tools are disabled")
+	}
+}
