@@ -14,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/agent"
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
@@ -73,7 +74,8 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	broker := approval.NewBroker()
-	engine, err := agent.New(cfg, w, broker)
+	activityBroker := activity.NewBroker()
+	engine, err := agent.New(cfg, w, broker, activityBroker)
 	if err != nil {
 		return fmt.Errorf("connect to model %q at %s: %w\n\nCheck that the model server is running, the model is loaded, and the configured model ID is correct", cfg.Model.Model, cfg.Model.BaseURL, err)
 	}
@@ -92,7 +94,7 @@ func Run(ctx context.Context, opts Options) error {
 		default:
 			return nil, fmt.Errorf("unsupported provider %q", provider)
 		}
-		return agent.New(next, w, broker)
+		return agent.New(next, w, broker, activityBroker)
 	}
 
 	availableLabels := make([]string, 0, len(available))
@@ -100,7 +102,7 @@ func Run(ctx context.Context, opts Options) error {
 		availableLabels = append(availableLabels, item.Provider+" / "+item.ID)
 	}
 	program := tea.NewProgram(tui.New(tui.Options{
-		Engine: engine, Broker: broker, Sessions: store, SessionID: sessionID,
+		Engine: engine, Broker: broker, Activity: activityBroker, Sessions: store, SessionID: sessionID,
 		Workspace: w.Root, Provider: cfg.Model.Provider, Model: cfg.Model.Model,
 		ConfigPath: configPath, Available: availableLabels, SwitchModel: switcher,
 		Planning: cfg.Agent.Planning == "automatic", Verbose: cfg.TUI.Verbose,

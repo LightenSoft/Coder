@@ -31,8 +31,12 @@ func TestResolveAllowsWorkspaceFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != name {
-		t.Fatalf("got %q, want %q", got, name)
+	want, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		t.Fatalf("resolve expected path: %v", err)
+	}
+	if got != want {
+		t.Fatalf("got %q, want canonical path %q", got, want)
 	}
 }
 

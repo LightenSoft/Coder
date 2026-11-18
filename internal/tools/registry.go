@@ -153,11 +153,11 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 }
 
 func addAuto[I, O any](a *agentic.Agent, name, description string, fn func(context.Context, I) (O, error)) error {
-	tool, handler, err := agentic.ToolWithContext[I, O](name, description, fn)
+	tool, registeredHandler, err := agentic.ToolWithContext[I, O](name, description, fn)
 	if err != nil {
 		return fmt.Errorf("register tool %s: %w", name, err)
 	}
-	a.AddTool(tool, handler)
+	a.AddTool(tool, registeredHandler)
 	return nil
 }
 

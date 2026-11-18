@@ -4,11 +4,11 @@ max_iterations = 30
 planning = "automatic"
 
 [model]
-# lm_studio, ollama, or openai_compatible
 provider = "lm_studio"
 base_url = "http://localhost:1234/v1"
 model = ""
 api_key = "lm-studio"
+request_timeout_seconds = 600
 
 [workspace]
 root = "."

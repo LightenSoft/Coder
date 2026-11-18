@@ -30,10 +30,11 @@ type AgentConfig struct {
 }
 
 type ModelConfig struct {
-	Provider string `toml:"provider"`
-	BaseURL  string `toml:"base_url"`
-	Model    string `toml:"model"`
-	APIKey   string `toml:"api_key"`
+	Provider              string `toml:"provider"`
+	BaseURL               string `toml:"base_url"`
+	Model                 string `toml:"model"`
+	APIKey                string `toml:"api_key"`
+	RequestTimeoutSeconds int    `toml:"request_timeout_seconds"`
 }
 
 type WorkspaceConfig struct {
@@ -68,7 +69,7 @@ func Default() Config {
 		Agent: AgentConfig{Name: "coder", MaxIterations: 30, Planning: "automatic"},
 		Model: ModelConfig{
 			Provider: "lm_studio", BaseURL: "http://localhost:1234/v1",
-			APIKey: "lm-studio",
+			APIKey: "lm-studio", RequestTimeoutSeconds: 600,
 		},
 		Workspace: WorkspaceConfig{Root: ".", ApprovalPolicy: "conservative"},
 		SSH:       SSHConfig{Enabled: true, Binary: "ssh"},
@@ -118,6 +119,9 @@ func (c Config) Validate() error {
 	}
 	if c.Model.Provider == "" {
 		return fmt.Errorf("model.provider is required")
+	}
+	if c.Model.RequestTimeoutSeconds < 1 || c.Model.RequestTimeoutSeconds > 3600 {
+		return fmt.Errorf("model.request_timeout_seconds must be between 1 and 3600")
 	}
 	switch c.Model.Provider {
 	case "lm_studio", "ollama", "openai_compatible":

@@ -10,6 +10,7 @@ cmd/coder
        ├── internal/agent       Agentic runtime, prompts, history processors
        ├── internal/tui         Bubble Tea state machine and interaction
        ├── internal/approval    approval request/reply broker
+       ├── internal/activity    presentation-only tool lifecycle events
        ├── internal/session     JSONL session persistence
        ├── internal/instructions layered AGENTS.md discovery
        ├── internal/tools       tool schemas, registration, orchestration
@@ -23,7 +24,8 @@ cmd/coder
 - `app` wires configuration, discovery, workspace, persistence, approval, agent, and TUI.
 - `agent` depends on `model`, `tools`, `instructions`, `approval`, and `workspace`.
 - `tools` depends on workspace/config/approval/SSH abstractions. It does not import the TUI.
-- `tui` depends on the `ChatEngine` interface and approval/session packages. It does not construct model clients.
+- `tui` depends on the `ChatEngine` interface and approval/activity/session packages. It does not construct model clients.
+- `activity` receives Agentic instrumentation callbacks and publishes presentation events; it does not write to model history or session transcripts.
 - `model` does not know about sessions, tools, or UI state.
 
 This keeps provider switches and TUI changes from leaking into the tool implementation.
@@ -46,14 +48,17 @@ The model server receives the prompts, project context, and tool results that Co
 
 History processing combines summarization with a sliding-window token budget. The JSONL session store retains the most recent full Agentic history snapshot, so compaction of model context does not remove the saved transcript.
 
-## Tool and approval lifecycle
+## Tool, approval, and Activity lifecycle
 
-1. Agentic emits a tool request.
-2. An approval-gated tool sends an `approval.Request` through the broker.
-3. Bubble Tea displays the tool name and structured arguments.
+1. Agentic emits a tool-call preview while streaming the assistant response.
+2. An approval-gated tool sends an `approval.Request` through the approval broker.
+3. Bubble Tea displays the tool name and structured arguments in the approval prompt and Activity panel.
 4. The user approves or rejects that specific request.
-5. The tool handler executes only after approval.
-6. Tool output or error is returned to Agentic.
+5. When Agentic admits the tool handler, its `WithInstrumentation` callback publishes a started event to the Activity broker.
+6. The instrumentation span publishes the completed, failed, or suspended result when the handler returns.
+7. Tool output or error is returned to Agentic and remains in the Agentic protocol history where required by the model.
+
+Activity events are presentation telemetry. They flow through `internal/activity` into the TUI's separate Activity state and are never appended to the user/assistant transcript or Agentic message history. The Activity panel is independently expandable and scrollable; failed tools automatically reveal their details. Tool arguments and results are bounded and common credential fields are redacted before display.
 
 Approval is per invocation. There is no “approve for session” or “allow list” in this initial version.
 
@@ -65,9 +70,11 @@ Read-only workspace tools do not request approval. File mutations, Bash, and SSH
 
 This boundary only applies to Coder's built-in filesystem tools. Approved Bash commands run as the current user and are not sandboxed by Coder. That limitation is explicitly disclosed in the CLI documentation and tool descriptions.
 
-## Session format
+## Session format and restoration
 
-Each session is an append-only JSONL file. Individual records contain a type, session ID, timestamp, workspace, and optional prompt/model/history payload. The history record embeds Agentic's serialized message history. The store partitions sessions by a short SHA-256 digest of the canonical workspace path.
+Each session is an append-only JSONL file. User and assistant display messages are persisted as ordered `user` and `assistant` transcript records. The session metadata record declares the transcript version so older sessions can fall back to the visible user/assistant text available in their saved Agentic history. Agentic protocol history is stored separately as a `history` record and is restored independently for the next model turn. This preserves tool-use/result messages needed by Agentic without rendering them as chat messages.
+
+Activity events are intentionally ephemeral presentation state: they are not persisted as chat records and are not injected into Agentic history. Resuming a session restores the visible transcript and model protocol history independently. The store partitions sessions by a short SHA-256 digest of the canonical workspace path.
 
 ## Maintainability rules
 

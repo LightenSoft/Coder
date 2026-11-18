@@ -9,7 +9,7 @@
 - **Go + Agentic:** typed tool registration, streamed agent events, structured model/tool orchestration, and history processors.
 - **LM Studio first:** discovers models from `http://localhost:1234/v1/models` and sends chat/tool requests to its OpenAI-compatible API.
 - **Ollama and compatible endpoints:** Ollama's OpenAI-compatible endpoint and configurable OpenAI-compatible servers are supported through the same provider adapter.
-- **Conversational terminal:** Bubble Tea v2 with a multiline input, streamed responses, visible tool activity, and approval prompts.
+- **Conversational terminal:** Bubble Tea v2 with a multiline input, streamed responses, Glamour-rendered Markdown replies, visible tool activity, and approval prompts.
 - **Shell-first workflow:** Bash is the primary project exploration and engineering interface. Shell commands always require approval.
 - **File tools:** `list_files`, `search_files`, `read_file`, `write_file`, `edit_file`, and `apply_patch`.
 - **SSH:** invokes the system `ssh` binary and reuses `~/.ssh/config`, SSH keys, and your SSH agent.
@@ -18,7 +18,8 @@
 - **Persistent sessions:** append-only JSONL records with Agentic message history; new launch starts a fresh session, and `/resume` restores a previous one.
 - **Layered project instructions:** global, root, nested `AGENTS.md`, and `AGENTS.override.md` instructions.
 - **Hybrid context management:** Agentic summarization and sliding-window processors reduce prompt history while the full history remains in the session log.
-- **Build-first debugging prompt:** asks the agent to establish a language-appropriate build/check baseline before debugging.
+- **Provider resilience:** up to two bounded retries (three attempts total) with backoff for transient and empty model responses; streaming retries stop once text or a tool call has been emitted, preventing replayed tool execution.
+- **Engineering workflow:** inspect, establish a baseline, plan, implement, build/test, review the diff, and report only verified results.
 
 ## Requirements
 
@@ -93,6 +94,7 @@ provider = "lm_studio"
 base_url = "http://localhost:1234/v1"
 model = "your-loaded-model-id"
 api_key = "lm-studio"
+request_timeout_seconds = 600 # 1-3600 seconds, per model request including retries
 
 [workspace]
 root = "."
@@ -120,6 +122,8 @@ compact_tool_activity = true
 Execution defaults are configurable. The default command timeout is 120 seconds, captured output is capped at 64 KiB, the agent may perform up to 30 iterations per turn, and tool concurrency is one. Command-level timeout overrides can shorten but not extend the configured maximum.
 
 ## Terminal interaction
+
+Completed assistant responses are rendered as terminal Markdown using [Glamour](https://github.com/charmbracelet/glamour), including headings, emphasis, lists, tables, links, and syntax-highlighted code blocks. Tokens remain unformatted while streaming and are rendered once the response completes.
 
 Coder uses a multiline text area. The current key bindings are:
 

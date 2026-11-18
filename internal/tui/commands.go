@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	agentic "github.com/regularkevvv/agentic"
 )
 
 func (m *Model) handleCommand(line string) tea.Cmd {
@@ -17,7 +16,7 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	args := parts[1:]
 	switch command {
 	case "help":
-		m.addLog("Commands: /help /model /new /resume <id> /sessions /status /approvals /compact /plan /review /diff /init /config /clear /exit")
+		m.addLog("Commands: /help /model /new /resume <id> /sessions /status /approvals /activity /compact /plan /review /diff /init /config /clear /exit")
 	case "status":
 		m.addLog(fmt.Sprintf("Workspace: %s | Model: %s/%s | Session: %s | Iterations: configured in TOML", m.workspace, m.provider, m.modelName, m.sessionID))
 	case "approvals":
@@ -52,7 +51,10 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 			return nil
 		}
 		m.sessionID, m.historyCache = id, nil
+		m.log = nil
+		m.resetActivity()
 		m.addLog("Started fresh session " + shortID(id))
+		m.refreshConversation()
 	case "sessions":
 		summaries, err := m.sessions.List()
 		if err != nil {
@@ -69,26 +71,17 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 		}
 		m.addLog("Use /resume <session-id> to continue one.")
 	case "resume":
+		if m.busy || m.pending != nil || len(m.approvalQueue) > 0 {
+			m.addLog("Cannot resume another session while a turn or approval is active. Interrupt or finish the current turn first.")
+			return nil
+		}
 		if len(args) != 1 {
 			m.addLog("Usage: /resume <session-id>")
 			return nil
 		}
-		data, err := m.sessions.LoadHistory(args[0])
-		if err != nil {
+		if err := m.restoreSession(args[0]); err != nil {
 			m.addLog("Could not resume session: " + err.Error())
-			return nil
 		}
-		if len(data) == 0 {
-			m.addLog("That session has no saved Agentic history.")
-			return nil
-		}
-		history, err := agentic.LoadHistory(data)
-		if err != nil {
-			m.addLog("Invalid session history: " + err.Error())
-			return nil
-		}
-		m.sessionID, m.historyCache = args[0], history.Messages
-		m.addLog("Resumed session " + shortID(args[0]))
 	case "compact":
 		m.addLog("Hybrid context compaction is enabled. Older messages are summarized by Agentic when the conversation grows; the complete transcript remains in JSONL.")
 	case "plan":
@@ -103,8 +96,13 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	case "config":
 		m.addLog("Configuration file: " + m.configPath)
 		m.addLog("Edit this TOML file to set a default provider, endpoint, model and execution limits.")
+	case "activity":
+		m.activityOpen = !m.activityOpen
+		m.refreshActivityViewport(true)
+		m.resizeConversation()
 	case "clear":
 		m.log = nil
+		m.refreshConversation()
 	case "exit", "quit":
 		return tea.Quit
 	default:

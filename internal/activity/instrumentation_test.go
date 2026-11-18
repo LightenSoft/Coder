@@ -1,0 +1,84 @@
+package activity
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	agentic "github.com/regularkevvv/agentic"
+)
+
+var _ agentic.Instrumentation = (*Instrumentation)(nil)
+
+func TestInstrumentationPublishesToolLifecycleWithoutMutatingCall(t *testing.T) {
+	broker := NewBroker()
+	instrumentation := NewInstrumentation(broker)
+	call := agentic.ToolUse{
+		ID:   "call-123",
+		Name: "read_file",
+		Input: map[string]any{
+			"path":    "internal/app.go",
+			"api_key": "must-not-be-visible",
+		},
+	}
+
+	ctx, span := instrumentation.StartTool(context.Background(), agentic.ToolOperation{
+		Call: call, Attempt: 2,
+	})
+	if ctx == nil || span == nil {
+		t.Fatal("StartTool should return the original context and a lifecycle span")
+	}
+
+	started := <-broker.Events()
+	if started.Type != EventStarted || started.CallID != call.ID || started.Name != call.Name || started.Attempt != 2 {
+		t.Fatalf("started event = %#v", started)
+	}
+	if strings.Contains(started.Arguments, "must-not-be-visible") || !strings.Contains(started.Arguments, "[REDACTED]") {
+		t.Fatalf("sensitive argument was not redacted: %s", started.Arguments)
+	}
+
+	span.End(agentic.ToolOperationResult{})
+	completed := <-broker.Events()
+	if completed.Type != EventCompleted || completed.CallID != call.ID || completed.Name != call.Name {
+		t.Fatalf("completed event = %#v", completed)
+	}
+	if call.Input["api_key"] != "must-not-be-visible" {
+		t.Fatal("instrumentation mutated the Agentic tool call")
+	}
+}
+
+func TestInstrumentationPublishesFailureAndSuspension(t *testing.T) {
+	broker := NewBroker()
+	instrumentation := NewInstrumentation(broker)
+
+	_, failed := instrumentation.StartTool(context.Background(), agentic.ToolOperation{
+		Call: agentic.ToolUse{ID: "failed-1", Name: "run_command"}, Attempt: 1,
+	})
+	_ = <-broker.Events()
+	failed.End(agentic.ToolOperationResult{Error: errors.New("request failed password=hunter2")})
+	failure := <-broker.Events()
+	if failure.Type != EventFailed {
+		t.Fatalf("failure event type = %q, want %q", failure.Type, EventFailed)
+	}
+	if strings.Contains(failure.Error, "hunter2") || !strings.Contains(failure.Error, "[REDACTED]") {
+		t.Fatalf("failure detail was not redacted: %q", failure.Error)
+	}
+
+	_, suspended := instrumentation.StartTool(context.Background(), agentic.ToolOperation{
+		Call: agentic.ToolUse{ID: "suspended-1", Name: "wait_for_input"}, Attempt: 1,
+	})
+	_ = <-broker.Events()
+	suspended.End(agentic.ToolOperationResult{Suspended: true})
+	if event := <-broker.Events(); event.Type != EventSuspended {
+		t.Fatalf("suspension event type = %q, want %q", event.Type, EventSuspended)
+	}
+}
+
+func TestInstrumentationWithoutBrokerIsSafe(t *testing.T) {
+	instrumentation := NewInstrumentation(nil)
+	ctx, span := instrumentation.StartTool(context.Background(), agentic.ToolOperation{})
+	if ctx == nil || span != nil {
+		t.Fatalf("StartTool without broker returned context=%v span=%v", ctx, span)
+	}
+}

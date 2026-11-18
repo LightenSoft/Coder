@@ -103,5 +103,14 @@ func Connect(cfg config.ModelConfig) (agentic.Model, error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize %s model %q: %w", cfg.Provider, cfg.Model, err)
 	}
-	return client, nil
+	requestTimeout := time.Duration(cfg.RequestTimeoutSeconds) * time.Second
+	if requestTimeout <= 0 {
+		requestTimeout = 10 * time.Minute
+	}
+	reliable := &reliableModel{inner: client, requestTimeout: requestTimeout}
+	// openai.New returns a concrete *openai.Model, not an interface value.
+	// The pinned provider implements both Agentic model interfaces, so assign
+	// it directly to the streaming interface instead of using a type assertion.
+	var streamModel agentic.StreamModel = client
+	return &reliableStreamingModel{reliableModel: reliable, inner: streamModel}, nil
 }

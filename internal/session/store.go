@@ -15,14 +15,27 @@ import (
 	"time"
 )
 
+// CurrentTranscriptVersion identifies sessions that persist a complete, explicit
+// user/assistant display transcript alongside the separate Agentic history.
+const CurrentTranscriptVersion = 1
+
 type Record struct {
-	Type      string          `json:"type"`
-	SessionID string          `json:"session_id"`
-	CreatedAt time.Time       `json:"created_at"`
-	Workspace string          `json:"workspace,omitempty"`
-	Model     string          `json:"model,omitempty"`
-	Content   string          `json:"content,omitempty"`
-	History   json.RawMessage `json:"history,omitempty"`
+	Type              string          `json:"type"`
+	SessionID         string          `json:"session_id"`
+	CreatedAt         time.Time       `json:"created_at"`
+	Workspace         string          `json:"workspace,omitempty"`
+	Model             string          `json:"model,omitempty"`
+	Content           string          `json:"content,omitempty"`
+	Status            string          `json:"status,omitempty"`
+	History           json.RawMessage `json:"history,omitempty"`
+	TranscriptVersion int             `json:"transcript_version,omitempty"`
+}
+
+// Transcript contains visible chat records and the format version declared by
+// the session metadata. It never contains Agentic tool protocol messages.
+type Transcript struct {
+	Version int
+	Records []Record
 }
 
 type Summary struct {
@@ -55,7 +68,7 @@ func (s *Store) New(model string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return id, s.Append(id, Record{Type: "session", Workspace: s.workspace, Model: model})
+	return id, s.Append(id, Record{Type: "session", Workspace: s.workspace, Model: model, TranscriptVersion: CurrentTranscriptVersion})
 }
 
 func (s *Store) Append(id string, record Record) error {
@@ -120,6 +133,42 @@ func (s *Store) LoadHistory(id string) ([]byte, error) {
 		return nil, nil
 	}
 	return latest, nil
+}
+
+// LoadTranscript returns only user-visible chat records in their original
+// append order. Agentic protocol history remains separate and is loaded through
+// LoadHistory; tool activity is never included in this transcript.
+func (s *Store) LoadTranscript(id string) (Transcript, error) {
+	if !validID(id) {
+		return Transcript{}, fmt.Errorf("invalid session id")
+	}
+	f, err := os.Open(filepath.Join(s.dir, id+".jsonl"))
+	if err != nil {
+		return Transcript{}, err
+	}
+	defer f.Close()
+
+	var transcript Transcript
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		var record Record
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			continue
+		}
+		switch record.Type {
+		case "session":
+			if record.TranscriptVersion > transcript.Version {
+				transcript.Version = record.TranscriptVersion
+			}
+		case "user", "assistant":
+			transcript.Records = append(transcript.Records, record)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return Transcript{}, fmt.Errorf("read session transcript: %w", err)
+	}
+	return transcript, nil
 }
 
 func (s *Store) List() ([]Summary, error) {
