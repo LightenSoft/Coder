@@ -118,6 +118,8 @@ summary_after_messages = 30
 [tui]
 verbose = true
 compact_tool_activity = true
+notifications = true
+theme = "auto" # auto, dark, or light
 
 [web]
 enabled = false
@@ -144,6 +146,7 @@ Coder uses a multiline text area. The current key bindings are:
 | `Esc` | Interrupt the current agent turn / reject a pending approval |
 | `Ctrl+C` | Interrupt; press again after the turn has stopped to exit |
 | `Ctrl+L` | Clear the visible transcript |
+| `F1` | Show or hide contextual keyboard help |
 | `Y` | Approve the pending operation once |
 | `N` | Reject the pending operation |
 | `E` or `Tab` | Expand/collapse approval arguments |

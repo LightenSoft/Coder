@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	agentic "github.com/regularkevvv/agentic"
 	"github.com/ubpat16/coder/internal/session"
 )
@@ -50,7 +51,7 @@ func TestRestoreSessionLoadsVisibleConversationAndExcludesToolActivity(t *testin
 		t.Fatalf("restore session: %v", err)
 	}
 
-	transcript := strings.Join(m.log, "\n")
+	transcript := ansi.Strip(strings.Join(m.log, "\n"))
 	for _, expected := range []string{"Inspect the project", "I inspected the project", "Now implement the fix", "The fix is implemented", "Resumed session"} {
 		if !strings.Contains(transcript, expected) {
 			t.Errorf("restored transcript missing %q: %s", expected, transcript)
@@ -84,7 +85,7 @@ func TestRestoreSessionDoesNotTreatActivityAsChatHistory(t *testing.T) {
 	if err := m.restoreSession(id); err != nil {
 		t.Fatalf("restore session: %v", err)
 	}
-	if strings.Contains(strings.Join(m.log, "\n"), "read_file") {
+	if strings.Contains(ansi.Strip(strings.Join(m.log, "\n")), "read_file") {
 		t.Fatal("restored tool activity as a chat message")
 	}
 }
@@ -102,7 +103,7 @@ func TestRestoreLegacyTranscriptUsesAgenticHistoryWithoutToolProtocol(t *testing
 		Version: 0,
 		Records: []session.Record{{Type: "user", Content: "Legacy user message"}},
 	}, history)
-	transcript := strings.Join(lines, "\n")
+	transcript := ansi.Strip(strings.Join(lines, "\n"))
 	if !strings.Contains(transcript, "Legacy user message") || !strings.Contains(transcript, "Legacy assistant response") {
 		t.Fatalf("legacy transcript was not reconstructed: %s", transcript)
 	}

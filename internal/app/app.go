@@ -118,7 +118,9 @@ func Run(ctx context.Context, opts Options) error {
 		Workspace: w.Root, Provider: cfg.Model.Provider, Model: cfg.Model.Model,
 		ConfigPath: configPath, Available: availableLabels, SwitchModel: switcher,
 		Planning: cfg.Agent.Planning == "automatic", Verbose: cfg.TUI.Verbose,
-		CompactToolActivity: cfg.TUI.CompactToolActivity,
+		CompactToolActivity:  cfg.TUI.CompactToolActivity,
+		NotificationsEnabled: cfg.TUI.Notifications,
+		Theme:                cfg.TUI.Theme,
 	}))
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("run terminal interface: %w", err)

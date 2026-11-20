@@ -43,15 +43,6 @@ type activityEventMsg struct {
 	event activityevents.Event
 }
 
-var (
-	activityMutedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("243"))
-	activitySuccessStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("42"))
-	activityRunningStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("81"))
-	activityErrorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
-	activityHeaderStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("252"))
-	activitySelected     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("81"))
-)
-
 func waitActivity(broker *activityevents.Broker) tea.Cmd {
 	if broker == nil || broker.Events() == nil {
 		return nil
@@ -324,18 +315,18 @@ func (m *Model) activityHeaderView() string {
 	if m.activityOpen {
 		action = "Ctrl+T collapse · Ctrl+O details · Ctrl+J/K select"
 	}
-	label := activityHeaderStyle.Render("Activity")
+	label := m.theme.assistant.Render("Activity")
 	if len(parts) > 0 {
-		label += mutedStyle.Render("  ·  " + strings.Join(parts, "  ·  "))
+		label += m.theme.muted.Render("  ·  " + strings.Join(parts, "  ·  "))
 	}
-	firstLine := label + "  " + activityMutedStyle.Render(action)
+	firstLine := label + "  " + m.theme.muted.Render(action)
 	scope := "Last execution"
 	if m.busy {
 		scope = "Current execution"
 	}
-	secondLine := activityMutedStyle.Render(fmt.Sprintf("%s · %d tool calls", scope, len(m.activities)))
+	secondLine := m.theme.muted.Render(fmt.Sprintf("%s · %d tool calls", scope, len(m.activities)))
 	if len(m.activities) == 0 {
-		secondLine = activityMutedStyle.Render("No tool calls yet")
+		secondLine = m.theme.muted.Render("No tool calls yet")
 	}
 	return strings.Join([]string{
 		lipgloss.NewStyle().Width(max(1, m.width)).Render(firstLine),
@@ -357,7 +348,7 @@ func (m *Model) refreshActivityViewport(followOutput bool) {
 	}
 	content := m.activityContent()
 	if content == "" {
-		content = activityMutedStyle.Render("No tool activity yet. Tool executions will appear here.")
+		content = m.theme.muted.Render("No tool activity yet. Tool executions will appear here.")
 	}
 	wasAtBottom := m.activityViewport.AtBottom()
 	m.activityViewport.SetContent(content)
@@ -381,6 +372,9 @@ func (m *Model) updateActivityViewportHeight() {
 		if approval := m.approvalView(); approval != "" {
 			reserved += lipgloss.Height(approval)
 		}
+		if help := m.helpView(); help != "" {
+			reserved += lipgloss.Height(help)
+		}
 		// Leave at least three rows for conversation content and reserve the
 		// actual Activity header height, which adapts with the UI design.
 		activityHeaderHeight := lipgloss.Height(m.activityHeaderView())
@@ -400,22 +394,22 @@ func (m *Model) activityContent() string {
 	var lines []string
 	for i, item := range m.activities {
 		icon := "○"
-		style := activityMutedStyle
+		style := m.theme.muted
 		switch item.Status {
 		case ToolActivityRunning:
-			icon, style = "●", activityRunningStyle
+			icon, style = "●", m.theme.activityRun
 		case ToolActivityAwaitingApproval:
-			icon, style = "◷", warningStyle
+			icon, style = "◷", m.theme.warning
 		case ToolActivityCompleted:
-			icon, style = "✓", activitySuccessStyle
+			icon, style = "✓", m.theme.activityOK
 		case ToolActivityFailed:
-			icon, style = "✗", activityErrorStyle
+			icon, style = "✗", m.theme.error
 		case ToolActivityRejected:
-			icon, style = "⊘", activityMutedStyle
+			icon, style = "⊘", m.theme.muted
 		case ToolActivitySuspended:
-			icon, style = "◷", warningStyle
+			icon, style = "◷", m.theme.warning
 		case ToolActivityQueued:
-			icon, style = "◌", activityMutedStyle
+			icon, style = "◌", m.theme.muted
 		}
 		name := item.Name
 		if name == "" {
@@ -425,27 +419,27 @@ func (m *Model) activityContent() string {
 		if m.activityExpanded[item.ID] {
 			detailMarker = "▾"
 		}
-		line := fmt.Sprintf("%s  %s  %-24s  %s", activityMutedStyle.Render(detailMarker), style.Render(icon), name, activityMutedStyle.Render(m.toolActivityDuration(item)))
+		line := fmt.Sprintf("%s  %s  %-24s  %s", m.theme.muted.Render(detailMarker), style.Render(icon), name, m.theme.muted.Render(m.toolActivityDuration(item)))
 		if i == m.activityCursor {
-			line = activitySelected.Render("› ") + line
+			line = m.theme.activityRun.Bold(true).Render("› ") + line
 		} else {
 			line = "  " + line
 		}
 		lines = append(lines, line)
 		if m.activityExpanded[item.ID] {
 			if item.Attempt > 1 {
-				lines = append(lines, activityMutedStyle.Render(fmt.Sprintf("     Attempt: %d", item.Attempt)))
+				lines = append(lines, m.theme.muted.Render(fmt.Sprintf("     Attempt: %d", item.Attempt)))
 			}
 			if item.Arguments != "" {
-				lines = append(lines, activityMutedStyle.Render("     Arguments:"))
+				lines = append(lines, m.theme.muted.Render("     Arguments:"))
 				lines = append(lines, indentActivity(item.Arguments, "       ")...)
 			}
 			if item.Result != "" {
-				lines = append(lines, activityMutedStyle.Render("     Result:"))
+				lines = append(lines, m.theme.muted.Render("     Result:"))
 				lines = append(lines, indentActivity(item.Result, "       ")...)
 			}
 			if item.Error != "" {
-				lines = append(lines, activityErrorStyle.Render("     Error: "+item.Error))
+				lines = append(lines, m.theme.error.Render("     Error: "+item.Error))
 			}
 		}
 	}

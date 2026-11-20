@@ -11,7 +11,7 @@ func TestBuildSystemPromptDefinesEngineeringWorkflow(t *testing.T) {
 	prompt := buildSystemPrompt("/workspace", "", config.Config{})
 	for _, step := range []string{
 		"1. Inspect:",
-		"2. Establish a baseline:",
+		"2. Baseline:",
 		"3. Plan:",
 		"4. Implement:",
 		"5. Verify:",

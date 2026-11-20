@@ -61,8 +61,10 @@ type LimitsConfig struct {
 }
 
 type TUIConfig struct {
-	Verbose             bool `toml:"verbose"`
-	CompactToolActivity bool `toml:"compact_tool_activity"`
+	Verbose             bool   `toml:"verbose"`
+	CompactToolActivity bool   `toml:"compact_tool_activity"`
+	Notifications       bool   `toml:"notifications"`
+	Theme               string `toml:"theme"`
 }
 
 type WebConfig struct {
@@ -89,7 +91,7 @@ func Default() Config {
 			CommandTimeoutSeconds: 120, MaxOutputBytes: 64 * 1024,
 			MaxConcurrentTools: 1, HistoryTokenBudget: 16000, SummaryAfterMessages: 30,
 		},
-		TUI: TUIConfig{Verbose: true, CompactToolActivity: true},
+		TUI: TUIConfig{Verbose: true, CompactToolActivity: true, Notifications: true, Theme: "auto"},
 		Web: WebConfig{
 			Enabled: false, Provider: "tavily", APIKeyEnv: "TAVILY_API_KEY",
 			SearchDepth: "basic", MaxResults: 5, RequestTimeoutSeconds: 30,
@@ -173,6 +175,9 @@ func (c Config) Validate() error {
 	}
 	if c.Workspace.ApprovalPolicy != "conservative" {
 		return fmt.Errorf("workspace.approval_policy must be conservative in this release")
+	}
+	if c.TUI.Theme != "auto" && c.TUI.Theme != "dark" && c.TUI.Theme != "light" {
+		return fmt.Errorf("tui.theme must be auto, dark, or light")
 	}
 	return nil
 }

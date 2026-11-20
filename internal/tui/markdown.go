@@ -9,6 +9,14 @@ import (
 const defaultMarkdownWidth = 80
 
 func renderMarkdown(markdown string, width int) (string, error) {
+	return renderMarkdownWithStyle(markdown, width, "dark")
+}
+
+func (m *Model) renderMarkdown(markdown string, width int) (string, error) {
+	return renderMarkdownWithStyle(markdown, width, m.theme.markdown)
+}
+
+func renderMarkdownWithStyle(markdown string, width int, style string) (string, error) {
 	if strings.TrimSpace(markdown) == "" {
 		return "", nil
 	}
@@ -20,7 +28,7 @@ func renderMarkdown(markdown string, width int) (string, error) {
 	}
 
 	renderer, err := glamour.NewTermRenderer(
-		glamour.WithStandardStyle("dark"),
+		glamour.WithStandardStyle(style),
 		glamour.WithWordWrap(width),
 		glamour.WithTableWrap(true),
 	)

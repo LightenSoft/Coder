@@ -67,6 +67,42 @@ func TestValidateModelRequestTimeoutBounds(t *testing.T) {
 	}
 }
 
+func TestDesktopNotificationsAreEnabledByDefault(t *testing.T) {
+	cfg := Default()
+	if !cfg.TUI.Notifications {
+		t.Fatal("desktop notifications should be enabled by default")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	contents := `[tui]
+notifications = false
+`
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loaded.TUI.Notifications {
+		t.Fatal("explicit notifications=false setting was ignored")
+	}
+}
+
+func TestValidateTUITheme(t *testing.T) {
+	for _, theme := range []string{"auto", "dark", "light"} {
+		cfg := Default()
+		cfg.TUI.Theme = theme
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate() for theme %q = %v", theme, err)
+		}
+	}
+	cfg := Default()
+	cfg.TUI.Theme = "neon"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "tui.theme") {
+		t.Fatalf("Validate() error = %v, want tui.theme validation error", err)
+	}
+}
+
 func TestDefaultWebConfigIsDisabledAndValid(t *testing.T) {
 	cfg := Default()
 	if cfg.Web.Enabled {

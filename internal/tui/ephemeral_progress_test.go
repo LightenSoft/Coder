@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	agentic "github.com/regularkevvv/agentic"
 	"github.com/ubpat16/coder/internal/session"
 )
@@ -37,12 +38,12 @@ func TestThinkingDeltaIsVisibleButNotPersistedInDisplayTranscript(t *testing.T) 
 		Type:  agentic.StreamEventThinkingDelta,
 		Delta: thought,
 	})
-	if !strings.Contains(m.conversationContent(), thought) {
+	if !strings.Contains(ansi.Strip(m.conversationContent()), thought) {
 		t.Fatal("thinking delta was not rendered in the live conversation")
 	}
 
 	m.finishTurn()
-	if !strings.Contains(strings.Join(m.log, "\n"), thought) {
+	if !strings.Contains(ansi.Strip(strings.Join(m.log, "\n")), thought) {
 		t.Fatal("thinking delta was not retained in the current TUI session")
 	}
 
@@ -60,7 +61,7 @@ func TestThinkingDeltaIsVisibleButNotPersistedInDisplayTranscript(t *testing.T) 
 	if err := resumed.restoreSession(id); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(resumed.log, "\n"), thought) {
+	if strings.Contains(ansi.Strip(strings.Join(resumed.log, "\n")), thought) {
 		t.Fatal("transient thinking delta was restored as chat history")
 	}
 }
@@ -73,7 +74,7 @@ func TestToolCallNarrationIsVisibleButOnlyFinalAnswerIsPersisted(t *testing.T) {
 
 	toolUse := agentic.ToolUse{ID: "call-search-1", Name: "web_search", Input: map[string]any{"query": "DiceBear Python SDK"}}
 	m.handleStreamEvent(agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: narration})
-	if !strings.Contains(m.conversationContent(), narration) {
+	if !strings.Contains(ansi.Strip(m.conversationContent()), narration) {
 		t.Fatal("assistant narration was not shown while streaming")
 	}
 	m.handleStreamEvent(agentic.StreamEvent{Type: agentic.StreamEventThinkingDelta, Delta: thought})
@@ -131,8 +132,12 @@ func TestToolCallNarrationIsVisibleButOnlyFinalAnswerIsPersisted(t *testing.T) {
 		if len(message.GetToolUses()) > 0 {
 			hasToolUse = true
 		}
-		if message.Role == agentic.RoleTool && message.GetTextContent() == "Found the DiceBear SDK repository" {
-			hasToolResult = true
+		if message.Role == agentic.RoleTool {
+			for _, result := range message.GetToolResults() {
+				if result.Content == "Found the DiceBear SDK repository" {
+					hasToolResult = true
+				}
+			}
 		}
 		if message.Role == agentic.RoleAssistant && message.GetTextContent() == answer {
 			hasFinalAnswer = true
@@ -148,11 +153,11 @@ func TestToolCallNarrationIsVisibleButOnlyFinalAnswerIsPersisted(t *testing.T) {
 		if strings.Contains(transcript.Records[0].Content, transient) {
 			t.Fatalf("transient content %q leaked into final transcript", transient)
 		}
-		if !strings.Contains(strings.Join(m.log, "\n"), transient) {
+		if !strings.Contains(ansi.Strip(strings.Join(m.log, "\n")), transient) {
 			t.Fatalf("transient content %q disappeared from the active UI", transient)
 		}
 	}
-	if !strings.Contains(strings.Join(m.log, "\n"), answer) {
+	if !strings.Contains(ansi.Strip(strings.Join(m.log, "\n")), answer) {
 		t.Fatal("final answer is missing from the visible conversation")
 	}
 
@@ -160,7 +165,7 @@ func TestToolCallNarrationIsVisibleButOnlyFinalAnswerIsPersisted(t *testing.T) {
 	if err := resumed.restoreSession(id); err != nil {
 		t.Fatal(err)
 	}
-	restored := strings.Join(resumed.log, "\n")
+	restored := ansi.Strip(strings.Join(resumed.log, "\n"))
 	if !strings.Contains(restored, answer) {
 		t.Fatal("resumed session is missing the final assistant answer")
 	}
@@ -266,8 +271,9 @@ func TestSanitizeTransientAssistantNarrationKeepsToolProtocolAndFinalAnswer(t *t
 	if filtered[1].GetThinkingContent() != "provider thought" {
 		t.Fatal("provider-managed signed thinking block was not retained for protocol replay")
 	}
-	if filtered[2].Role != agentic.RoleTool || filtered[2].GetTextContent() != "search results" {
-		t.Fatal("tool result protocol message was not preserved")
+	toolResults := filtered[2].GetToolResults()
+	if filtered[2].Role != agentic.RoleTool || len(toolResults) != 1 || toolResults[0].Content != "search results" {
+		t.Fatalf("tool result protocol message was not preserved: %#v", toolResults)
 	}
 	if filtered[3].GetTextContent() != "Here is the SDK overview." {
 		t.Fatalf("final assistant response = %q, want it preserved", filtered[3].GetTextContent())
@@ -324,7 +330,7 @@ func TestThinkingAndNarrationBlocksPreserveStreamOrder(t *testing.T) {
 		ToolUse: &agentic.ToolUse{ID: "call-order", Name: "web_search"},
 	})
 
-	visible := strings.Join(m.log, "\n")
+	visible := ansi.Strip(strings.Join(m.log, "\n"))
 	narrationIndex := strings.Index(visible, narration)
 	thinkingIndex := strings.Index(visible, thought)
 	if narrationIndex < 0 || thinkingIndex < 0 {

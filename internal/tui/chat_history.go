@@ -46,15 +46,16 @@ func (m *Model) restoreSession(id string) error {
 	m.cancelTurn = nil
 	m.busy = false
 	m.turnFailed = false
+	m.turnCancelled = false
 
 	if len(m.log) == 0 {
-		m.log = append(m.log, mutedStyle.Render("This session has no displayable chat messages yet."))
+		m.log = append(m.log, m.theme.muted.Render("This session has no displayable chat messages yet."))
 	}
-	m.log = append(m.log, mutedStyle.Render("Resumed session "+shortID(id)))
+	m.log = append(m.log, m.theme.muted.Render("Resumed session "+shortID(id)))
 	if historyErr != nil {
-		m.log = append(m.log, warningStyle.Render("The visible transcript was restored, but saved model context could not be loaded: ")+historyErr.Error())
+		m.log = append(m.log, m.theme.warning.Render("The visible transcript was restored, but saved model context could not be loaded: ")+historyErr.Error())
 	} else if len(historyMessages) == 0 {
-		m.log = append(m.log, mutedStyle.Render("No saved model context is available; the next turn will start without prior LLM context."))
+		m.log = append(m.log, m.theme.muted.Render("No saved model context is available; the next turn will start without prior LLM context."))
 	}
 
 	m.refreshConversation()
@@ -73,7 +74,7 @@ func (m *Model) restoreTranscriptLines(transcript session.Transcript, history []
 		for _, record := range transcript.Records {
 			switch record.Type {
 			case "user":
-				lines = append(lines, renderUserTranscript(record.Content)...)
+				lines = append(lines, m.renderUserTranscript(record.Content)...)
 			case "assistant":
 				lines = append(lines, m.renderAssistantLines(record.Content, record.Status == "partial")...)
 			}
@@ -93,7 +94,7 @@ func (m *Model) restoreTranscriptLines(transcript session.Transcript, history []
 	// user prompt record even though no Agentic snapshot was committed.
 	for _, record := range transcript.Records {
 		if record.Type == "user" {
-			lines = append(lines, renderUserTranscript(record.Content)...)
+			lines = append(lines, m.renderUserTranscript(record.Content)...)
 		}
 	}
 	return lines
@@ -108,7 +109,7 @@ func (m *Model) renderAgenticHistory(messages []agentic.Message) []string {
 		}
 		switch message.Role {
 		case agentic.RoleUser:
-			lines = append(lines, renderUserTranscript(content)...)
+			lines = append(lines, m.renderUserTranscript(content)...)
 		case agentic.RoleAssistant:
 			lines = append(lines, m.renderAssistantLines(content, false)...)
 		}
@@ -116,13 +117,13 @@ func (m *Model) renderAgenticHistory(messages []agentic.Message) []string {
 	return lines
 }
 
-func renderUserTranscript(content string) []string {
+func (m *Model) renderUserTranscript(content string) []string {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return nil
 	}
 	parts := strings.Split(content, "\n")
-	lines := []string{userStyle.Render("You: ") + parts[0]}
+	lines := []string{m.theme.user.Render("You") + "  " + parts[0]}
 	if len(parts) > 1 {
 		lines = append(lines, parts[1:]...)
 	}
@@ -134,11 +135,11 @@ func (m *Model) renderAssistantLines(content string, partial bool) []string {
 	if content == "" {
 		return nil
 	}
-	label := assistantStyle.Render("Coder:")
+	label := m.theme.assistant.Render("Coder")
 	if partial {
-		label = warningStyle.Render("Coder (partial):")
+		label = m.theme.warning.Render("Coder · partial")
 	}
-	rendered, err := renderMarkdown(content, m.width-6)
+	rendered, err := m.renderMarkdown(content, m.width-6)
 	if err != nil {
 		rendered = content
 	}
@@ -153,6 +154,6 @@ func (m *Model) appendAssistantTranscript(content string, partial bool) {
 }
 
 func (m *Model) appendUserTranscript(content string) {
-	m.log = append(m.log, renderUserTranscript(content)...)
+	m.log = append(m.log, m.renderUserTranscript(content)...)
 	m.refreshConversation()
 }

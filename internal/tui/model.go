@@ -16,6 +16,7 @@ import (
 	agentic "github.com/regularkevvv/agentic"
 	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/approval"
+	"github.com/ubpat16/coder/internal/notify"
 	"github.com/ubpat16/coder/internal/session"
 )
 
@@ -26,20 +27,23 @@ type ChatEngine interface {
 type Switcher func(provider, modelID string) (ChatEngine, error)
 
 type Options struct {
-	Engine              ChatEngine
-	Broker              *approval.Broker
-	Activity            *activityevents.Broker
-	Sessions            *session.Store
-	SessionID           string
-	Workspace           string
-	Provider            string
-	Model               string
-	ConfigPath          string
-	Available           []string
-	SwitchModel         Switcher
-	Planning            bool
-	Verbose             bool
-	CompactToolActivity bool
+	Engine               ChatEngine
+	Broker               *approval.Broker
+	Activity             *activityevents.Broker
+	Sessions             *session.Store
+	SessionID            string
+	Workspace            string
+	Provider             string
+	Model                string
+	ConfigPath           string
+	Available            []string
+	SwitchModel          Switcher
+	Planning             bool
+	Verbose              bool
+	CompactToolActivity  bool
+	NotificationsEnabled bool
+	Notify               func(context.Context, string, string) error
+	Theme                string
 }
 
 type Model struct {
@@ -55,31 +59,36 @@ type Model struct {
 	available      []string
 	switchModel    Switcher
 
-	input               textarea.Model
-	conversation        viewport.Model
-	activityViewport    viewport.Model
-	activities          []ToolActivity
-	activityOpen        bool
-	activityCursor      int
-	activityExpanded    map[string]bool
-	width               int
-	height              int
-	log                 []string
-	streaming           strings.Builder
-	thinking            strings.Builder
-	stream              *agentic.StreamResult
-	turnCtx             context.Context
-	cancelTurn          context.CancelFunc
-	pending             *approval.Request
-	approvalQueue       []approval.Request
-	showDetails         bool
-	busy                bool
-	planning            bool
-	verbose             bool
-	compactToolActivity bool
-	started             time.Time
-	turnFailed          bool
-	historyCache        []agentic.Message
+	input                textarea.Model
+	conversation         viewport.Model
+	activityViewport     viewport.Model
+	activities           []ToolActivity
+	activityOpen         bool
+	activityCursor       int
+	activityExpanded     map[string]bool
+	width                int
+	height               int
+	log                  []string
+	streaming            strings.Builder
+	thinking             strings.Builder
+	stream               *agentic.StreamResult
+	turnCtx              context.Context
+	cancelTurn           context.CancelFunc
+	pending              *approval.Request
+	approvalQueue        []approval.Request
+	showDetails          bool
+	showHelp             bool
+	busy                 bool
+	planning             bool
+	verbose              bool
+	compactToolActivity  bool
+	notificationsEnabled bool
+	notifier             func(context.Context, string, string) error
+	started              time.Time
+	turnFailed           bool
+	turnCancelled        bool
+	historyCache         []agentic.Message
+	theme                theme
 }
 
 type streamReadyMsg struct {
@@ -93,7 +102,8 @@ type streamEventMsg struct {
 }
 
 type (
-	approvalMsg struct {
+	notificationDoneMsg struct{}
+	approvalMsg         struct {
 		request approval.Request
 	}
 	switchResultMsg struct {
@@ -103,26 +113,24 @@ type (
 	}
 )
 
-var (
-	titleStyle     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	userStyle      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("42"))
-	assistantStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("81"))
-	mutedStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("243"))
-	warningStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214"))
-	progressStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("141")).Italic(true)
-	thinkingStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("135")).Italic(true)
-	borderStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("240")).Padding(0, 1)
-)
-
 func New(opts Options) *Model {
 	input := textarea.New()
 	input.Prompt = "› "
 	input.Placeholder = "Ask Coder to inspect, debug, or change your project…"
 	input.ShowLineNumbers = false
-	input.MinHeight = 3
+	input.MinHeight = 1
 	input.MaxHeight = 6
 	input.DynamicHeight = true
 	input.Focus()
+
+	sender := opts.Notify
+	if sender == nil {
+		sender = notify.Send
+	}
+	uiTheme, err := newTheme(opts.Theme)
+	if err != nil {
+		uiTheme, _ = newTheme(ThemeAuto)
+	}
 
 	m := &Model{
 		engine: opts.Engine, broker: opts.Broker, activityBroker: opts.Activity, sessions: opts.Sessions,
@@ -133,7 +141,9 @@ func New(opts Options) *Model {
 		activityViewport: viewport.New(viewport.WithWidth(80), viewport.WithHeight(1)),
 		activityExpanded: make(map[string]bool), activityCursor: -1,
 		planning: opts.Planning, verbose: opts.Verbose,
-		compactToolActivity: opts.CompactToolActivity,
+		compactToolActivity:  opts.CompactToolActivity,
+		notificationsEnabled: opts.NotificationsEnabled, notifier: sender,
+		theme: uiTheme,
 	}
 
 	m.conversation.SoftWrap = true
@@ -142,17 +152,18 @@ func New(opts Options) *Model {
 	m.activityViewport.SoftWrap = true
 	m.activityViewport.MouseWheelEnabled = true
 
-	m.addLog(titleStyle.Render("Coder") + "  " + mutedStyle.Render("local-first engineering agent"))
-	m.addLog(mutedStyle.Render("Workspace: " + opts.Workspace))
-	m.addLog(mutedStyle.Render("Model: " + opts.Provider + " / " + opts.Model))
-	m.addLog(mutedStyle.Render("Approval: per operation · Shell and file mutations require approval"))
-	m.addLog(mutedStyle.Render("Enter adds a line · Ctrl+S sends · Esc interrupts · /help lists commands"))
+	m.addLog(m.theme.muted.Render("Workspace: " + opts.Workspace))
+	m.addLog(m.theme.muted.Render("Model: " + opts.Provider + " / " + opts.Model))
 
 	return m
 }
 
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(waitApproval(m.broker), waitActivity(m.activityBroker))
+	cmds := []tea.Cmd{waitApproval(m.broker), waitActivity(m.activityBroker)}
+	if m.theme.auto {
+		cmds = append(cmds, tea.RequestBackgroundColor)
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -162,6 +173,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.SetWidth(max(1, m.width-4))
 		m.resizeConversation()
 		return m, nil
+	case tea.BackgroundColorMsg:
+		if !m.theme.auto {
+			return m, nil
+		}
+		if msg.IsDark() {
+			m.theme = makeTheme(ThemeDark)
+		} else {
+			m.theme = makeTheme(ThemeLight)
+		}
+		m.theme.auto = true
+		m.refreshConversation()
+		m.resizeConversation()
+		return m, nil
 
 	case approvalMsg:
 		if m.pending == nil {
@@ -169,7 +193,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.approvalQueue = append(m.approvalQueue, msg.request)
 		}
-		return m, waitApproval(m.broker)
+		cmds := []tea.Cmd{waitApproval(m.broker)}
+		if notification := m.approvalNotification(msg.request); notification != nil {
+			cmds = append(cmds, notification)
+		}
+		return m, tea.Batch(cmds...)
+
+	case notificationDoneMsg:
+		return m, nil
 
 	case activityEventMsg:
 		m.handleActivityEvent(msg.event)
@@ -196,7 +227,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case switchResultMsg:
 		if msg.err != nil {
-			m.addLog(warningStyle.Render("Model switch failed: ") + msg.err.Error())
+			m.addLog(m.theme.warning.Render("Model switch failed: ") + msg.err.Error())
 			return m, nil
 		}
 		m.engine, m.provider, m.modelName = msg.engine, msg.provider, msg.model
@@ -206,6 +237,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		key := msg.String()
+		if key == "f1" {
+			m.showHelp = !m.showHelp
+			m.resizeConversation()
+			return m, nil
+		}
 
 		if m.handleActivityKey(key) {
 			return m, nil
@@ -258,6 +294,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "ctrl+c":
 			if m.cancelTurn != nil {
+				m.turnCancelled = true
 				m.cancelTurn()
 				m.cancelTurn = nil
 				return m, nil
@@ -265,8 +302,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "esc":
 			if m.cancelTurn != nil {
+				m.turnCancelled = true
 				m.cancelTurn()
-				m.addLog(mutedStyle.Render("Interrupt requested…"))
+				m.addLog(m.theme.muted.Render("Interrupt requested…"))
 				return m, nil
 			}
 		case "ctrl+s":
@@ -307,6 +345,9 @@ func (m *Model) View() tea.View {
 	if approval := m.approvalView(); approval != "" {
 		parts = append(parts, approval)
 	}
+	if help := m.helpView(); help != "" {
+		parts = append(parts, help)
+	}
 
 	parts = append(parts, m.composerView(), m.statusView(), m.activityView())
 
@@ -319,32 +360,58 @@ func (m *Model) View() tea.View {
 }
 
 func (m *Model) headerView() string {
-	content := titleStyle.Render("CODER") + mutedStyle.Render("  ·  "+m.provider+" / "+m.modelName)
+	content := m.theme.title.Render("CODER") + m.theme.muted.Render("  "+m.workspaceLabel()+"  ·  "+m.provider+" / "+m.modelName)
 	return lipgloss.NewStyle().Width(max(1, m.width)).Render(content)
 }
 
 func (m *Model) composerView() string {
-	return borderStyle.Width(max(1, m.width-4)).Render(m.input.View())
+	return m.theme.border.Width(max(1, m.width-4)).Render(m.input.View())
 }
 
 func (m *Model) statusView() string {
-	workspace := filepath.Base(m.workspace)
-	if workspace == "." || workspace == string(filepath.Separator) {
-		workspace = m.workspace
-	}
-
-	statusText := fmt.Sprintf("%s  ·  session %s  ·  PgUp/PgDn scroll  ·  Ctrl+T activity  ·  Ctrl+S send  ·  /help",
-		workspace, shortID(m.sessionID))
+	statusText := fmt.Sprintf("session %s  ·  Ctrl+S send  ·  Ctrl+T activity  ·  F1 help", shortID(m.sessionID))
 
 	if m.activityOpen {
-		statusText += "  ·  Ctrl+O details  ·  Ctrl+J/K select  ·  Alt+PgUp/PgDn activity scroll"
+		statusText += "  ·  Ctrl+O details  ·  Ctrl+J/K select"
 	}
 
 	if m.conversation.TotalLineCount() > m.conversation.Height() {
 		statusText += fmt.Sprintf("  ·  %.0f%%", m.conversation.ScrollPercent()*100)
 	}
 
-	return lipgloss.NewStyle().Width(max(1, m.width)).Render(mutedStyle.Render(statusText))
+	return lipgloss.NewStyle().Width(max(1, m.width)).Render(m.theme.muted.Render(statusText))
+}
+
+func (m *Model) helpView() string {
+	if !m.showHelp {
+		return ""
+	}
+	content := m.theme.assistant.Render("Keyboard shortcuts") + "\n" +
+		"Ctrl+S send  ·  Enter newline  ·  Esc stop/reject  ·  Ctrl+T activity\n" +
+		m.theme.muted.Render("PgUp/PgDn conversation  ·  F1 close help  ·  /help commands")
+	return m.theme.border.Width(max(1, m.width-4)).Render(content)
+}
+
+func (m *Model) workspaceLabel() string {
+	workspace := filepath.Base(m.workspace)
+	if workspace == "." || workspace == string(filepath.Separator) {
+		return m.workspace
+	}
+	return workspace
+}
+
+func operationLabel(name string) string {
+	labels := map[string]string{
+		"run_command": "Run command",
+		"ssh_exec":    "Run remote command",
+		"write_file":  "Write file",
+		"edit_file":   "Edit file",
+		"apply_patch": "Apply patch",
+	}
+	if label, ok := labels[name]; ok {
+		return label
+	}
+	return name
 }
 
 func (m *Model) approvalView() string {
@@ -353,21 +420,17 @@ func (m *Model) approvalView() string {
 	}
 
 	var b strings.Builder
-	b.WriteString(warningStyle.Render("┌─ APPROVAL REQUIRED ─"))
-	b.WriteString("\n")
-	b.WriteString(warningStyle.Render("│ ") + "Tool: " + m.pending.Call.Name + "\n")
+	b.WriteString(m.theme.warning.Render("Approval required") + "  " + operationLabel(m.pending.Call.Name) + "\n")
+	b.WriteString(m.theme.muted.Render("Review this operation before it can access your workspace.") + "\n")
 
 	if m.showDetails {
 		input, _ := json.MarshalIndent(m.pending.Call.Input, "│ ", "  ")
-		b.WriteString("│ " + string(input) + "\n")
+		b.WriteString(string(input) + "\n")
 	} else {
-		b.WriteString(mutedStyle.Render("│ Press E to inspect arguments") + "\n")
+		b.WriteString(m.theme.muted.Render("Press E to inspect arguments") + "\n")
 	}
-
-	b.WriteString(warningStyle.Render("└─────────────────────") + "\n")
-	b.WriteString("[Y] Approve once   [N] Reject   [E] Inspect arguments")
-
-	return b.String()
+	b.WriteString(m.theme.warning.Render("[Y] Approve once") + "   " + m.theme.muted.Render("[N] Reject   [E] Details"))
+	return m.theme.approval.Width(max(1, m.width-4)).Render(b.String())
 }
 
 // resizeConversation reserves terminal rows for the header, approval details,
@@ -390,6 +453,9 @@ func (m *Model) resizeConversation() {
 	if approval := m.approvalView(); approval != "" {
 		reserved += lipgloss.Height(approval)
 	}
+	if help := m.helpView(); help != "" {
+		reserved += lipgloss.Height(help)
+	}
 
 	m.conversation.SetWidth(max(1, m.width))
 	m.conversation.SetHeight(max(1, m.height-reserved))
@@ -403,13 +469,13 @@ func (m *Model) conversationContent() string {
 	}
 
 	if thinking := strings.TrimSpace(m.thinking.String()); thinking != "" {
-		parts = append(parts, mutedStyle.Render("Coder · thinking")+"\n"+thinkingStyle.Render(thinking))
+		parts = append(parts, m.theme.muted.Render("Coder · thinking")+"\n"+m.theme.thinking.Render(thinking))
 	}
 
 	if streaming := strings.TrimSpace(m.streaming.String()); streaming != "" {
-		parts = append(parts, mutedStyle.Render("Coder · working")+"\n"+progressStyle.Render(streaming))
+		parts = append(parts, m.theme.muted.Render("Coder · working")+"\n"+m.theme.progress.Render(streaming))
 	} else if m.busy && m.thinking.Len() == 0 {
-		parts = append(parts, mutedStyle.Render("Working…"))
+		parts = append(parts, m.theme.progress.Render("Working…"))
 	}
 
 	return strings.Join(parts, "\n\n")
@@ -431,6 +497,7 @@ func (m *Model) submit(prompt string) tea.Cmd {
 	m.resetActivity()
 	m.stream = nil
 	m.turnFailed = false
+	m.turnCancelled = false
 	m.busy = true
 	m.started = time.Now()
 	m.streaming.Reset()
@@ -439,7 +506,7 @@ func (m *Model) submit(prompt string) tea.Cmd {
 
 	if m.sessions != nil {
 		if err := m.sessions.Append(m.sessionID, session.Record{Type: "user", Content: prompt}); err != nil {
-			m.addLog(warningStyle.Render("Transcript persistence error: ") + err.Error())
+			m.addLog(m.theme.warning.Render("Transcript persistence error: ") + err.Error())
 		}
 	}
 
@@ -468,7 +535,7 @@ func (m *Model) history() []agentic.Message {
 
 	history, err := agentic.LoadHistory(data)
 	if err != nil {
-		m.addLog(warningStyle.Render("Could not restore conversation history: ") + err.Error())
+		m.addLog(m.theme.warning.Render("Could not restore conversation history: ") + err.Error())
 		return nil
 	}
 
@@ -526,6 +593,9 @@ func (m *Model) handleStreamEvent(event agentic.StreamEvent) {
 }
 
 func (m *Model) finishTurn() tea.Cmd {
+	wasFailed := m.turnFailed
+	wasCancelled := m.turnCancelled
+	wasActive := !m.started.IsZero()
 	// Thinking deltas are retained in the current UI session only. They are
 	// intentionally not appended to the session transcript or restored later.
 	m.flushThinking()
@@ -542,13 +612,13 @@ func (m *Model) finishTurn() tea.Cmd {
 		}
 
 		if err != nil {
-			m.addLog(warningStyle.Render("Session persistence error: ") + err.Error())
+			m.addLog(m.theme.warning.Render("Session persistence error: ") + err.Error())
 		}
 	}
 
 	if response := strings.TrimSpace(m.streaming.String()); response != "" {
 		status := "complete"
-		if m.turnFailed {
+		if wasFailed || wasCancelled {
 			status = "partial"
 		}
 
@@ -558,11 +628,11 @@ func (m *Model) finishTurn() tea.Cmd {
 				Content: response,
 				Status:  status,
 			}); err != nil {
-				m.addLog(warningStyle.Render("Transcript persistence error: ") + err.Error())
+				m.addLog(m.theme.warning.Render("Transcript persistence error: ") + err.Error())
 			}
 		}
 
-		m.appendAssistantTranscript(response, m.turnFailed)
+		m.appendAssistantTranscript(response, wasFailed || wasCancelled)
 	}
 
 	m.streaming.Reset()
@@ -579,15 +649,21 @@ func (m *Model) finishTurn() tea.Cmd {
 
 	if !m.started.IsZero() {
 		elapsed := time.Since(m.started).Round(time.Millisecond)
-		if m.turnFailed {
-			m.addLog(warningStyle.Render(fmt.Sprintf("Failed in %s", elapsed)))
+		if wasCancelled {
+			m.addLog(m.theme.muted.Render(fmt.Sprintf("Stopped in %s", elapsed)))
+		} else if wasFailed {
+			m.addLog(m.theme.warning.Render(fmt.Sprintf("Failed in %s", elapsed)))
 		} else {
-			m.addLog(mutedStyle.Render(fmt.Sprintf("Completed in %s", elapsed)))
+			m.addLog(m.theme.muted.Render(fmt.Sprintf("Completed in %s", elapsed)))
 		}
 		m.started = time.Time{}
 	}
 
 	m.turnFailed = false
+	m.turnCancelled = false
+	if wasActive {
+		return m.completionNotification(wasFailed, wasCancelled)
+	}
 	return nil
 }
 
@@ -597,7 +673,7 @@ func (m *Model) flushProgressNarration() {
 	if narration == "" {
 		return
 	}
-	m.appendEphemeralBlock("Coder · narration", narration, progressStyle)
+	m.appendEphemeralBlock("Coder · narration", narration, m.theme.progress)
 }
 
 func (m *Model) flushThinking() {
@@ -606,7 +682,7 @@ func (m *Model) flushThinking() {
 	if thinking == "" {
 		return
 	}
-	m.appendEphemeralBlock("Coder · thinking", thinking, thinkingStyle)
+	m.appendEphemeralBlock("Coder · thinking", thinking, m.theme.thinking)
 }
 
 func (m *Model) appendEphemeralBlock(label, content string, style lipgloss.Style) {
@@ -615,13 +691,13 @@ func (m *Model) appendEphemeralBlock(label, content string, style lipgloss.Style
 		return
 	}
 
-	rendered, err := renderMarkdown(content, m.width-6)
+	rendered, err := m.renderMarkdown(content, m.width-6)
 	if err != nil || strings.TrimSpace(rendered) == "" {
 		rendered = content
 	}
 	rendered = strings.Trim(rendered, "\n")
 
-	block := mutedStyle.Render(label) + "\n" + style.Render(rendered)
+	block := m.theme.muted.Render(label) + "\n" + style.Render(rendered)
 	if len(m.log) > 0 && m.log[len(m.log)-1] != "" {
 		m.log = append(m.log, "")
 	}
@@ -630,7 +706,7 @@ func (m *Model) appendEphemeralBlock(label, content string, style lipgloss.Style
 }
 
 func (m *Model) successfulHistorySnapshot() ([]agentic.Message, bool) {
-	if m.turnFailed || m.stream == nil {
+	if m.turnFailed || m.turnCancelled || m.stream == nil {
 		return nil, false
 	}
 	snapshot, ok := m.stream.Snapshot()
@@ -718,7 +794,7 @@ func (m *Model) reportAgentError(source string, err error) {
 	if len(runes) > maxVisibleErrorRunes {
 		message = string(runes[:maxVisibleErrorRunes]) + "… (full details in ~/.coder/logs/coder.log)"
 	}
-	m.addLog(warningStyle.Render("Agent error: ") + message)
+	m.addLog(m.theme.error.Render("Agent error: ") + message)
 }
 
 func (m *Model) addLog(line string) {

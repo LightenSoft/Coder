@@ -31,6 +31,8 @@ summary_after_messages = 30
 [tui]
 verbose = true
 compact_tool_activity = true
+notifications = true
+theme = "auto" # auto, dark, or light
 
 [web]
 # Enable web research tools. The Tavily key is read from TAVILY_API_KEY in the process environment.
