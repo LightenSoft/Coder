@@ -53,11 +53,13 @@ type SessionsConfig struct {
 }
 
 type LimitsConfig struct {
-	CommandTimeoutSeconds int `toml:"command_timeout_seconds"`
-	MaxOutputBytes        int `toml:"max_output_bytes"`
-	MaxConcurrentTools    int `toml:"max_concurrent_tools"`
-	HistoryTokenBudget    int `toml:"history_token_budget"`
-	SummaryAfterMessages  int `toml:"summary_after_messages"`
+	CommandTimeoutSeconds           int `toml:"command_timeout_seconds"`
+	MaxOutputBytes                  int `toml:"max_output_bytes"`
+	MaxConcurrentTools              int `toml:"max_concurrent_tools"`
+	HistoryTokenBudget              int `toml:"history_token_budget"`
+	HistoryCompactionTriggerPercent int `toml:"history_compaction_trigger_percent"`
+	HistoryCompactionTargetPercent  int `toml:"history_compaction_target_percent"`
+	SummaryAfterMessages            int `toml:"summary_after_messages"`
 }
 
 type TUIConfig struct {
@@ -89,7 +91,11 @@ func Default() Config {
 		Sessions:  SessionsConfig{Directory: "~/.coder/sessions"},
 		Limits: LimitsConfig{
 			CommandTimeoutSeconds: 120, MaxOutputBytes: 64 * 1024,
-			MaxConcurrentTools: 1, HistoryTokenBudget: 16000, SummaryAfterMessages: 30,
+			MaxConcurrentTools:              1,
+			HistoryTokenBudget:              32768,
+			HistoryCompactionTriggerPercent: 85,
+			HistoryCompactionTargetPercent:  70,
+			SummaryAfterMessages:            30,
 		},
 		TUI: TUIConfig{Verbose: true, CompactToolActivity: true, Notifications: true, Theme: "auto"},
 		Web: WebConfig{
@@ -151,6 +157,12 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.HistoryTokenBudget < 1000 || c.Limits.SummaryAfterMessages < 2 {
 		return fmt.Errorf("history limits are too small")
+	}
+	if c.Limits.HistoryCompactionTriggerPercent < 50 || c.Limits.HistoryCompactionTriggerPercent > 95 {
+		return fmt.Errorf("limits.history_compaction_trigger_percent must be between 50 and 95")
+	}
+	if c.Limits.HistoryCompactionTargetPercent < 10 || c.Limits.HistoryCompactionTargetPercent >= c.Limits.HistoryCompactionTriggerPercent {
+		return fmt.Errorf("limits.history_compaction_target_percent must be at least 10 and lower than history_compaction_trigger_percent")
 	}
 	if c.Web.Provider != "tavily" {
 		return fmt.Errorf("web.provider must be tavily in this release")

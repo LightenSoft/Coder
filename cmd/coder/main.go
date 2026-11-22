@@ -48,6 +48,6 @@ func run(args []string) error {
 	}
 	return app.Run(context.Background(), app.Options{
 		ConfigPath: *configPath, Provider: *provider, Model: *modelID,
-		BaseURL: *baseURL, SelectModel: *selectModel,
+		BaseURL: *baseURL, SelectModel: *selectModel, Version: version,
 	})
 }

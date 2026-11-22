@@ -43,6 +43,8 @@ type Summary struct {
 	CreatedAt time.Time
 	Workspace string
 	Model     string
+	Active    bool
+	activeAt  time.Time
 }
 
 type Store struct {
@@ -63,12 +65,104 @@ func NewStore(baseDir, workspace string) (*Store, error) {
 	return &Store{dir: dir, workspace: workspace}, nil
 }
 
+// HarnessDirectory returns the private storage root used by Agentic's durable
+// execution journal. It is workspace-scoped like the display transcript, but
+// deliberately lives below a separate directory so the two formats cannot be
+// confused or overwrite one another.
+func (s *Store) HarnessDirectory() string {
+	return filepath.Join(s.dir, "agentic")
+}
+
 func (s *Store) New(model string) (string, error) {
+	// A workspace has one current session. Persist and activate the new
+	// session before retiring the old one so a failed create cannot strand the
+	// workspace with no recoverable active session. Its newest activation
+	// record wins if the process stops between these append-only updates.
+	summaries, err := s.List()
+	if err != nil {
+		return "", fmt.Errorf("list existing sessions: %w", err)
+	}
+
 	id, err := newID()
 	if err != nil {
 		return "", err
 	}
-	return id, s.Append(id, Record{Type: "session", Workspace: s.workspace, Model: model, TranscriptVersion: CurrentTranscriptVersion})
+	if err := s.Append(id, Record{Type: "session", Workspace: s.workspace, Model: model, TranscriptVersion: CurrentTranscriptVersion}); err != nil {
+		return "", err
+	}
+	if err := s.Append(id, Record{Type: "session_state", Status: "active"}); err != nil {
+		return "", err
+	}
+	for _, summary := range summaries {
+		if summary.Active {
+			if err := s.MarkInactive(summary.ID); err != nil {
+				return "", fmt.Errorf("retire previous session %q: %w", summary.ID, err)
+			}
+		}
+	}
+	return id, nil
+}
+
+// ActiveSession returns the most recently activated session that has not
+// been explicitly retired. Sessions created before lifecycle tracking are
+// considered active for backwards-compatible recovery.
+func (s *Store) ActiveSession() (Summary, bool, error) {
+	summaries, err := s.List()
+	if err != nil {
+		return Summary{}, false, err
+	}
+	var current Summary
+	found := false
+	for _, summary := range summaries {
+		newerActivation := summary.activeAt.After(current.activeAt) ||
+			(summary.activeAt.Equal(current.activeAt) && summary.CreatedAt.After(current.CreatedAt))
+		if summary.Active && (!found || newerActivation) {
+			current = summary
+			found = true
+		}
+	}
+	return current, found, nil
+}
+
+// MarkActive makes id the current workspace session and retires any previous
+// active session. It is used when the user explicitly resumes an older session.
+func (s *Store) MarkActive(id string) error {
+	if !validID(id) {
+		return fmt.Errorf("invalid session id")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, id+".jsonl")); err != nil {
+		return fmt.Errorf("find session %q: %w", id, err)
+	}
+	summaries, err := s.List()
+	if err != nil {
+		return fmt.Errorf("list existing sessions: %w", err)
+	}
+	// Promote the selected session first. If the process crashes before
+	// retiring the previous active session, ActiveSession uses this newest
+	// activation record to select the user's intended session on restart.
+	if err := s.Append(id, Record{Type: "session_state", Status: "active"}); err != nil {
+		return err
+	}
+	for _, summary := range summaries {
+		if summary.Active && summary.ID != id {
+			if err := s.MarkInactive(summary.ID); err != nil {
+				return fmt.Errorf("retire previous session %q: %w", summary.ID, err)
+			}
+		}
+	}
+	return nil
+}
+
+// MarkInactive retires a session from automatic startup recovery. Its complete
+// transcript and durable Agentic journal are retained for /resume <id>.
+func (s *Store) MarkInactive(id string) error {
+	if !validID(id) {
+		return fmt.Errorf("invalid session id")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, id+".jsonl")); err != nil {
+		return fmt.Errorf("find session %q: %w", id, err)
+	}
+	return s.Append(id, Record{Type: "session_state", Status: "inactive"})
 }
 
 func (s *Store) Append(id string, record Record) error {
@@ -191,9 +285,21 @@ func (s *Store) List() ([]Summary, error) {
 		var summary Summary
 		for scanner.Scan() {
 			var record Record
-			if json.Unmarshal(scanner.Bytes(), &record) == nil && record.Type == "session" {
-				summary = Summary{ID: id, CreatedAt: record.CreatedAt, Workspace: record.Workspace, Model: record.Model}
-				break
+			if json.Unmarshal(scanner.Bytes(), &record) != nil {
+				continue
+			}
+			switch record.Type {
+			case "session":
+				if summary.ID == "" {
+					// Before lifecycle tracking existed, the latest session was
+					// implicitly the current one. Keep that behavior on upgrade.
+					summary = Summary{ID: id, CreatedAt: record.CreatedAt, Workspace: record.Workspace, Model: record.Model, Active: true, activeAt: record.CreatedAt}
+				}
+			case "session_state":
+				if summary.ID != "" {
+					summary.Active = record.Status == "active"
+					summary.activeAt = record.CreatedAt
+				}
 			}
 		}
 		_ = f.Close()

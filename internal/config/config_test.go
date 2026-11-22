@@ -17,6 +17,70 @@ func TestDefaultModelRequestTimeout(t *testing.T) {
 	}
 }
 
+func TestDefaultHistoryCompactionPolicy(t *testing.T) {
+	cfg := Default()
+	if cfg.Limits.HistoryTokenBudget != 32768 {
+		t.Fatalf("default history token budget = %d, want 32768", cfg.Limits.HistoryTokenBudget)
+	}
+	if cfg.Limits.HistoryCompactionTriggerPercent != 85 {
+		t.Fatalf("default compaction trigger = %d, want 85", cfg.Limits.HistoryCompactionTriggerPercent)
+	}
+	if cfg.Limits.HistoryCompactionTargetPercent != 70 {
+		t.Fatalf("default compaction target = %d, want 70", cfg.Limits.HistoryCompactionTargetPercent)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Default() config should validate: %v", err)
+	}
+}
+
+func TestLoadKeepsDefaultHistoryCompactionPolicyWhenOmitted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	contents := `[limits]
+history_token_budget = 16000
+`
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Limits.HistoryCompactionTriggerPercent != 85 || cfg.Limits.HistoryCompactionTargetPercent != 70 {
+		t.Fatalf("loaded compaction policy = %d/%d, want 85/70",
+			cfg.Limits.HistoryCompactionTriggerPercent,
+			cfg.Limits.HistoryCompactionTargetPercent,
+		)
+	}
+}
+
+func TestValidateHistoryCompactionPercentages(t *testing.T) {
+	tests := []struct {
+		name    string
+		trigger int
+		target  int
+		wantErr bool
+	}{
+		{name: "valid defaults", trigger: 85, target: 70},
+		{name: "minimum trigger", trigger: 50, target: 10},
+		{name: "trigger below minimum", trigger: 49, target: 30, wantErr: true},
+		{name: "trigger above maximum", trigger: 96, target: 70, wantErr: true},
+		{name: "target below minimum", trigger: 85, target: 9, wantErr: true},
+		{name: "target equal trigger", trigger: 85, target: 85, wantErr: true},
+		{name: "target above trigger", trigger: 70, target: 80, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Limits.HistoryCompactionTriggerPercent = tc.trigger
+			cfg.Limits.HistoryCompactionTargetPercent = tc.target
+			if err := cfg.Validate(); (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestLoadKeepsDefaultModelRequestTimeoutWhenOmitted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	contents := `[model]

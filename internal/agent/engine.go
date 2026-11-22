@@ -1,26 +1,32 @@
 package agent
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
+	"log/slog"
+	"sync"
 
 	agentic "github.com/regularkevvv/agentic"
+	"github.com/regularkevvv/agentic/harness"
 	"github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/instructions"
 	"github.com/ubpat16/coder/internal/model"
+	"github.com/ubpat16/coder/internal/observability"
 	"github.com/ubpat16/coder/internal/tools"
 	"github.com/ubpat16/coder/internal/workspace"
 )
 
 type Engine struct {
-	agent       *agentic.Agent
 	modelConfig config.ModelConfig
+	harness     *harness.Harness[string]
+	harnessIDs  *sessionIDGenerator
+	mu          sync.Mutex
+	sessions    map[string]*harness.Session[string]
+	telemetry   *observability.Provider
 }
 
-func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, activityBroker *activity.Broker) (*Engine, error) {
+func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, activityBroker *activity.Broker, harnessDirectory string, telemetry *observability.Provider) (*Engine, error) {
 	llm, err := model.Connect(cfg.Model)
 	if err != nil {
 		return nil, err
@@ -30,39 +36,24 @@ func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, act
 		return nil, err
 	}
 	systemPrompt := buildSystemPrompt(w.Root, loadedInstructions, cfg)
-	counter := func(message agentic.Message) int {
-		data, err := json.Marshal(message)
-		if err != nil {
-			return 256
-		}
-		return max(1, len(data)/4)
+	presentation := activity.NewInstrumentation(activityBroker)
+	instrumentation, instrumentationErr := telemetry.AgenticInstrumentation(presentation)
+	if instrumentationErr != nil {
+		// Exporters are optional. A telemetry adapter failure must not prevent
+		// the local coding agent or its activity presentation from working.
+		slog.Warn("Agentic OpenTelemetry instrumentation unavailable; continuing without it", "error_type", fmt.Sprintf("%T", instrumentationErr))
+		instrumentation = presentation
 	}
-	processors := preserveLatestUserTurn(agentic.ChainProcessors(
-		agentic.SummarizeHistory(llm, cfg.Limits.SummaryAfterMessages),
-		agentic.SlidingWindowHistory(cfg.Limits.HistoryTokenBudget, counter),
-	))
 	runner := agentic.NewAgent(systemPrompt, llm,
 		agentic.WithMaxIterations(cfg.Agent.MaxIterations),
-		agentic.WithHistoryProcessor(processors),
 		agentic.WithAgentIdentity(agentic.AgentIdentity{Name: cfg.Agent.Name, Description: "Local-first software engineering agent", Version: "0.1.0"}),
-		agentic.WithInstrumentation(activity.NewInstrumentation(activityBroker)),
+		agentic.WithInstrumentation(instrumentation),
 	)
 	registry := tools.NewRegistry(w, cfg, broker)
 	if err := registry.Register(runner, cfg.SSH.Enabled); err != nil {
 		return nil, fmt.Errorf("register tools: %w", err)
 	}
-	return &Engine{agent: runner, modelConfig: cfg.Model}, nil
-}
-
-func (e *Engine) RunStream(ctx context.Context, prompt string, history []agentic.Message) (*agentic.StreamResult, error) {
-	if err := model.Preflight(ctx, e.modelConfig); err != nil {
-		return nil, err
-	}
-	options := []agentic.RunOption{agentic.WithRunModelStreaming(true)}
-	if len(history) > 0 {
-		options = append(options, agentic.WithMessages(history...))
-	}
-	return e.agent.RunStream(ctx, prompt, options...)
+	return newEngine(runner, llm, cfg, w.Root, harnessDirectory, telemetry)
 }
 
 func buildSystemPrompt(root, extra string, cfg config.Config) string {

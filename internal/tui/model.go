@@ -21,17 +21,27 @@ import (
 )
 
 type ChatEngine interface {
-	RunStream(context.Context, string, []agentic.Message) (*agentic.StreamResult, error)
+	RunStream(context.Context, string, string, []agentic.Message) (*agentic.StreamResult, []string, error)
+}
+
+type SessionRecoverer interface {
+	RecoverSession(context.Context, string, []agentic.Message) ([]agentic.Message, []string, error)
+}
+
+type SessionCloser interface {
+	CloseSession(context.Context, string) error
 }
 
 type Switcher func(provider, modelID string) (ChatEngine, error)
 
 type Options struct {
+	AppContext           context.Context
 	Engine               ChatEngine
 	Broker               *approval.Broker
 	Activity             *activityevents.Broker
 	Sessions             *session.Store
 	SessionID            string
+	ResumeAvailable      bool
 	Workspace            string
 	Provider             string
 	Model                string
@@ -47,6 +57,7 @@ type Options struct {
 }
 
 type Model struct {
+	appContext     context.Context
 	engine         ChatEngine
 	broker         *approval.Broker
 	activityBroker *activityevents.Broker
@@ -79,6 +90,7 @@ type Model struct {
 	showDetails          bool
 	showHelp             bool
 	busy                 bool
+	recovering           bool
 	planning             bool
 	verbose              bool
 	compactToolActivity  bool
@@ -92,8 +104,9 @@ type Model struct {
 }
 
 type streamReadyMsg struct {
-	stream *agentic.StreamResult
-	err    error
+	stream        *agentic.StreamResult
+	indeterminate []string
+	err           error
 }
 
 type streamEventMsg struct {
@@ -111,9 +124,21 @@ type (
 		provider, model string
 		err             error
 	}
+	sessionRecoveredMsg struct {
+		sessionID     string
+		messages      []agentic.Message
+		indeterminate []string
+		err           error
+		continueTask  bool
+	}
 )
 
 func New(opts Options) *Model {
+	appContext := opts.AppContext
+	if appContext == nil {
+		appContext = context.Background()
+	}
+
 	input := textarea.New()
 	input.Prompt = "› "
 	input.Placeholder = "Ask Coder to inspect, debug, or change your project…"
@@ -133,7 +158,8 @@ func New(opts Options) *Model {
 	}
 
 	m := &Model{
-		engine: opts.Engine, broker: opts.Broker, activityBroker: opts.Activity, sessions: opts.Sessions,
+		appContext: appContext,
+		engine:     opts.Engine, broker: opts.Broker, activityBroker: opts.Activity, sessions: opts.Sessions,
 		sessionID: opts.SessionID, workspace: opts.Workspace,
 		provider: opts.Provider, modelName: opts.Model, configPath: opts.ConfigPath,
 		available: opts.Available, switchModel: opts.SwitchModel, input: input,
@@ -154,6 +180,9 @@ func New(opts Options) *Model {
 
 	m.addLog(m.theme.muted.Render("Workspace: " + opts.Workspace))
 	m.addLog(m.theme.muted.Render("Model: " + opts.Provider + " / " + opts.Model))
+	if opts.ResumeAvailable {
+		m.addLog(m.theme.muted.Render("An existing workspace session is available. Use /continue to recover its latest durable checkpoint and continue the previous task, or /new to start fresh."))
+	}
 
 	return m
 }
@@ -207,6 +236,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitActivity(m.activityBroker)
 
 	case streamReadyMsg:
+		if len(msg.indeterminate) > 0 {
+			m.addLog(m.theme.warning.Render("Recovered without re-running tools whose outcome was unknown: ") + strings.Join(msg.indeterminate, ", ") + ". Inspect their effects before relying on the result.")
+		}
 		if msg.err != nil {
 			m.turnFailed = true
 			m.reportAgentError("stream initialization", msg.err)
@@ -230,9 +262,37 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addLog(m.theme.warning.Render("Model switch failed: ") + msg.err.Error())
 			return m, nil
 		}
+		if closer, ok := m.engine.(SessionCloser); ok {
+			if err := closer.CloseSession(m.appContext, m.sessionID); err != nil {
+				m.addLog(m.theme.warning.Render("Model switch could not release the active session: ") + err.Error())
+				return m, nil
+			}
+		}
 		m.engine, m.provider, m.modelName = msg.engine, msg.provider, msg.model
 		m.addLog("Active model changed to " + msg.provider + " / " + msg.model)
 		_ = m.sessions.Append(m.sessionID, session.Record{Type: "model", Model: msg.provider + "/" + msg.model})
+		return m, nil
+
+	case sessionRecoveredMsg:
+		if msg.sessionID != m.sessionID {
+			return m, nil
+		}
+		m.recovering = false
+		if msg.err != nil {
+			m.addLog(m.theme.warning.Render("Checkpoint recovery failed: ") + msg.err.Error())
+			m.refreshConversation()
+			return m, nil
+		}
+		m.applyRecoveredHistory(msg.messages)
+		if len(msg.indeterminate) > 0 {
+			m.addLog(m.theme.warning.Render("Recovery continued without re-running tools whose outcome was unknown: ") + strings.Join(msg.indeterminate, ", ") + ". Inspect their effects before relying on the result.")
+		} else {
+			m.addLog(m.theme.muted.Render("Session checkpoint recovered."))
+		}
+		m.refreshConversation()
+		if msg.continueTask {
+			return m, m.submit(m.continuationPrompt())
+		}
 		return m, nil
 
 	case tea.KeyPressMsg:
@@ -309,7 +369,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "ctrl+s":
 			text := strings.TrimSpace(m.input.Value())
-			if text == "" || m.busy {
+			if text == "" || m.busy || m.recovering {
 				return m, nil
 			}
 			m.input.Reset()
@@ -370,6 +430,9 @@ func (m *Model) composerView() string {
 
 func (m *Model) statusView() string {
 	statusText := fmt.Sprintf("session %s  ·  Ctrl+S send  ·  Ctrl+T activity  ·  F1 help", shortID(m.sessionID))
+	if m.recovering {
+		statusText = "recovering checkpoint…  ·  " + statusText
+	}
 
 	if m.activityOpen {
 		statusText += "  ·  Ctrl+O details  ·  Ctrl+J/K select"
@@ -494,6 +557,10 @@ func (m *Model) refreshConversation() {
 }
 
 func (m *Model) submit(prompt string) tea.Cmd {
+	if m.busy || m.recovering {
+		m.addLog("Cannot submit another prompt while a turn or checkpoint recovery is active.")
+		return nil
+	}
 	m.resetActivity()
 	m.stream = nil
 	m.turnFailed = false
@@ -514,12 +581,14 @@ func (m *Model) submit(prompt string) tea.Cmd {
 		prompt = "First inspect the relevant project context and briefly present an implementation plan. Do not modify files until the user approves each required operation.\n\nUser request: " + prompt
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(m.appContext)
 	m.turnCtx, m.cancelTurn = ctx, cancel
+	sessionID := m.sessionID
+	history := m.history()
 
 	return func() tea.Msg {
-		stream, err := m.engine.RunStream(ctx, prompt, m.history())
-		return streamReadyMsg{stream: stream, err: err}
+		stream, indeterminate, err := m.engine.RunStream(ctx, sessionID, prompt, history)
+		return streamReadyMsg{stream: stream, indeterminate: indeterminate, err: err}
 	}
 }
 

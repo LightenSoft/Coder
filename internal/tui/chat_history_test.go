@@ -127,3 +127,42 @@ func TestFailedTurnDoesNotExposeHistorySnapshotForPersistence(t *testing.T) {
 		t.Fatal("failed turn replaced the last known-good in-memory history")
 	}
 }
+
+func TestApplyRecoveredHistoryBackfillsInterruptedAssistantTranscriptOnce(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.New("lm_studio/test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(id, session.Record{Type: "user", Content: "Implement the fix"}); err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(Options{Workspace: "/workspace/project", Sessions: store, SessionID: id})
+	messages := []agentic.Message{
+		agentic.NewTextMessage(agentic.RoleUser, "Implement the fix"),
+		agentic.NewToolUseMessage(agentic.ToolUse{ID: "call-1", Name: "write_file"}),
+		agentic.NewToolResultMessage("call-1", "file updated", false),
+		agentic.NewTextMessage(agentic.RoleAssistant, "The fix is implemented and verified."),
+	}
+
+	m.applyRecoveredHistory(messages)
+	m.applyRecoveredHistory(messages)
+
+	transcript, err := store.LoadTranscript(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcript.Records) != 2 {
+		t.Fatalf("display transcript has %d records, want user plus one recovered assistant", len(transcript.Records))
+	}
+	if transcript.Records[1].Type != "assistant" || transcript.Records[1].Content != "The fix is implemented and verified." {
+		t.Fatalf("recovered assistant record = %#v", transcript.Records[1])
+	}
+	if len(m.historyCache) != len(messages) {
+		t.Fatalf("recovered history cache has %d messages, want %d", len(m.historyCache), len(messages))
+	}
+}

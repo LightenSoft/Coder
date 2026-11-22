@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	agentic "github.com/regularkevvv/agentic"
@@ -20,6 +21,16 @@ func (m *Model) restoreSession(id string) error {
 	transcript, err := m.sessions.LoadTranscript(id)
 	if err != nil {
 		return fmt.Errorf("load session transcript: %w", err)
+	}
+	if id != m.sessionID {
+		if closer, ok := m.engine.(SessionCloser); ok {
+			if err := closer.CloseSession(m.appContext, m.sessionID); err != nil {
+				return fmt.Errorf("close current Agentic session: %w", err)
+			}
+		}
+	}
+	if err := m.sessions.MarkActive(id); err != nil {
+		return fmt.Errorf("make session current: %w", err)
 	}
 
 	var historyMessages []agentic.Message
@@ -45,6 +56,7 @@ func (m *Model) restoreSession(id string) error {
 	m.turnCtx = nil
 	m.cancelTurn = nil
 	m.busy = false
+	m.recovering = false
 	m.turnFailed = false
 	m.turnCancelled = false
 
@@ -52,9 +64,10 @@ func (m *Model) restoreSession(id string) error {
 		m.log = append(m.log, m.theme.muted.Render("This session has no displayable chat messages yet."))
 	}
 	m.log = append(m.log, m.theme.muted.Render("Resumed session "+shortID(id)))
-	if historyErr != nil {
+	_, hasHarnessRecovery := m.engine.(SessionRecoverer)
+	if historyErr != nil && !hasHarnessRecovery {
 		m.log = append(m.log, m.theme.warning.Render("The visible transcript was restored, but saved model context could not be loaded: ")+historyErr.Error())
-	} else if len(historyMessages) == 0 {
+	} else if len(historyMessages) == 0 && !hasHarnessRecovery {
 		m.log = append(m.log, m.theme.muted.Render("No saved model context is available; the next turn will start without prior LLM context."))
 	}
 
@@ -62,6 +75,159 @@ func (m *Model) restoreSession(id string) error {
 	m.conversation.GotoBottom()
 	m.resizeConversation()
 	return nil
+}
+
+// continuationPrompt normally relies on the recovered Agentic transcript. A
+// crash can occur after Coder durably records the user's request but before
+// the harness accepts its first checkpoint (for example, during model
+// preflight). In that case, include the latest missing request from Coder's
+// display transcript so /continue still has a concrete task to resume.
+func (m *Model) continuationPrompt() string {
+	prompt := continueFromCheckpointPrompt
+	if m.sessions == nil {
+		return prompt
+	}
+	transcript, err := m.sessions.LoadTranscript(m.sessionID)
+	if err != nil {
+		return prompt
+	}
+
+	latestTaskIndex := -1
+	for index := len(transcript.Records) - 1; index >= 0; index-- {
+		record := transcript.Records[index]
+		if record.Type != "user" || strings.TrimSpace(record.Content) == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(record.Content), continueFromCheckpointPrompt) {
+			continue
+		}
+		latestTaskIndex = index
+		break
+	}
+	if latestTaskIndex < 0 {
+		return prompt
+	}
+
+	latestTask := strings.TrimSpace(transcript.Records[latestTaskIndex].Content)
+	for _, message := range m.historyCache {
+		if message.Role == agentic.RoleUser && strings.TrimSpace(message.GetTextContent()) == latestTask {
+			return prompt
+		}
+	}
+
+	// The model history does not contain this last request. Carry it over as
+	// quoted context, not as an instruction to repeat already completed work.
+	var lastAssistant string
+	lastAssistantStatus := ""
+	for _, record := range transcript.Records[latestTaskIndex+1:] {
+		if record.Type == "user" && !strings.HasPrefix(strings.TrimSpace(record.Content), continueFromCheckpointPrompt) {
+			break
+		}
+		if record.Type == "assistant" && strings.TrimSpace(record.Content) != "" {
+			lastAssistant = strings.TrimSpace(record.Content)
+			lastAssistantStatus = record.Status
+		}
+	}
+
+	prompt += "\n\nThe latest task is present in Coder's durable display transcript but is missing from the recovered model history. Treat it as the task to resume, inspect the workspace before acting, and do not repeat steps that are already complete.\n"
+	prompt += "Original user request (JSON-encoded): " + strconv.Quote(latestTask)
+	if lastAssistant != "" {
+		status := lastAssistantStatus
+		if status == "" {
+			status = "saved"
+		}
+		prompt += "\nLast visible assistant response (" + status + ", JSON-encoded): " + strconv.Quote(lastAssistant)
+	}
+	return prompt
+}
+
+func (m *Model) hasPreviousTask() bool {
+	if len(m.historyCache) > 0 {
+		for _, message := range m.historyCache {
+			if message.Role == agentic.RoleUser && strings.TrimSpace(message.GetTextContent()) != "" {
+				return true
+			}
+		}
+	}
+	if m.sessions == nil {
+		return false
+	}
+	transcript, err := m.sessions.LoadTranscript(m.sessionID)
+	if err != nil {
+		return false
+	}
+	for _, record := range transcript.Records {
+		if record.Type == "user" && strings.TrimSpace(record.Content) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// applyRecoveredHistory refreshes the legacy history cache from the harness's
+// authoritative journal. If recovery completed a user turn whose display
+// transcript was interrupted, it appends that final answer exactly once.
+func (m *Model) applyRecoveredHistory(messages []agentic.Message) {
+	if len(messages) == 0 {
+		return
+	}
+	m.historyCache = append([]agentic.Message(nil), messages...)
+
+	data, err := agentic.NewHistory(messages...).SaveJSON()
+	if err == nil && m.sessions != nil {
+		err = m.sessions.SaveHistory(m.sessionID, data)
+	}
+	if err != nil {
+		m.addLog(m.theme.warning.Render("Recovered model history could not be mirrored to the legacy session cache: ") + err.Error())
+	}
+	if m.sessions == nil {
+		return
+	}
+
+	transcript, err := m.sessions.LoadTranscript(m.sessionID)
+	if err != nil {
+		m.addLog(m.theme.warning.Render("Recovered display transcript could not be checked: ") + err.Error())
+		return
+	}
+	lastUserRecord, lastAssistantRecord := -1, -1
+	for index, record := range transcript.Records {
+		switch record.Type {
+		case "user":
+			lastUserRecord = index
+		case "assistant":
+			lastAssistantRecord = index
+		}
+	}
+	if lastUserRecord < 0 || lastAssistantRecord > lastUserRecord {
+		return
+	}
+
+	lastUserMessage := -1
+	for index := range messages {
+		if messages[index].Role == agentic.RoleUser {
+			lastUserMessage = index
+		}
+	}
+	if lastUserMessage < 0 {
+		return
+	}
+	response := ""
+	for _, message := range messages[lastUserMessage+1:] {
+		if message.Role != agentic.RoleAssistant || len(message.GetToolUses()) > 0 {
+			continue
+		}
+		if content := strings.TrimSpace(message.GetTextContent()); content != "" {
+			response = content
+		}
+	}
+	if response == "" {
+		return
+	}
+	if err := m.sessions.Append(m.sessionID, session.Record{Type: "assistant", Content: response, Status: "complete"}); err != nil {
+		m.addLog(m.theme.warning.Render("Recovered answer could not be added to the display transcript: ") + err.Error())
+		return
+	}
+	m.appendAssistantTranscript(response, false)
 }
 
 func (m *Model) restoreTranscriptLines(transcript session.Transcript, history []agentic.Message) []string {

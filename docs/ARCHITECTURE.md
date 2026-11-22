@@ -11,6 +11,7 @@ cmd/coder
        ├── internal/tui         Bubble Tea state machine and interaction
        ├── internal/approval    approval request/reply broker
        ├── internal/activity    presentation-only tool lifecycle events
+       ├── internal/observability optional OpenTelemetry providers and metrics
        ├── internal/session     JSONL session persistence
        ├── internal/instructions layered AGENTS.md discovery
        ├── internal/tools       tool schemas, registration, orchestration
@@ -28,6 +29,7 @@ cmd/coder
 - `websearch` owns the provider contract and external search/extraction clients; it does not know about Agentic or the TUI.
 - `tui` depends on the `ChatEngine` interface and approval/activity/session packages. It does not construct model clients.
 - `activity` receives Agentic instrumentation callbacks and publishes presentation events; it does not write to model history or session transcripts.
+- `observability` owns the optional OpenTelemetry SDK/exporter lifecycle. Agentic's separate OTel adapter emits GenAI spans and usage metrics; Coder adds process, run, recovery, and snapshot telemetry without exporting workspace content.
 - `model` does not know about sessions, tools, or UI state.
 
 This keeps provider switches and TUI changes from leaking into the tool implementation.
@@ -44,11 +46,15 @@ Model discovery calls `GET /models`; conversations use the provider's chat compl
 
 The model server receives the prompts, project context, and tool results that Coder sends to it. For a truly local workflow, point Coder at a local model server.
 
-## Agent runtime and history
+## Agent runtime, durable execution, and history
 
-`internal/agent` owns the system prompt, identity, max iteration limit, tools, and Agentic history processors. It returns Agentic's stream result to the TUI. The UI consumes stream events and saves the final message snapshot to the session store after the event channel closes.
+`internal/agent` owns the system prompt, identity, max iteration limit, and Coder tool registry. Each Coder session is also an Agentic durable-harness session using the same session ID. The harness owns the authoritative protocol transcript, run lifecycle, tool-call frontier, context projection, and recovery. Coder keeps its existing tool handlers, approval broker, instrumentation, and Activity presentation; the harness is not configured with its own workspace or shell capabilities.
 
-History processing combines summarization with a sliding-window token budget. The JSONL session store retains the most recent full Agentic history snapshot, so compaction of model context does not remove the saved transcript.
+The harness journal is event-driven, not timer-driven. Accepted prompts and authoritative Agentic events are appended synchronously before they are published. In particular, committed assistant messages, tool starts, and tool results form durable recovery boundaries. Text and thinking previews are transient presentation data and are not checkpointed. A long model-only inference therefore does not produce periodic checkpoints or attempt to serialize the model's private reasoning. After a restart, the driver continues from the latest durable protocol state.
+
+Context compaction is a projection over the durable transcript. A bounded LLM summary is persisted as a compaction recipe, while the canonical conversation remains in the harness journal. This avoids treating a shortened model prompt as the source of truth for recovery.
+
+The TUI still consumes an Agentic-compatible stream interface. `internal/agent` adapts typed harness observations to that interface, while Coder's session store mirrors successful protocol history for compatibility with older sessions and keeps the separate visible user/assistant transcript.
 
 ## Tool, approval, and Activity lifecycle
 
@@ -82,9 +88,19 @@ This boundary only applies to Coder's built-in filesystem tools. Approved Bash c
 
 ## Session format and restoration
 
-Each session is an append-only JSONL file. User and assistant display messages are persisted as ordered `user` and `assistant` transcript records. The session metadata record declares the transcript version so older sessions can fall back to the visible user/assistant text available in their saved Agentic history. Agentic protocol history is stored separately as a `history` record and is restored independently for the next model turn. This preserves tool-use/result messages needed by Agentic without rendering them as chat messages.
+Coder's session store remains an append-only JSONL file. User and assistant display messages are persisted as ordered `user` and `assistant` transcript records; the metadata record declares the transcript version. A successful turn also mirrors Agentic protocol history into a `history` record for compatibility and migration. Tool-use/result messages remain model protocol data and are never rendered as chat messages.
 
-Activity events are intentionally ephemeral presentation state: they are not persisted as chat records and are not injected into Agentic history. Resuming a session restores the visible transcript and model protocol history independently. The store partitions sessions by a short SHA-256 digest of the canonical workspace path.
+The Agentic harness uses a separate private directory below the workspace-scoped session directory: `agentic/journals` for durable execution journals and `agentic/artifacts` for harness artifacts. The two formats are deliberately isolated. Startup reuses the newest session still marked active; normal shutdown leaves it active, while `/new` retires it. `/continue` restores the current session transcript, opens the same Agentic journal, reconciles the durable execution frontier, and submits a continuation instruction. `/resume <id>` restores another saved session without automatically starting a new turn. If no harness journal exists (a session created before this integration), the last valid saved Agentic history is imported once as the initial harness history. If a request was saved in the visible transcript but had not yet reached the Agentic journal, `/continue` includes that missing request as quoted context.
+
+If recovery finds a tool handler that started but has no durably committed result, its side effect is indeterminate. Coder does not execute that call again. It records an explicit unknown-outcome tool result and lets the model continue with that uncertainty in context; the TUI warns the user which tools need their effects inspected. This is conservative because a command may have changed files or an external system before the process stopped. A tool call that was planned but never started can be closed as interrupted without being re-executed.
+
+Activity events are presentation telemetry and remain separate from chat transcript records. Text/thinking previews and the Activity panel are not recovery state. The session store partitions sessions by a short SHA-256 digest of the canonical workspace path.
+
+The integration uses Agentic's experimental `harness` module at v0.8.0. Keep the harness dependency isolated behind `internal/agent`; upgrading it should include a review of its journal/recovery contracts and the Coder adapter.
+
+## Observability boundary
+
+OpenTelemetry is configured at the application composition root. The `internal/observability` package uses standard OTLP/HTTP exporters and Agentic's optional OpenTelemetry adapter, so Logfire is a backend choice rather than an application dependency. A local `.logfire/logfire_credentials.json` created by `uvx logfire-cli init` is discovered automatically; explicit OTLP configuration takes precedence, and custom/self-hosted Logfire endpoints require `LOGFIRE_BASE_URL`. Agentic content capture remains disabled, and Coder-owned spans contain only low-cardinality outcomes, model/provider identity, recovery state, and timing metadata. In-flight model gauges are periodically sampled for visibility during long generations; they never write to, or advance, the durable execution journal.
 
 ## Maintainability rules
 

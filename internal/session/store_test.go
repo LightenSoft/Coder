@@ -37,6 +37,21 @@ func TestAppendAndLoadHistory(t *testing.T) {
 	}
 }
 
+func TestHarnessDirectoryIsWorkspaceScopedAndSeparateFromTranscript(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	harnessDir := store.HarnessDirectory()
+	if harnessDir == store.dir {
+		t.Fatal("harness journal directory must not be the display transcript directory")
+	}
+	if filepath.Dir(harnessDir) != store.dir || filepath.Base(harnessDir) != "agentic" {
+		t.Fatalf("harness directory = %q, want an agentic child of %q", harnessDir, store.dir)
+	}
+}
+
 func TestLoadHistoryRejectsInvalidSessionID(t *testing.T) {
 	store, err := NewStore(t.TempDir(), t.TempDir())
 	if err != nil {
@@ -144,5 +159,137 @@ func TestLoadTranscriptTreatsMissingVersionAsLegacy(t *testing.T) {
 	}
 	if transcript.Version != 0 {
 		t.Fatalf("legacy transcript version = %d, want 0", transcript.Version)
+	}
+}
+
+func TestActiveSessionSurvivesStoreReopenAndNewSessionRetiresPrevious(t *testing.T) {
+	base := t.TempDir()
+	workspace := "/workspace/project"
+	store, err := NewStore(base, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstID, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewStore(base, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, ok, err := reopened.ActiveSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || active.ID != firstID {
+		t.Fatalf("active session = %#v, found=%t; want %q", active, ok, firstID)
+	}
+
+	secondID, err := reopened.New("test-model-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, ok, err = reopened.ActiveSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || active.ID != secondID {
+		t.Fatalf("active session = %#v, found=%t; want %q", active, ok, secondID)
+	}
+
+	summaries, err := reopened.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, summary := range summaries {
+		if summary.ID == firstID && summary.Active {
+			t.Fatal("starting a new session must retire the previous active session")
+		}
+	}
+}
+
+func TestMarkActiveSwitchesCurrentSessionAndKeepsHistory(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstID, err := store.New("first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := store.New("second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkActive(firstID); err != nil {
+		t.Fatal(err)
+	}
+	active, ok, err := store.ActiveSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || active.ID != firstID {
+		t.Fatalf("active session = %#v, found=%t; want %q", active, ok, firstID)
+	}
+	if _, err := store.LoadTranscript(secondID); err != nil {
+		t.Fatalf("retiring a session must preserve its transcript: %v", err)
+	}
+}
+
+func TestLegacySessionWithoutLifecycleRecordRemainsRecoverable(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := newID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRecord, err := json.Marshal(Record{Type: "session", SessionID: id, CreatedAt: time.Now().UTC(), Workspace: store.workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.dir, id+".jsonl"), append(legacyRecord, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	active, ok, err := store.ActiveSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || active.ID != id {
+		t.Fatalf("legacy active session = %#v, found=%t; want %q", active, ok, id)
+	}
+}
+
+func TestMostRecentlyActivatedSessionWinsDuringInterruptedSwitch(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	olderID, err := store.New("older-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newerID, err := store.New("newer-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Marking the older saved session active is the first durable step in
+	// MarkActive. A crash here leaves both sessions marked active; the newest
+	// activation record must still win over the newer session's CreatedAt.
+	if err := store.Append(olderID, Record{Type: "session_state", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	active, ok, err := store.ActiveSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || active.ID != olderID {
+		t.Fatalf("active session after interrupted switch = %#v, found=%t; want %q", active, ok, olderID)
+	}
+	if active.ID == newerID {
+		t.Fatal("session creation time must not override a more recent explicit activation")
 	}
 }

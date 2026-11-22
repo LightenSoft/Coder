@@ -16,7 +16,7 @@
 - **SSH:** invokes the system `ssh` binary and reuses `~/.ssh/config`, SSH keys, and your SSH agent.
 - **Conservative approvals:** every shell command, SSH command, and file mutation requires an individual approval.
 - **Workspace-aware filesystem tools:** built-in file operations reject paths outside the selected workspace and reject symlinks that resolve outside it.
-- **Persistent sessions:** append-only JSONL records with Agentic message history; new launch starts a fresh session, and `/resume` restores a previous one.
+- **Crash-recoverable sessions:** workspace-scoped JSONL transcripts plus Agentic's durable execution journal; launches retain the current session, `/continue` restores its latest checkpoint, and `/new` deliberately starts fresh.
 - **Layered project instructions:** global, root, nested `AGENTS.md`, and `AGENTS.override.md` instructions.
 - **Hybrid context management:** Agentic summarization and sliding-window processors reduce prompt history while the full history remains in the session log.
 - **Provider resilience:** up to two bounded retries (three attempts total) with backoff for transient and empty model responses; streaming retries stop once text or a tool call has been emitted, preventing replayed tool execution.
@@ -112,7 +112,9 @@ directory = "~/.coder/sessions"
 command_timeout_seconds = 120
 max_output_bytes = 65536
 max_concurrent_tools = 1
-history_token_budget = 16000
+history_token_budget = 32768 # Match the context configured for your loaded model.
+history_compaction_trigger_percent = 85
+history_compaction_target_percent = 70
 summary_after_messages = 30
 
 [tui]
@@ -130,6 +132,13 @@ max_results = 5 # 1-10
 request_timeout_seconds = 30 # 1-120
 max_content_bytes = 32768 # 1 KiB-256 KiB
 ```
+
+`history_token_budget` controls the history context budget passed to Agentic. Set
+it to the context capacity configured for the loaded model, leaving room for
+the system prompt, tool schemas, and generated output. Compaction starts at
+`history_compaction_trigger_percent` and aims to reduce history to
+`history_compaction_target_percent` of that budget. The defaults are 32K,
+85%, and 70%, respectively.
 
 Execution defaults are configurable. The default command timeout is 120 seconds, captured output is capped at 64 KiB, the agent may perform up to 30 iterations per turn, and tool concurrency is one. Command-level timeout overrides can shorten but not extend the configured maximum.
 
@@ -160,8 +169,9 @@ Coder uses a multiline text area. The current key bindings are:
 | `/model lm_studio <model-id>` | Switch to an LM Studio model |
 | `/model ollama <model-id>` | Switch to an Ollama model |
 | `/model openai_compatible <model-id>` | Switch to a model at the configured compatible endpoint |
-| `/new` | Start a fresh conversation |
-| `/resume <session-id>` | Resume a saved conversation |
+| `/new` | Retire the current conversation and start fresh |
+| `/continue` | Recover the current session's latest durable checkpoint and continue the previous task |
+| `/resume <session-id>` | Switch to and restore another saved conversation |
 | `/sessions` | List saved conversations |
 | `/status` | Show workspace, model, and session |
 | `/approvals` | Explain the current approval policy |
@@ -174,7 +184,7 @@ Coder uses a multiline text area. The current key bindings are:
 | `/clear` | Clear the visible transcript |
 | `/exit` | Exit Coder |
 
-Launching Coder always creates a new session. Use `/sessions` and `/resume` to continue earlier work.
+Launching Coder reopens the most recent active session for the current workspace. After an interrupted run or process crash, use `/continue` to restore its latest durable checkpoint and ask Coder to continue the unfinished work. If the latest prompt was persisted to the display transcript but had not yet reached the Agentic journal, `/continue` carries that request forward as context. Use `/new` to retire the current session and start a clean conversation. `/sessions` lists saved sessions, and `/resume <session-id>` switches to another one.
 
 ## Tools and approvals
 
@@ -205,7 +215,7 @@ Repository contents, model output, shell output, and remote host output are trea
 
 ## Sessions and project instructions
 
-Sessions are stored as JSONL under `~/.coder/sessions/<workspace-hash>/`. The JSONL log includes session metadata, prompts, model changes, and serialized Agentic history snapshots.
+Sessions are stored as JSONL under `~/.coder/sessions/<workspace-hash>/`. The JSONL transcript includes session metadata, prompts, visible assistant responses, model changes, serialized Agentic history snapshots, and whether a session is the current workspace session. A separate `agentic/` subtree stores the Agentic execution journal and artifacts used for checkpoint recovery. Normal shutdown leaves the current session available; `/new` retires it without deleting its history.
 
 Instruction files are loaded in this order:
 
@@ -247,3 +257,7 @@ Before each agent turn, Coder checks the configured LM Studio model through the 
 During an active run, Coder displays assistant narration and provider thinking deltas as transient, visually distinct conversation blocks. Text emitted before a tool call is treated as narration; it remains visible in the current TUI process but is not written to the user-visible session transcript. The final assistant answer is persisted normally. Transient blocks are not reconstructed when a session is resumed.
 
 Unsigned thinking content is removed from new persisted Agentic history snapshots. Provider-issued thinking blocks that include replay material (a signature, reasoning-item ID, or provider-specific details) are retained in the private Agentic protocol history when required to make subsequent provider requests valid. These protocol blocks are not rendered as saved chat messages. Tool-call and tool-result protocol messages remain intact.
+
+## Observability
+
+Coder can export OpenTelemetry traces, metrics, and logs to Pydantic Logfire or any OTLP-compatible backend. See [Observability setup](docs/OBSERVABILITY.md) for configuration and privacy details.

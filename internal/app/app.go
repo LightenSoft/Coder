@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,11 +15,15 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+
 	"github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/agent"
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/model"
+	"github.com/ubpat16/coder/internal/observability"
 	"github.com/ubpat16/coder/internal/session"
 	"github.com/ubpat16/coder/internal/tui"
 	"github.com/ubpat16/coder/internal/workspace"
@@ -30,9 +35,10 @@ type Options struct {
 	Model       string
 	BaseURL     string
 	SelectModel bool
+	Version     string
 }
 
-func Run(ctx context.Context, opts Options) error {
+func Run(ctx context.Context, opts Options) (runErr error) {
 	restoreLogging, err := configureLogging()
 	if err != nil {
 		return fmt.Errorf("configure file logging: %w", err)
@@ -43,6 +49,33 @@ func Run(ctx context.Context, opts Options) error {
 			// so this cleanup diagnostic cannot interfere with the TUI.
 			fmt.Fprintln(os.Stderr, "coder: close log file:", closeErr)
 		}
+	}()
+
+	telemetry, telemetryErr := observability.New(ctx, opts.Version)
+	if telemetryErr != nil {
+		slog.Warn("OpenTelemetry initialization failed; continuing without telemetry", "error_type", fmt.Sprintf("%T", telemetryErr))
+		telemetry = observability.Disabled()
+	}
+	shutdownTelemetry := func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if shutdownErr := telemetry.Shutdown(shutdownCtx); shutdownErr != nil {
+			slog.Warn("OpenTelemetry shutdown failed", "error_type", fmt.Sprintf("%T", shutdownErr))
+		}
+	}
+	defer shutdownTelemetry()
+
+	appContext, cancelApp := context.WithCancel(ctx)
+	ctx, appSpan := telemetry.StartSpan(appContext, "coder.app.run")
+	defer func() {
+		if runErr != nil {
+			appSpan.SetAttributes(attribute.String("coder.outcome", "failed"))
+			appSpan.SetStatus(codes.Error, "application run failed")
+		} else {
+			appSpan.SetAttributes(attribute.String("coder.outcome", "completed"))
+		}
+		cancelApp()
+		appSpan.End()
 	}()
 
 	cfg, configPath, err := loadConfig(opts.ConfigPath)
@@ -80,14 +113,23 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	sessionID, err := store.New(cfg.Model.Provider + "/" + cfg.Model.Model)
+	activeSession, hasActiveSession, err := store.ActiveSession()
 	if err != nil {
-		return fmt.Errorf("create session: %w", err)
+		return fmt.Errorf("find current session: %w", err)
+	}
+	sessionID := ""
+	if hasActiveSession {
+		sessionID = activeSession.ID
+	} else {
+		sessionID, err = store.New(cfg.Model.Provider + "/" + cfg.Model.Model)
+		if err != nil {
+			return fmt.Errorf("create session: %w", err)
+		}
 	}
 
 	broker := approval.NewBroker()
 	activityBroker := activity.NewBroker()
-	engine, err := agent.New(cfg, w, broker, activityBroker)
+	engine, err := agent.New(cfg, w, broker, activityBroker, store.HarnessDirectory(), telemetry)
 	if err != nil {
 		return fmt.Errorf("initialize agent with model %q at %s: %w\n\nCheck that the model server is running, the model is loaded, the configured model ID is correct, and any enabled tool integrations are configured", cfg.Model.Model, cfg.Model.BaseURL, err)
 	}
@@ -106,7 +148,7 @@ func Run(ctx context.Context, opts Options) error {
 		default:
 			return nil, fmt.Errorf("unsupported provider %q", provider)
 		}
-		return agent.New(next, w, broker, activityBroker)
+		return agent.New(next, w, broker, activityBroker, store.HarnessDirectory(), telemetry)
 	}
 
 	availableLabels := make([]string, 0, len(available))
@@ -114,14 +156,16 @@ func Run(ctx context.Context, opts Options) error {
 		availableLabels = append(availableLabels, item.Provider+" / "+item.ID)
 	}
 	program := tea.NewProgram(tui.New(tui.Options{
-		Engine: engine, Broker: broker, Activity: activityBroker, Sessions: store, SessionID: sessionID,
+		AppContext: ctx,
+		Engine:     engine, Broker: broker, Activity: activityBroker, Sessions: store, SessionID: sessionID,
 		Workspace: w.Root, Provider: cfg.Model.Provider, Model: cfg.Model.Model,
-		ConfigPath: configPath, Available: availableLabels, SwitchModel: switcher,
+		ResumeAvailable: hasActiveSession,
+		ConfigPath:      configPath, Available: availableLabels, SwitchModel: switcher,
 		Planning: cfg.Agent.Planning == "automatic", Verbose: cfg.TUI.Verbose,
 		CompactToolActivity:  cfg.TUI.CompactToolActivity,
 		NotificationsEnabled: cfg.TUI.Notifications,
 		Theme:                cfg.TUI.Theme,
-	}))
+	}), tea.WithContext(ctx))
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("run terminal interface: %w", err)
 	}

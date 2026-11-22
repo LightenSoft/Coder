@@ -25,7 +25,9 @@ directory = "~/.coder/sessions"
 command_timeout_seconds = 120
 max_output_bytes = 65536
 max_concurrent_tools = 1
-history_token_budget = 16000
+history_token_budget = 32768 # Match the context configured for your loaded model.
+history_compaction_trigger_percent = 85
+history_compaction_target_percent = 70
 summary_after_messages = 30
 
 [tui]
