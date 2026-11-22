@@ -38,7 +38,7 @@ theme = "auto" # auto, dark, or light
 # Enable web research tools. The Tavily key is read from TAVILY_API_KEY in the process environment.
 enabled = true
 provider = "tavily"
-api_key_env = "tvly-4ZR2NI-ybabInweSC9MEim5pYf1XBO8H47fFsudjagB585USK"
+api_key_env = "TAVILY_API_KEY"
 # basic, fast, advanced, or ultra-fast
 search_depth = "basic"
 max_results = 5

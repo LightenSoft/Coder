@@ -42,10 +42,7 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	if b.limit < 1 {
 		b.limit = 64 * 1024
 	}
-	remaining := b.limit - b.data.Len()
-	if remaining > len(p) {
-		remaining = len(p)
-	}
+	remaining := min(b.limit-b.data.Len(), len(p))
 	if remaining > 0 {
 		_, _ = b.data.Write(p[:remaining])
 	}
