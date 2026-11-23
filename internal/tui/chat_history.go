@@ -45,6 +45,15 @@ func (m *Model) restoreSession(id string) error {
 	}
 
 	m.sessionID = id
+	m.plan = nil
+	m.planOpen = false
+	m.planFocus = false
+	m.planDetails = false
+	m.planCursor = 0
+	m.planSelectedTaskID = ""
+	m.planCursorTouched = false
+	m.reloadPlanFromStore()
+	m.resizeConversation()
 	m.historyCache = historyMessages
 	m.log = m.restoreTranscriptLines(transcript, historyMessages)
 	m.resetActivity()
@@ -86,6 +95,13 @@ func (m *Model) continuationPrompt() string {
 	prompt := continueFromCheckpointPrompt
 	if m.sessions == nil {
 		return prompt
+	}
+	if plan, err := m.sessions.LoadPlan(m.sessionID); err == nil {
+		if plan.Status == session.PlanActive {
+			prompt += "\nA durable implementation plan is active. Call plan_get, reconcile the in-progress task against the workspace and execution journal, and continue the existing plan. Do not recreate it or mark work complete without verification."
+		} else if plan.Status == session.PlanPaused {
+			prompt += "\nThe durable implementation plan is paused. Do not resume implementation until the user explicitly runs /plan resume. You may summarize its current state and wait."
+		}
 	}
 	transcript, err := m.sessions.LoadTranscript(m.sessionID)
 	if err != nil {
@@ -151,6 +167,13 @@ func (m *Model) hasPreviousTask() bool {
 	}
 	if m.sessions == nil {
 		return false
+	}
+	if plan, err := m.sessions.LoadPlan(m.sessionID); err == nil && plan.Status == session.PlanActive {
+		for _, task := range plan.Tasks {
+			if task.Status == session.TaskInProgress || task.Status == session.TaskPending {
+				return true
+			}
+		}
 	}
 	transcript, err := m.sessions.LoadTranscript(m.sessionID)
 	if err != nil {

@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	agentic "github.com/regularkevvv/agentic"
+	"github.com/ubpat16/coder/internal/session"
 )
 
 func (m *Model) handleCommand(line string) tea.Cmd {
@@ -17,7 +19,7 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	args := parts[1:]
 	switch command {
 	case "help":
-		m.addLog("Commands: /help /model /new /continue /resume <id> /sessions /status /approvals /activity /compact /plan /review /diff /init /config /clear /exit")
+		m.addLog("Commands: /help /model /new /continue /resume <id> /sessions /status /approvals /activity /compact /plan [show <task-id>|pause|resume|cancel|export|auto [on|off]] /review /diff /init /config /clear /exit")
 	case "status":
 		m.addLog(fmt.Sprintf("Workspace: %s | Model: %s/%s | Session: %s | Iterations: configured in TOML", m.workspace, m.provider, m.modelName, m.sessionID))
 	case "approvals":
@@ -66,6 +68,15 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 			return nil
 		}
 		m.sessionID, m.historyCache = id, nil
+		m.plan = nil
+		m.planOpen = false
+		m.planFocus = false
+		m.planDetails = false
+		m.planCursor = 0
+		m.planSelectedTaskID = ""
+		m.planCursorTouched = false
+		m.reloadPlanFromStore()
+		m.resizeConversation()
 		m.log = nil
 		m.resetActivity()
 		m.addLog("Started fresh session " + shortID(id))
@@ -124,8 +135,7 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	case "compact":
 		m.addLog("Hybrid context compaction is enabled. Older messages are summarized by Agentic when the conversation grows; the complete transcript remains in JSONL.")
 	case "plan":
-		m.planning = !m.planning
-		m.addLog(fmt.Sprintf("Automatic planning prompt: %t", m.planning))
+		return m.handlePlanCommand(args)
 	case "review":
 		return m.submit("Review the current workspace changes. Inspect git status and the diff, then report actionable issues with file and line references. Do not change files.")
 	case "diff":
@@ -159,6 +169,7 @@ func (m *Model) beginSessionRecovery(continueTask bool) tea.Cmd {
 		return nil
 	}
 	m.recovering = true
+	m.refreshPlanViewport()
 	m.addLog(m.theme.muted.Render("Recovering the latest durable checkpoint…"))
 	m.refreshConversation()
 	sessionID := m.sessionID
@@ -173,4 +184,185 @@ func (m *Model) beginSessionRecovery(continueTask bool) tea.Cmd {
 			continueTask:  continueTask,
 		}
 	}
+}
+
+func (m *Model) handlePlanCommand(args []string) tea.Cmd {
+	if len(args) == 0 {
+		return m.showPlan("")
+	}
+	switch args[0] {
+	case "show":
+		if len(args) > 2 {
+			m.addLog("Usage: /plan show [task-id]")
+			return nil
+		}
+		taskID := ""
+		if len(args) == 2 {
+			taskID = args[1]
+		}
+		return m.showPlan(taskID)
+	case "pause", "resume", "cancel":
+		if len(args) != 1 {
+			m.addLog("Usage: /plan pause | /plan resume | /plan cancel")
+			return nil
+		}
+		if m.busy || m.recovering {
+			m.addLog("Pause, resume, or cancel the plan between agent turns.")
+			return nil
+		}
+		if m.sessions == nil {
+			m.addLog("Implementation plan storage is unavailable.")
+			return nil
+		}
+		status := session.PlanPaused
+		switch args[0] {
+		case "resume":
+			status = session.PlanActive
+		case "cancel":
+			status = session.PlanCancelled
+		}
+		plan, err := m.sessions.SetPlanStatus(m.sessionID, status)
+		if err != nil {
+			m.addLog(m.theme.warning.Render("Could not update plan status: ") + err.Error())
+			return nil
+		}
+		m.plan = &plan
+		m.planOpen = true
+		m.refreshPlanViewport()
+		m.resizeConversation()
+		m.addLog(fmt.Sprintf("Implementation plan %q is now %s (revision %d).", plan.Title, plan.Status, plan.Revision))
+		return nil
+	case "export":
+		if len(args) != 1 {
+			m.addLog("Usage: /plan export")
+			return nil
+		}
+		if m.sessions == nil {
+			m.addLog("Implementation plan storage is unavailable.")
+			return nil
+		}
+		path, err := m.sessions.ExportPlan(m.sessionID)
+		if err != nil {
+			m.addLog(m.theme.warning.Render("Could not export implementation plan: ") + err.Error())
+			return nil
+		}
+		m.addLog("Implementation plan exported to " + path)
+		return nil
+	case "auto":
+		if len(args) > 2 {
+			m.addLog("Usage: /plan auto [on|off]")
+			return nil
+		}
+		if len(args) == 1 {
+			m.planning = !m.planning
+		} else {
+			switch args[1] {
+			case "on":
+				m.planning = true
+			case "off":
+				m.planning = false
+			default:
+				m.addLog("Usage: /plan auto [on|off]")
+				return nil
+			}
+		}
+		m.addLog(fmt.Sprintf("Automatic planning prompt: %t", m.planning))
+		return nil
+	default:
+		m.addLog("Usage: /plan [show <task-id>|pause|resume|cancel|export|auto [on|off]]")
+		return nil
+	}
+}
+
+func (m *Model) showPlan(taskID string) tea.Cmd {
+	if m.sessions == nil {
+		m.addLog("Implementation plan storage is unavailable.")
+		return nil
+	}
+	plan, err := m.sessions.LoadPlan(m.sessionID)
+	if err != nil {
+		if errors.Is(err, session.ErrPlanNotFound) {
+			m.addLog("No implementation plan exists for this session. Ask Coder to create one for multi-step work.")
+		} else {
+			m.addLog(m.theme.warning.Render("Could not load implementation plan: ") + err.Error())
+		}
+		return nil
+	}
+	m.plan = plan
+	m.planOpen = true
+
+	if taskID != "" {
+		for index, task := range plan.Tasks {
+			if task.ID != taskID {
+				continue
+			}
+			m.planCursor = index
+			m.planSelectedTaskID = task.ID
+			m.planCursorTouched = true
+			m.planDetails = true
+			m.refreshPlanViewport()
+			m.resizeConversation()
+			m.addLog(fmt.Sprintf("%s — %s [%s]", task.ID, task.Title, task.Status))
+			if task.Description != "" {
+				m.addLog(task.Description)
+			}
+			if len(task.DependsOn) > 0 {
+				m.addLog("Depends on: " + strings.Join(task.DependsOn, ", "))
+			}
+			for _, criterion := range task.AcceptanceCriteria {
+				m.addLog("  - " + criterion)
+			}
+			if task.Notes != "" {
+				m.addLog("Notes: " + task.Notes)
+			}
+			if len(task.AffectedFiles) > 0 {
+				m.addLog("Affected files: " + strings.Join(task.AffectedFiles, ", "))
+			}
+			if task.Verification != "" {
+				m.addLog("Verification: " + task.Verification)
+			}
+			return nil
+		}
+		m.planDetails = false
+		m.refreshPlanViewport()
+		m.resizeConversation()
+		m.addLog("Unknown plan task: " + taskID)
+		return nil
+	}
+
+	if !m.planCursorTouched {
+		m.planCursor = preferredPlanTask(plan)
+	}
+	m.planDetails = false
+	m.refreshPlanViewport()
+	m.resizeConversation()
+	completed, total := 0, len(plan.Tasks)
+	for _, task := range plan.Tasks {
+		if task.Status == session.TaskCompleted {
+			completed++
+		}
+	}
+	m.addLog(fmt.Sprintf("Implementation plan: %s | %s | revision %d | %d/%d tasks complete", plan.Title, plan.Status, plan.Revision, completed, total))
+	m.addLog(plan.Objective)
+	for _, task := range plan.Tasks {
+		marker := " "
+		switch task.Status {
+		case session.TaskCompleted:
+			marker = "✓"
+		case session.TaskInProgress:
+			marker = "▶"
+		case session.TaskBlocked:
+			marker = "!"
+		}
+		m.addLog(fmt.Sprintf("%s %s  %s  [%s]", marker, task.ID, task.Title, task.Status))
+	}
+	if len(plan.Decisions) > 0 {
+		m.addLog("Recent decisions:")
+		start := max(0, len(plan.Decisions)-5)
+		for _, decision := range plan.Decisions[start:] {
+			m.addLog("  - " + decision.Decision + " — " + decision.Rationale)
+		}
+	}
+	m.addLog("Use /plan show <task-id> for task details, /plan pause/resume to control execution, /plan cancel to retire this plan, or /plan export for a Markdown snapshot.")
+	return nil
 }

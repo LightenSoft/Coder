@@ -51,6 +51,10 @@ type Store struct {
 	dir       string
 	workspace string
 	mu        sync.Mutex
+
+	planEventMu sync.Mutex
+	planSubs    map[uint64]chan PlanEvent
+	nextPlanSub uint64
 }
 
 func NewStore(baseDir, workspace string) (*Store, error) {
@@ -62,7 +66,7 @@ func NewStore(baseDir, workspace string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create workspace session directory: %w", err)
 	}
-	return &Store{dir: dir, workspace: workspace}, nil
+	return &Store{dir: dir, workspace: workspace, planSubs: make(map[uint64]chan PlanEvent)}, nil
 }
 
 // HarnessDirectory returns the private storage root used by Agentic's durable

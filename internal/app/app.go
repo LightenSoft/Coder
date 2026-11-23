@@ -129,7 +129,9 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 
 	broker := approval.NewBroker()
 	activityBroker := activity.NewBroker()
-	engine, err := agent.New(cfg, w, broker, activityBroker, store.HarnessDirectory(), telemetry)
+	planEvents, unsubscribePlanEvents := store.SubscribePlanEvents()
+	defer unsubscribePlanEvents()
+	engine, err := agent.New(cfg, w, broker, activityBroker, store.HarnessDirectory(), store, telemetry)
 	if err != nil {
 		return fmt.Errorf("initialize agent with model %q at %s: %w\n\nCheck that the model server is running, the model is loaded, the configured model ID is correct, and any enabled tool integrations are configured", cfg.Model.Model, cfg.Model.BaseURL, err)
 	}
@@ -148,7 +150,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		default:
 			return nil, fmt.Errorf("unsupported provider %q", provider)
 		}
-		return agent.New(next, w, broker, activityBroker, store.HarnessDirectory(), telemetry)
+		return agent.New(next, w, broker, activityBroker, store.HarnessDirectory(), store, telemetry)
 	}
 
 	availableLabels := make([]string, 0, len(available))
@@ -157,7 +159,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	}
 	program := tea.NewProgram(tui.New(tui.Options{
 		AppContext: ctx,
-		Engine:     engine, Broker: broker, Activity: activityBroker, Sessions: store, SessionID: sessionID,
+		Engine:     engine, Broker: broker, Activity: activityBroker, PlanEvents: planEvents, Sessions: store, SessionID: sessionID,
 		Workspace: w.Root, Provider: cfg.Model.Provider, Model: cfg.Model.Model,
 		ResumeAvailable: hasActiveSession,
 		ConfigPath:      configPath, Available: availableLabels, SwitchModel: switcher,

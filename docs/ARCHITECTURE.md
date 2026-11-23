@@ -12,7 +12,7 @@ cmd/coder
        ├── internal/approval    approval request/reply broker
        ├── internal/activity    presentation-only tool lifecycle events
        ├── internal/observability optional OpenTelemetry providers and metrics
-       ├── internal/session     JSONL session persistence
+       ├── internal/session     Session transcript, durable plans, and storage
        ├── internal/instructions layered AGENTS.md discovery
        ├── internal/tools       tool schemas, registration, orchestration
        ├── internal/websearch   provider-neutral web search/fetch interface and Tavily adapter
@@ -30,7 +30,7 @@ cmd/coder
 - `tui` depends on the `ChatEngine` interface and approval/activity/session packages. It does not construct model clients.
 - `activity` receives Agentic instrumentation callbacks and publishes presentation events; it does not write to model history or session transcripts.
 - `observability` owns the optional OpenTelemetry SDK/exporter lifecycle. Agentic's separate OTel adapter emits GenAI spans and usage metrics; Coder adds process, run, recovery, and snapshot telemetry without exporting workspace content.
-- `model` does not know about sessions, tools, or UI state.
+- `model` does not know about sessions, tools, or UI state. The `agent` layer wraps the provider model with plan-context middleware so the provider sees current durable plan state on every request.
 
 This keeps provider switches and TUI changes from leaking into the tool implementation.
 
@@ -55,6 +55,16 @@ The harness journal is event-driven, not timer-driven. Accepted prompts and auth
 Context compaction is a projection over the durable transcript. A bounded LLM summary is persisted as a compaction recipe, while the canonical conversation remains in the harness journal. This avoids treating a shortened model prompt as the source of truth for recovery.
 
 The TUI still consumes an Agentic-compatible stream interface. `internal/agent` adapts typed harness observations to that interface, while Coder's session store mirrors successful protocol history for compatibility with older sessions and keeps the separate visible user/assistant transcript.
+
+### Durable implementation plans
+
+Implementation plans are application state, not chat history. `internal/session` persists one current versioned plan per session in an atomic `<session-id>.plan.json` sidecar, separate from the JSONL display transcript and Agentic's execution journal. Updates are serialized under the session store lock, validated, revisioned, fsynced to a temporary file, and atomically renamed. Completed or cancelled plans are archived before a new plan is created.
+
+The plan model contains a title and objective, task IDs, descriptions, acceptance criteria, dependency edges, task states, notes, verification evidence, affected files, and architectural decisions. Validation rejects duplicate/unknown task IDs, dependency cycles, illegal states, and completed tasks without verification. Task lifecycle tools enforce dependency completion and a single in-progress task. A plan is marked completed only after all tasks are verified and complete. The plan tools are application-state operations and do not modify workspace files, so they do not use the shell/file approval broker; workspace mutations retain the existing per-operation approval boundary.
+
+`internal/agent/plan_model.go` wraps both non-streaming and streaming model calls. For each request it reads the plan for the active session from the execution context and inserts a bounded synopsis as a system message without mutating Agentic's canonical conversation history. This provider-boundary refresh means context compaction may discard old conversation messages without losing the latest plan state on subsequent model calls. The complete plan is available to the model through `plan_get`.
+
+The execution journal remains authoritative for what operations actually ran. After `/continue`, Coder recovers the journal and the plan independently; an in-progress task remains in progress until the agent inspects the workspace and reconciles its effects. The plan manager never infers completion from narration or a partial transcript. `/plan` exposes status, pause/resume/cancel, task details, and Markdown export in the TUI. Cancellation is explicit and terminal; a subsequent plan creation archives the previous plan.
 
 ## Tool, approval, and Activity lifecycle
 

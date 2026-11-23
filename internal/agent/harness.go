@@ -18,6 +18,7 @@ import (
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/model"
 	"github.com/ubpat16/coder/internal/observability"
+	"github.com/ubpat16/coder/internal/session"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 )
@@ -133,6 +134,7 @@ func newEngine(runner *agentic.Agent, llm agentic.Model, cfg config.Config, work
 // RunStream executes a prompt inside its durable session and exposes the
 // harness's typed observations through Coder's existing streaming interface.
 func (e *Engine) RunStream(ctx context.Context, sessionID, prompt string, legacyHistory []agentic.Message) (*agentic.StreamResult, []string, error) {
+	ctx = session.WithID(ctx, sessionID)
 	preflightCtx, preflightSpan := e.telemetry.StartSpan(ctx, "coder.model.preflight")
 	preflightErr := model.Preflight(preflightCtx, e.modelConfig)
 	if preflightErr != nil {

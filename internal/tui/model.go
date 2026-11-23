@@ -39,6 +39,7 @@ type Options struct {
 	Engine               ChatEngine
 	Broker               *approval.Broker
 	Activity             *activityevents.Broker
+	PlanEvents           <-chan session.PlanEvent
 	Sessions             *session.Store
 	SessionID            string
 	ResumeAvailable      bool
@@ -57,18 +58,28 @@ type Options struct {
 }
 
 type Model struct {
-	appContext     context.Context
-	engine         ChatEngine
-	broker         *approval.Broker
-	activityBroker *activityevents.Broker
-	sessions       *session.Store
-	sessionID      string
-	workspace      string
-	provider       string
-	modelName      string
-	configPath     string
-	available      []string
-	switchModel    Switcher
+	appContext         context.Context
+	engine             ChatEngine
+	broker             *approval.Broker
+	activityBroker     *activityevents.Broker
+	planEvents         <-chan session.PlanEvent
+	plan               *session.Plan
+	planOpen           bool
+	planFocus          bool
+	planCursor         int
+	planSelectedTaskID string
+	planCursorTouched  bool
+	planDetails        bool
+	planClockRunning   bool
+	planViewport       viewport.Model
+	sessions           *session.Store
+	sessionID          string
+	workspace          string
+	provider           string
+	modelName          string
+	configPath         string
+	available          []string
+	switchModel        Switcher
 
 	input                textarea.Model
 	conversation         viewport.Model
@@ -113,6 +124,13 @@ type streamEventMsg struct {
 	event agentic.StreamEvent
 	ok    bool
 }
+
+type planEventMsg struct {
+	event session.PlanEvent
+	ok    bool
+}
+
+type planClockTickMsg struct{}
 
 type (
 	notificationDoneMsg struct{}
@@ -165,6 +183,8 @@ func New(opts Options) *Model {
 		available: opts.Available, switchModel: opts.SwitchModel, input: input,
 		conversation:     viewport.New(viewport.WithWidth(80), viewport.WithHeight(12)),
 		activityViewport: viewport.New(viewport.WithWidth(80), viewport.WithHeight(1)),
+		planViewport:     viewport.New(viewport.WithWidth(36), viewport.WithHeight(12)),
+		planEvents:       opts.PlanEvents,
 		activityExpanded: make(map[string]bool), activityCursor: -1,
 		planning: opts.Planning, verbose: opts.Verbose,
 		compactToolActivity:  opts.CompactToolActivity,
@@ -173,11 +193,14 @@ func New(opts Options) *Model {
 	}
 
 	m.conversation.SoftWrap = true
+	m.planViewport.SoftWrap = true
+	m.planViewport.MouseWheelEnabled = true
 	m.conversation.FillHeight = true
 	m.conversation.MouseWheelEnabled = true
 	m.activityViewport.SoftWrap = true
 	m.activityViewport.MouseWheelEnabled = true
 
+	m.reloadPlanFromStore()
 	m.addLog(m.theme.muted.Render("Workspace: " + opts.Workspace))
 	m.addLog(m.theme.muted.Render("Model: " + opts.Provider + " / " + opts.Model))
 	if opts.ResumeAvailable {
@@ -188,7 +211,10 @@ func New(opts Options) *Model {
 }
 
 func (m *Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{waitApproval(m.broker), waitActivity(m.activityBroker)}
+	cmds := []tea.Cmd{waitApproval(m.broker), waitActivity(m.activityBroker), waitPlanEvent(m.planEvents)}
+	if planClock := m.ensurePlanClock(); planClock != nil {
+		cmds = append(cmds, planClock)
+	}
 	if m.theme.auto {
 		cmds = append(cmds, tea.RequestBackgroundColor)
 	}
@@ -222,6 +248,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.approvalQueue = append(m.approvalQueue, msg.request)
 		}
+		m.refreshPlanViewport()
 		cmds := []tea.Cmd{waitApproval(m.broker)}
 		if notification := m.approvalNotification(msg.request); notification != nil {
 			cmds = append(cmds, notification)
@@ -233,7 +260,32 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case activityEventMsg:
 		m.handleActivityEvent(msg.event)
+		if m.plan != nil && m.planOpen {
+			m.refreshPlanViewport()
+		}
 		return m, waitActivity(m.activityBroker)
+
+	case planEventMsg:
+		if msg.ok && msg.event.SessionID == m.sessionID {
+			m.reloadPlanFromStore()
+			m.resizeConversation()
+		}
+		cmds := make([]tea.Cmd, 0, 2)
+		if msg.ok {
+			cmds = append(cmds, waitPlanEvent(m.planEvents))
+		}
+		if planClock := m.ensurePlanClock(); planClock != nil {
+			cmds = append(cmds, planClock)
+		}
+		return m, tea.Batch(cmds...)
+
+	case planClockTickMsg:
+		if m.plan == nil || !m.planOpen || !m.busy {
+			m.planClockRunning = false
+			return m, nil
+		}
+		m.refreshPlanViewport()
+		return m, planClockTick()
 
 	case streamReadyMsg:
 		if len(msg.indeterminate) > 0 {
@@ -278,6 +330,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.recovering = false
+		m.refreshPlanViewport()
 		if msg.err != nil {
 			m.addLog(m.theme.warning.Render("Checkpoint recovery failed: ") + msg.err.Error())
 			m.refreshConversation()
@@ -303,6 +356,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
+		if m.handlePlanKey(key) {
+			return m, m.ensurePlanClock()
+		}
 		if m.handleActivityKey(key) {
 			return m, nil
 		}
@@ -386,7 +442,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var inputCmd, viewportCmd tea.Cmd
 	if _, isKey := msg.(tea.KeyPressMsg); !isKey {
-		if m.activityOpen {
+		if m.planFocus && m.plan != nil {
+			m.planViewport, viewportCmd = m.planViewport.Update(msg)
+		} else if m.activityOpen {
 			m.activityViewport, viewportCmd = m.activityViewport.Update(msg)
 		} else {
 			m.conversation, viewportCmd = m.conversation.Update(msg)
@@ -400,7 +458,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) View() tea.View {
-	parts := []string{m.headerView(), m.conversation.View()}
+	parts := []string{m.headerView()}
+
+	if m.plan != nil && m.planOpen && m.planNarrowMode() && m.planFocus {
+		parts = append(parts, m.planViewport.View())
+	} else if m.planVisibleInSplit() {
+		separatorLines := strings.TrimSuffix(strings.Repeat("│\n", m.conversation.Height()), "\n")
+		separator := lipgloss.NewStyle().Foreground(lipgloss.Color("240")).Render(separatorLines)
+		parts = append(parts, lipgloss.JoinHorizontal(lipgloss.Top, m.conversation.View(), separator, m.planViewport.View()))
+	} else {
+		if m.plan != nil && m.planOpen && m.planNarrowMode() {
+			parts = append(parts, m.planSummaryView())
+		}
+		parts = append(parts, m.conversation.View())
+	}
 
 	if approval := m.approvalView(); approval != "" {
 		parts = append(parts, approval)
@@ -430,6 +501,18 @@ func (m *Model) composerView() string {
 
 func (m *Model) statusView() string {
 	statusText := fmt.Sprintf("session %s  ·  Ctrl+S send  ·  Ctrl+T activity  ·  F1 help", shortID(m.sessionID))
+	if m.plan != nil {
+		switch {
+		case m.planFocus:
+			statusText += "  ·  ↑/↓ tasks  ·  Enter details  ·  Esc return"
+		case m.planNarrowMode():
+			statusText += "  ·  Ctrl+P view plan"
+		case m.planOpen:
+			statusText += "  ·  Ctrl+P hide plan  ·  Tab focus plan"
+		default:
+			statusText += "  ·  Ctrl+P show plan"
+		}
+	}
 	if m.recovering {
 		statusText = "recovering checkpoint…  ·  " + statusText
 	}
@@ -450,8 +533,8 @@ func (m *Model) helpView() string {
 		return ""
 	}
 	content := m.theme.assistant.Render("Keyboard shortcuts") + "\n" +
-		"Ctrl+S send  ·  Enter newline  ·  Esc stop/reject  ·  Ctrl+T activity\n" +
-		m.theme.muted.Render("PgUp/PgDn conversation  ·  F1 close help  ·  /help commands")
+		"Ctrl+S send  ·  Enter newline  ·  Esc stop/reject  ·  Ctrl+T activity  ·  Ctrl+P plan\n" +
+		m.theme.muted.Render("PgUp/PgDn conversation  ·  Tab focus plan  ·  F1 close help  ·  /help commands")
 	return m.theme.border.Width(max(1, m.width-4)).Render(content)
 }
 
@@ -513,6 +596,9 @@ func (m *Model) resizeConversation() {
 		lipgloss.Height(m.statusView()) +
 		lipgloss.Height(m.activityView())
 
+	if m.plan != nil && m.planOpen && m.planNarrowMode() && !m.planFocus {
+		reserved += lipgloss.Height(m.planSummaryView())
+	}
 	if approval := m.approvalView(); approval != "" {
 		reserved += lipgloss.Height(approval)
 	}
@@ -520,8 +606,38 @@ func (m *Model) resizeConversation() {
 		reserved += lipgloss.Height(help)
 	}
 
-	m.conversation.SetWidth(max(1, m.width))
-	m.conversation.SetHeight(max(1, m.height-reserved))
+	// View joins its visible sections with newline separators. Reserve those
+	// rows too, otherwise the last section can spill below the terminal.
+	separators := 4 // header, main viewport, composer, status, activity
+	if m.plan != nil && m.planOpen && m.planNarrowMode() && !m.planFocus {
+		separators++ // compact plan summary is an additional section
+	}
+	if m.approvalView() != "" {
+		separators++
+	}
+	if m.helpView() != "" {
+		separators++
+	}
+
+	conversationHeight := max(1, m.height-reserved-separators)
+	if m.planVisibleInSplit() {
+		planWidth := m.planPanelWidth()
+		chatWidth := max(24, m.width-planWidth-1)
+		m.conversation.SetWidth(chatWidth)
+		m.planViewport.SetWidth(max(1, planWidth))
+		m.planViewport.SetHeight(conversationHeight)
+	} else {
+		m.conversation.SetWidth(max(1, m.width))
+		if m.plan != nil && m.planOpen && m.planFocus {
+			m.planViewport.SetWidth(max(1, m.width-2))
+			m.planViewport.SetHeight(conversationHeight)
+		} else {
+			m.planViewport.SetWidth(max(1, m.width))
+			m.planViewport.SetHeight(conversationHeight)
+		}
+	}
+	m.conversation.SetHeight(conversationHeight)
+	m.refreshPlanViewport()
 	m.syncConversation(wasAtBottom)
 }
 
@@ -578,7 +694,7 @@ func (m *Model) submit(prompt string) tea.Cmd {
 	}
 
 	if m.planning && likelyComplex(prompt) {
-		prompt = "First inspect the relevant project context and briefly present an implementation plan. Do not modify files until the user approves each required operation.\n\nUser request: " + prompt
+		prompt = "First inspect the relevant project context and call plan_get. If no active plan exists, present a concise implementation plan and persist it with plan_create before implementation. If a plan already exists, continue or update that plan rather than creating a duplicate. Do not modify workspace files until the user approves each required operation.\n\nUser request: " + prompt
 	}
 
 	ctx, cancel := context.WithCancel(m.appContext)
@@ -586,10 +702,15 @@ func (m *Model) submit(prompt string) tea.Cmd {
 	sessionID := m.sessionID
 	history := m.history()
 
-	return func() tea.Msg {
+	run := func() tea.Msg {
 		stream, indeterminate, err := m.engine.RunStream(ctx, sessionID, prompt, history)
 		return streamReadyMsg{stream: stream, indeterminate: indeterminate, err: err}
 	}
+	m.refreshPlanViewport()
+	if planClock := m.ensurePlanClock(); planClock != nil {
+		return tea.Batch(run, planClock)
+	}
+	return run
 }
 
 func (m *Model) history() []agentic.Message {
@@ -714,6 +835,7 @@ func (m *Model) finishTurn() tea.Cmd {
 
 	m.stream, m.turnCtx = nil, nil
 	m.busy = false
+	m.refreshPlanViewport()
 	m.refreshConversation()
 
 	if !m.started.IsZero() {

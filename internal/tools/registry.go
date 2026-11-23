@@ -12,6 +12,7 @@ import (
 	agentic "github.com/regularkevvv/agentic"
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
+	"github.com/ubpat16/coder/internal/session"
 	sshclient "github.com/ubpat16/coder/internal/ssh"
 	"github.com/ubpat16/coder/internal/websearch"
 	"github.com/ubpat16/coder/internal/workspace"
@@ -24,12 +25,13 @@ type Registry struct {
 	approval  *approval.Broker
 	webConfig config.WebConfig
 	web       websearch.Provider
+	plans     *session.Store
 	semaphore chan struct{}
 }
 
-func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Broker) *Registry {
+func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Broker, plans *session.Store) *Registry {
 	return &Registry{
-		workspace: w, limits: cfg.Limits, webConfig: cfg.Web,
+		workspace: w, limits: cfg.Limits, webConfig: cfg.Web, plans: plans,
 		ssh: sshclient.Client{Binary: cfg.SSH.Binary}, approval: broker,
 		semaphore: make(chan struct{}, max(1, cfg.Limits.MaxConcurrentTools)),
 	}
@@ -37,6 +39,9 @@ func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Bro
 
 func (r *Registry) Register(agent *agentic.Agent, sshEnabled bool) error {
 	if err := r.addReadTools(agent); err != nil {
+		return err
+	}
+	if err := r.addPlanTools(agent); err != nil {
 		return err
 	}
 	if r.webConfig.Enabled {

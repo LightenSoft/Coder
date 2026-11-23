@@ -13,6 +13,7 @@ import (
 	"github.com/ubpat16/coder/internal/instructions"
 	"github.com/ubpat16/coder/internal/model"
 	"github.com/ubpat16/coder/internal/observability"
+	"github.com/ubpat16/coder/internal/session"
 	"github.com/ubpat16/coder/internal/tools"
 	"github.com/ubpat16/coder/internal/workspace"
 )
@@ -26,7 +27,7 @@ type Engine struct {
 	telemetry   *observability.Provider
 }
 
-func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, activityBroker *activity.Broker, harnessDirectory string, telemetry *observability.Provider) (*Engine, error) {
+func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, activityBroker *activity.Broker, harnessDirectory string, sessions *session.Store, telemetry *observability.Provider) (*Engine, error) {
 	llm, err := model.Connect(cfg.Model)
 	if err != nil {
 		return nil, err
@@ -44,12 +45,13 @@ func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, act
 		slog.Warn("Agentic OpenTelemetry instrumentation unavailable; continuing without it", "error_type", fmt.Sprintf("%T", instrumentationErr))
 		instrumentation = presentation
 	}
-	runner := agentic.NewAgent(systemPrompt, llm,
+	planAware := &planAwareModel{inner: llm, plans: sessions}
+	runner := agentic.NewAgent(systemPrompt, planAware,
 		agentic.WithMaxIterations(cfg.Agent.MaxIterations),
 		agentic.WithAgentIdentity(agentic.AgentIdentity{Name: cfg.Agent.Name, Description: "Local-first software engineering agent", Version: "0.1.0"}),
 		agentic.WithInstrumentation(instrumentation),
 	)
-	registry := tools.NewRegistry(w, cfg, broker)
+	registry := tools.NewRegistry(w, cfg, broker, sessions)
 	if err := registry.Register(runner, cfg.SSH.Enabled); err != nil {
 		return nil, fmt.Errorf("register tools: %w", err)
 	}
@@ -61,6 +63,10 @@ func buildSystemPrompt(root, extra string, cfg config.Config) string {
 
 Operating principles:
 - Never dump whole files, directories, or the repository into context. Read the smallest slice of code that answers your current question, then expand only along the call graph.
+- Treat the durable implementation plan as application state, not as conversation history. For multi-step work, call plan_get first; if no plan exists, create one with plan_create before implementation. Never recreate a non-terminal plan.
+- Keep the plan current: call plan_start_task before beginning a task, plan_complete_task only after verifying its acceptance criteria, and plan_block_task when progress cannot safely continue. Record durable architectural choices with plan_record_decision.
+- The current plan synopsis is refreshed into every model request. After compaction or recovery, call plan_get for full task details. If a task is already in_progress after recovery, inspect the workspace and execution outcomes, then continue that task instead of starting it again.
+- Never mark work complete based only on narration or intention. Include concrete verification commands/results and changed files when completing a task. Do not silently change the user's objective or materially expand scope.
 - Form a hypothesis before searching; confirm it with one targeted command instead of broad exploration.
 - Prefer one precise ripgrep plus one narrow read over opening many files.
 - Record file:line references as you go, so you never re-read what you already saw.

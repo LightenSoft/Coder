@@ -239,3 +239,45 @@ func TestSessionsCommandMarksCurrentSession(t *testing.T) {
 		t.Fatalf("session list did not identify the current session: %s", output)
 	}
 }
+
+func TestContinueCanResumeAnActivePlanWithoutConversationHistory(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.New("lm_studio/test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.CreatePlan(id, session.Plan{
+		Title: "Implement authentication", Objective: "Build authentication and session recovery",
+		Tasks: []session.PlanTask{{ID: "task-001", Title: "Implement recovery"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &continueTestEngine{}
+	m := New(Options{Workspace: "/workspace/project", Sessions: store, SessionID: id, Engine: engine})
+
+	cmd := m.handleCommand("/continue")
+	if cmd == nil || !m.recovering {
+		t.Fatal("/continue did not start recovery for an active plan")
+	}
+	_, continuationCmd := m.Update(cmd())
+	if continuationCmd == nil || !m.busy {
+		t.Fatal("recovered active plan did not schedule a continuation")
+	}
+	transcript, err := store.LoadTranscript(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastUser := ""
+	for _, record := range transcript.Records {
+		if record.Type == "user" {
+			lastUser = record.Content
+		}
+	}
+	if !strings.Contains(lastUser, "A durable implementation plan is active") || !strings.Contains(lastUser, "plan_get") {
+		t.Fatalf("continuation prompt omitted plan recovery instruction: %q", lastUser)
+	}
+}

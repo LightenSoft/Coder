@@ -17,6 +17,7 @@
 - **Conservative approvals:** every shell command, SSH command, and file mutation requires an individual approval.
 - **Workspace-aware filesystem tools:** built-in file operations reject paths outside the selected workspace and reject symlinks that resolve outside it.
 - **Crash-recoverable sessions:** workspace-scoped JSONL transcripts plus Agentic's durable execution journal; launches retain the current session, `/continue` restores its latest checkpoint, and `/new` deliberately starts fresh.
+- **Durable implementation plans:** structured per-session plans survive conversation compaction and restarts. The active plan synopsis is refreshed into every model request, while dedicated tools manage tasks, dependencies, decisions, blockers, and verification evidence.
 - **Layered project instructions:** global, root, nested `AGENTS.md`, and `AGENTS.override.md` instructions.
 - **Hybrid context management:** Agentic summarization and sliding-window processors reduce prompt history while the full history remains in the session log.
 - **Provider resilience:** up to two bounded retries (three attempts total) with backoff for transient and empty model responses; streaming retries stop once text or a tool call has been emitted, preventing replayed tool execution.
@@ -154,6 +155,10 @@ Coder uses a multiline text area. The current key bindings are:
 | `Esc` | Interrupt the current agent turn / reject a pending approval |
 | `Ctrl+C` | Interrupt; press again after the turn has stopped to exit |
 | `Ctrl+L` | Clear the visible transcript |
+| `Ctrl+P` | Show/hide the plan pane, or switch to the dedicated plan view on narrow terminals |
+| `Tab` | Focus the plan pane on wide terminals; return from the focused plan view |
+| `↑` / `↓` | Select tasks while the plan pane is focused |
+| `Enter` | Expand/collapse selected task details |
 | `F1` | Show or hide contextual keyboard help |
 | `Y` | Approve the pending operation once |
 | `N` | Reject the pending operation |
@@ -175,7 +180,11 @@ Coder uses a multiline text area. The current key bindings are:
 | `/status` | Show workspace, model, and session |
 | `/approvals` | Explain the current approval policy |
 | `/compact` | Explain active context compaction |
-| `/plan` | Toggle automatic plan prompting for complex tasks |
+| `/plan` | Display the active durable implementation plan |
+| `/plan show <task-id>` | Show a task's description, dependencies, acceptance criteria, and verification |
+| `/plan pause` / `/plan resume` / `/plan cancel` | Pause, resume, or retire the active plan |
+| `/plan export` | Export a Markdown snapshot beside the session data |
+| `/plan auto [on|off]` | Toggle automatic plan prompting for complex tasks |
 | `/review` | Ask the agent to review current Git changes |
 | `/diff` | Ask the agent to inspect the current diff |
 | `/init` | Ask the agent to prepare a repository `AGENTS.md` |
@@ -184,6 +193,17 @@ Coder uses a multiline text area. The current key bindings are:
 | `/exit` | Exit Coder |
 
 Launching Coder reopens the most recent active session for the current workspace. After an interrupted run or process crash, use `/continue` to restore its latest durable checkpoint and ask Coder to continue the unfinished work. If the latest prompt was persisted to the display transcript but had not yet reached the Agentic journal, `/continue` carries that request forward as context. Use `/new` to retire the current session and start a clean conversation. `/sessions` lists saved sessions, and `/resume <session-id>` switches to another one.
+
+
+### Durable implementation plans
+
+For multi-step work, Coder creates a structured implementation plan with `plan_create` and maintains it through `plan_get`, `plan_add_task`, `plan_update_task`, `plan_start_task`, `plan_complete_task`, `plan_block_task`, `plan_unblock_task`, and `plan_record_decision`. Task completion requires verification evidence; dependencies must be complete before a dependent task can start. A plan moves to completed only when all its tasks are complete.
+
+Plan state is independent of the conversation transcript and Agentic's execution journal. The model adapter reloads the current plan and inserts a bounded synopsis into every model request, so compaction cannot permanently remove the objective, current task, task statuses, or recent decisions from later model calls. The complete plan remains available through `plan_get`. After a crash, `/continue` restores the execution journal and asks Coder to inspect the workspace and reconcile any `in_progress` task before continuing. It does not mark a task complete merely because a prior narration claimed it was done.
+
+The active plan is also shown in a live TUI panel. On terminals at least 108 columns wide, the plan opens in a persistent right-hand pane beside the conversation. Narrow terminals show a compact plan summary; `Ctrl+P` switches to a dedicated plan view. In the plan view, use `↑`/`↓` to select tasks, `Enter` to expand details, and `Tab` or `Esc` to return to the conversation. On wide terminals, `Tab` focuses the right-hand pane and `Ctrl+P` hides or shows it. Plan revisions are published as events from the durable session store, so task status, progress notes, verification evidence, and decisions refresh without polling. A one-second display tick only refreshes elapsed execution time while the panel is open.
+
+`/plan` opens the current plan. Use `/plan pause` to prevent new tasks from starting, `/plan resume` to continue, `/plan cancel` to retire a plan before starting another, `/plan show <task-id>` for task detail, and `/plan export` for a Markdown snapshot. The previous automatic planning prompt toggle remains available as `/plan auto [on|off]`.
 
 ## Tools and approvals
 
@@ -196,6 +216,7 @@ See [Web research setup and security](docs/WEB_RESEARCH.md) to enable internet s
 | `read_file` | Automatic | Reads a workspace text file, capped by output limit. |
 | `git_status` | Automatic | Read-only `git status`. |
 | `git_diff` | Automatic | Read-only `git diff`. |
+| `plan_*` | Automatic | Session-scoped implementation plan state; persists tasks, dependencies, decisions, progress notes, and verification evidence without modifying workspace files. |
 | `web_search` | Automatic | Searches public web results through the configured search provider. Optional; enabled in `[web]`. |
 | `web_fetch` | Automatic | Retrieves Markdown for a public HTTPS URL through the configured provider. Optional; enabled in `[web]`. |
 | `run_command` | Every invocation | Runs `/bin/bash -lc` in workspace root. |
@@ -214,7 +235,7 @@ Repository contents, model output, shell output, and remote host output are trea
 
 ## Sessions and project instructions
 
-Sessions are stored as JSONL under `~/.coder/sessions/<workspace-hash>/`. The JSONL transcript includes session metadata, prompts, visible assistant responses, model changes, serialized Agentic history snapshots, and whether a session is the current workspace session. A separate `agentic/` subtree stores the Agentic execution journal and artifacts used for checkpoint recovery. Normal shutdown leaves the current session available; `/new` retires it without deleting its history.
+Sessions are stored under `~/.coder/sessions/<workspace-hash>/`. The JSONL transcript includes session metadata, prompts, visible assistant responses, model changes, serialized Agentic history snapshots, and whether a session is the current workspace session. A separate `agentic/` subtree stores the Agentic execution journal and artifacts used for checkpoint recovery. Each session's current implementation plan is stored atomically in a separate `<session-id>.plan.json` file; terminal plans are archived when a new plan is created, and `/plan export` writes a Markdown snapshot beside the session data. Normal shutdown leaves the current session available; `/new` retires it without deleting its history or plan.
 
 Instruction files are loaded in this order:
 
