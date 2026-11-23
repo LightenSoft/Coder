@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/ubpat16/coder/internal/executil"
 )
@@ -293,9 +292,7 @@ func (r *Registry) applyPatch(ctx context.Context, in applyPatchInput) (commandO
 }
 
 func (r *Registry) fixedCommand(ctx context.Context, name string, args ...string) (commandOutput, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(commandCtx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = r.workspace.Root
 	return runProcess(cmd, r.limits.MaxOutputBytes)
 }

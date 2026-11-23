@@ -24,16 +24,12 @@ var errEmptyProviderResponse = errors.New("empty response from provider")
 // agent execution loop. This boundary is important: retrying an entire agent
 // run could execute tools more than once after a partially successful turn.
 type reliableModel struct {
-	inner          agentic.Model
-	requestTimeout time.Duration
+	inner agentic.Model
 }
 
 func (m *reliableModel) Name() string { return m.inner.Name() }
 
 func (m *reliableModel) Request(ctx context.Context, req *agentic.ChatRequest) (*agentic.ChatResponse, error) {
-	ctx, cancel := m.withRequestTimeout(ctx)
-	defer cancel()
-
 	var lastErr error
 	attempts := 0
 	for attempt := 0; attempt <= providerMaxRetries; attempt++ {
@@ -43,6 +39,9 @@ func (m *reliableModel) Request(ctx context.Context, req *agentic.ChatRequest) (
 		}
 
 		response, err := m.inner.Request(ctx, req)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err == nil {
 			err = validateProviderResponse(response)
 		}
@@ -75,21 +74,12 @@ func (m *reliableStreamingModel) RequestStream(ctx context.Context, req *agentic
 		return nil, err
 	}
 
-	requestCtx, cancel := m.withRequestTimeout(ctx)
 	out := make(chan agentic.StreamEvent, 64)
 	stream := agentic.NewStreamResult(out)
 	go func() {
-		defer cancel()
-		m.forwardStream(requestCtx, req, out)
+		m.forwardStream(ctx, req, out)
 	}()
 	return stream, nil
-}
-
-func (m *reliableModel) withRequestTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
-	if m.requestTimeout <= 0 {
-		return ctx, func() {}
-	}
-	return context.WithTimeout(ctx, m.requestTimeout)
 }
 
 func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic.ChatRequest, out chan<- agentic.StreamEvent) {

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	agentic "github.com/regularkevvv/agentic"
 )
@@ -58,66 +57,57 @@ func (m *fakeStreamModel) RequestStream(context.Context, *agentic.ChatRequest) (
 	return agentic.NewStreamResult(ch), nil
 }
 
-type blockingModel struct {
-	calls atomic.Int32
+type contextInspectingModel struct {
+	deadlineSeen bool
+	calls        atomic.Int32
 }
 
-func (m *blockingModel) Name() string { return "fake:blocking" }
+func (m *contextInspectingModel) Name() string { return "fake:context-inspecting" }
 
-func (m *blockingModel) Request(ctx context.Context, _ *agentic.ChatRequest) (*agentic.ChatResponse, error) {
+func (m *contextInspectingModel) Request(ctx context.Context, _ *agentic.ChatRequest) (*agentic.ChatResponse, error) {
 	m.calls.Add(1)
-	<-ctx.Done()
-	return nil, ctx.Err()
+	_, m.deadlineSeen = ctx.Deadline()
+	return &agentic.ChatResponse{Message: agentic.NewTextMessage(agentic.RoleAssistant, "finished")}, nil
 }
 
-type stalledStreamModel struct {
-	calls atomic.Int32
-}
-
-func (m *stalledStreamModel) Name() string { return "fake:stalled-stream" }
-
-func (m *stalledStreamModel) Request(context.Context, *agentic.ChatRequest) (*agentic.ChatResponse, error) {
-	return nil, errors.New("unexpected non-stream request")
-}
-
-func (m *stalledStreamModel) RequestStream(context.Context, *agentic.ChatRequest) (*agentic.StreamResult, error) {
+func (m *contextInspectingModel) RequestStream(ctx context.Context, _ *agentic.ChatRequest) (*agentic.StreamResult, error) {
 	m.calls.Add(1)
-	return agentic.NewStreamResult(make(chan agentic.StreamEvent)), nil
+	_, m.deadlineSeen = ctx.Deadline()
+	ch := make(chan agentic.StreamEvent, 2)
+	ch <- agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "finished"}
+	ch <- agentic.StreamEvent{Type: agentic.StreamEventDone, FinishReason: agentic.FinishReasonStop}
+	close(ch)
+	return agentic.NewStreamResult(ch), nil
 }
 
-func TestReliableModelHonorsRequestTimeout(t *testing.T) {
-	inner := &blockingModel{}
-	model := &reliableModel{inner: inner, requestTimeout: 10 * time.Millisecond}
+func TestReliableModelDoesNotAddRequestDeadline(t *testing.T) {
+	inner := &contextInspectingModel{}
+	model := &reliableModel{inner: inner}
 
-	_, err := model.Request(context.Background(), &agentic.ChatRequest{})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Request() error = %v, want context deadline exceeded", err)
+	if _, err := model.Request(context.Background(), &agentic.ChatRequest{}); err != nil {
+		t.Fatalf("Request() error = %v", err)
 	}
-	if got := inner.calls.Load(); got != 1 {
-		t.Fatalf("request calls = %d, want 1 (timeouts must not be retried)", got)
+	if inner.deadlineSeen {
+		t.Fatal("Request() added a deadline; model generation must be unbounded by default")
 	}
 }
 
-func TestReliableStreamingModelHonorsRequestTimeout(t *testing.T) {
-	inner := &stalledStreamModel{}
-	reliable := &reliableModel{inner: inner, requestTimeout: 10 * time.Millisecond}
+func TestReliableStreamingModelDoesNotAddRequestDeadline(t *testing.T) {
+	inner := &contextInspectingModel{}
+	reliable := &reliableModel{inner: inner}
 	model := &reliableStreamingModel{reliableModel: reliable, inner: inner}
 
 	stream, err := model.RequestStream(context.Background(), &agentic.ChatRequest{})
 	if err != nil {
 		t.Fatalf("RequestStream() error = %v", err)
 	}
-	var streamErr error
 	for event := range stream.Events {
 		if event.Type == agentic.StreamEventError {
-			streamErr = event.Error
+			t.Fatalf("stream emitted error: %v", event.Error)
 		}
 	}
-	if !errors.Is(streamErr, context.DeadlineExceeded) {
-		t.Fatalf("stream error = %v, want context deadline exceeded", streamErr)
-	}
-	if got := inner.calls.Load(); got != 1 {
-		t.Fatalf("stream calls = %d, want 1", got)
+	if inner.deadlineSeen {
+		t.Fatal("RequestStream() added a deadline; model generation must be unbounded by default")
 	}
 }
 

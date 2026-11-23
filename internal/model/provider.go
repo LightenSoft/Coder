@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openai/openai-go/option"
 	agentic "github.com/regularkevvv/agentic"
 	"github.com/regularkevvv/agentic/provider/openai"
 	"github.com/ubpat16/coder/internal/config"
@@ -107,18 +108,37 @@ func Connect(cfg config.ModelConfig) (agentic.Model, error) {
 	if key == "" {
 		key = "coder-local"
 	}
-	client, err := openai.New(cfg.Model, openai.WithBaseURL(base), openai.WithAPIKey(key))
+	client, err := openai.New(
+		cfg.Model,
+		openai.WithBaseURL(base),
+		openai.WithAPIKey(key),
+		openai.WithRequestOptions(option.WithHTTPClient(newModelHTTPClient())),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("initialize %s model %q: %w", cfg.Provider, cfg.Model, err)
 	}
-	requestTimeout := time.Duration(cfg.RequestTimeoutSeconds) * time.Second
-	if requestTimeout <= 0 {
-		requestTimeout = 10 * time.Minute
-	}
-	reliable := &reliableModel{inner: client, requestTimeout: requestTimeout}
+	reliable := &reliableModel{inner: client}
 	// openai.New returns a concrete *openai.Model, not an interface value.
 	// The pinned provider implements both Agentic model interfaces, so assign
 	// it directly to the streaming interface instead of using a type assertion.
 	var streamModel agentic.StreamModel = client
 	return &reliableStreamingModel{reliableModel: reliable, inner: streamModel}, nil
+}
+
+// newModelHTTPClient deliberately has no total request timeout and no
+// response-header timeout. Local models can legitimately spend many minutes
+// reasoning before sending their first token (or even their response headers).
+// Connection establishment remains bounded by the standard transport's dial
+// and TLS handshake timeouts, while the request context still supports an
+// explicit user cancellation or application shutdown.
+func newModelHTTPClient() *http.Client {
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		// Preserve a caller-supplied or instrumented default transport rather
+		// than replacing it with an unrelated transport.
+		return &http.Client{Transport: http.DefaultTransport}
+	}
+	transport = transport.Clone()
+	transport.ResponseHeaderTimeout = 0
+	return &http.Client{Transport: transport}
 }

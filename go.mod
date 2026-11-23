@@ -66,7 +66,7 @@ require (
 	github.com/mattn/go-runewidth v0.0.30 // indirect
 	github.com/microcosm-cc/bluemonday v1.0.27 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
-	github.com/openai/openai-go v1.12.0 // indirect
+	github.com/openai/openai-go v1.12.0
 	github.com/regularkevvv/agentic/harness v0.8.0
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/swaggest/jsonschema-go v0.3.79 // indirect

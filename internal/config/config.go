@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -31,11 +30,10 @@ type AgentConfig struct {
 }
 
 type ModelConfig struct {
-	Provider              string `toml:"provider"`
-	BaseURL               string `toml:"base_url"`
-	Model                 string `toml:"model"`
-	APIKey                string `toml:"api_key"`
-	RequestTimeoutSeconds int    `toml:"request_timeout_seconds"`
+	Provider string `toml:"provider"`
+	BaseURL  string `toml:"base_url"`
+	Model    string `toml:"model"`
+	APIKey   string `toml:"api_key"`
 }
 
 type WorkspaceConfig struct {
@@ -53,7 +51,6 @@ type SessionsConfig struct {
 }
 
 type LimitsConfig struct {
-	CommandTimeoutSeconds           int `toml:"command_timeout_seconds"`
 	MaxOutputBytes                  int `toml:"max_output_bytes"`
 	MaxConcurrentTools              int `toml:"max_concurrent_tools"`
 	HistoryTokenBudget              int `toml:"history_token_budget"`
@@ -84,13 +81,13 @@ func Default() Config {
 		Agent: AgentConfig{Name: "coder", MaxIterations: 30, Planning: "automatic"},
 		Model: ModelConfig{
 			Provider: "lm_studio", BaseURL: "http://localhost:1234/v1",
-			APIKey: "lm-studio", RequestTimeoutSeconds: 600,
+			APIKey: "lm-studio",
 		},
 		Workspace: WorkspaceConfig{Root: ".", ApprovalPolicy: "conservative"},
 		SSH:       SSHConfig{Enabled: true, Binary: "ssh"},
 		Sessions:  SessionsConfig{Directory: "~/.coder/sessions"},
 		Limits: LimitsConfig{
-			CommandTimeoutSeconds: 120, MaxOutputBytes: 64 * 1024,
+			MaxOutputBytes:                  64 * 1024,
 			MaxConcurrentTools:              1,
 			HistoryTokenBudget:              32768,
 			HistoryCompactionTriggerPercent: 85,
@@ -144,15 +141,12 @@ func (c Config) Validate() error {
 	if c.Model.Provider == "" {
 		return fmt.Errorf("model.provider is required")
 	}
-	if c.Model.RequestTimeoutSeconds < 1 || c.Model.RequestTimeoutSeconds > 3600 {
-		return fmt.Errorf("model.request_timeout_seconds must be between 1 and 3600")
-	}
 	switch c.Model.Provider {
 	case "lm_studio", "ollama", "openai_compatible":
 	default:
 		return fmt.Errorf("unsupported model.provider %q", c.Model.Provider)
 	}
-	if c.Limits.CommandTimeoutSeconds < 1 || c.Limits.MaxOutputBytes < 1024 || c.Limits.MaxConcurrentTools < 1 {
+	if c.Limits.MaxOutputBytes < 1024 || c.Limits.MaxConcurrentTools < 1 {
 		return fmt.Errorf("execution limits must be positive (max_output_bytes must be at least 1024)")
 	}
 	if c.Limits.HistoryTokenBudget < 1000 || c.Limits.SummaryAfterMessages < 2 {
@@ -207,10 +201,6 @@ func ExpandPath(path string) (string, error) {
 		path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
 	}
 	return filepath.Abs(path)
-}
-
-func (c Config) CommandTimeout() time.Duration {
-	return time.Duration(c.Limits.CommandTimeoutSeconds) * time.Second
 }
 
 func WriteDefault(path string) error {

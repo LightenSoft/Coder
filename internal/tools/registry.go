@@ -121,7 +121,7 @@ func (r *Registry) addReadTools(agent *agentic.Agent) error {
 }
 
 func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error {
-	if err := addApproval(agent, r.approval, "run_command", "Execute a Bash command in the workspace. This runs with the current user's operating-system permissions; approval is required every time.", func(ctx context.Context, in runCommandInput) (commandOutput, error) {
+	if err := addApproval(agent, r.approval, "run_command", "Execute a Bash command in the workspace. No execution time limit is applied by default; set timeout_seconds only when a bounded run is desired. This runs with the current user's operating-system permissions and requires approval every time.", func(ctx context.Context, in runCommandInput) (commandOutput, error) {
 		if err := r.acquire(ctx); err != nil {
 			return commandOutput{}, err
 		}
@@ -158,7 +158,7 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 		return err
 	}
 	if sshEnabled {
-		if err := addApproval(agent, r.approval, "ssh_exec", "Execute a remote command using the system OpenSSH client and the user's SSH configuration. Requires user approval.", func(ctx context.Context, in sshExecInput) (commandOutput, error) {
+		if err := addApproval(agent, r.approval, "ssh_exec", "Execute a remote command using the system OpenSSH client and the user's SSH configuration. No execution time limit is applied by default; set timeout_seconds only when a bounded run is desired. Requires user approval.", func(ctx context.Context, in sshExecInput) (commandOutput, error) {
 			if err := r.acquire(ctx); err != nil {
 				return commandOutput{}, err
 			}
@@ -206,20 +206,41 @@ func (r *Registry) runCommand(ctx context.Context, in runCommandInput) (commandO
 	if in.Command == "" {
 		return commandOutput{}, fmt.Errorf("command is required")
 	}
-	timeout := r.limits.CommandTimeoutSeconds
-	if in.TimeoutSeconds > 0 && in.TimeoutSeconds < timeout {
-		timeout = in.TimeoutSeconds
+	commandCtx, cancel, err := optionalTimeoutContext(ctx, in.TimeoutSeconds)
+	if err != nil {
+		return commandOutput{}, err
 	}
-	commandCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
+
 	cmd := exec.CommandContext(commandCtx, "/bin/bash", "-lc", in.Command)
 	cmd.Dir = r.workspace.Root
 	return runProcess(cmd, r.limits.MaxOutputBytes)
 }
 
 func (r *Registry) sshExec(ctx context.Context, in sshExecInput) (commandOutput, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, time.Duration(r.limits.CommandTimeoutSeconds)*time.Second)
+	commandCtx, cancel, err := optionalTimeoutContext(ctx, in.TimeoutSeconds)
+	if err != nil {
+		return commandOutput{}, err
+	}
 	defer cancel()
+
 	result, err := r.ssh.Exec(commandCtx, in.Host, in.Command, r.limits.MaxOutputBytes)
 	return commandOutput{Output: result.Output, Truncated: result.Truncated}, err
+}
+
+// optionalTimeoutContext adds a deadline only when a tool call explicitly asks
+// for one. The parent context remains authoritative for user interrupts and
+// application shutdown when no per-call timeout is supplied.
+func optionalTimeoutContext(parent context.Context, timeoutSeconds int) (context.Context, context.CancelFunc, error) {
+	if timeoutSeconds < 0 {
+		return nil, nil, fmt.Errorf("timeout_seconds must be zero or greater")
+	}
+	if timeoutSeconds == 0 {
+		return parent, func() {}, nil
+	}
+	if int64(timeoutSeconds) > int64((1<<63-1)/int64(time.Second)) {
+		return nil, nil, fmt.Errorf("timeout_seconds is too large")
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutSeconds)*time.Second)
+	return ctx, cancel, nil
 }

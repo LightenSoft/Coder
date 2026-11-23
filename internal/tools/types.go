@@ -45,7 +45,7 @@ type commandOutput struct {
 
 type runCommandInput struct {
 	Command        string `json:"command" description:"Bash command to execute in the workspace."`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty" description:"Optional shorter timeout. Cannot exceed the configured command timeout."`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" description:"Optional execution timeout in seconds. Omit or set to 0 to allow the command to run until it finishes or is cancelled."`
 }
 
 type writeFileInput struct {
@@ -65,8 +65,9 @@ type applyPatchInput struct {
 }
 
 type sshExecInput struct {
-	Host    string `json:"host" description:"SSH config alias or user@hostname."`
-	Command string `json:"command" description:"Remote command to execute."`
+	Host           string `json:"host" description:"SSH config alias or user@hostname."`
+	Command        string `json:"command" description:"Remote command to execute."`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" description:"Optional execution timeout in seconds. Omit or set to 0 to allow the command to run until it finishes or is cancelled."`
 }
 
 type fileOutput struct {

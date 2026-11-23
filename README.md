@@ -95,7 +95,6 @@ provider = "lm_studio"
 base_url = "http://localhost:1234/v1"
 model = "your-loaded-model-id"
 api_key = "lm-studio"
-request_timeout_seconds = 600 # 1-3600 seconds, per model request including retries
 
 [workspace]
 root = "."
@@ -109,7 +108,6 @@ binary = "ssh"
 directory = "~/.coder/sessions"
 
 [limits]
-command_timeout_seconds = 120
 max_output_bytes = 65536
 max_concurrent_tools = 1
 history_token_budget = 32768 # Match the context configured for your loaded model.
@@ -140,7 +138,8 @@ the system prompt, tool schemas, and generated output. Compaction starts at
 `history_compaction_target_percent` of that budget. The defaults are 32K,
 85%, and 70%, respectively.
 
-Execution defaults are configurable. The default command timeout is 120 seconds, captured output is capped at 64 KiB, the agent may perform up to 30 iterations per turn, and tool concurrency is one. Command-level timeout overrides can shorten but not extend the configured maximum.
+Agent and model execution have no fixed duration deadline: local models may spend a long time reasoning before producing their first token. Shell and SSH commands also run until they finish or the session is cancelled. Set the optional `timeout_seconds` argument on an individual `run_command` or `ssh_exec` call when a bounded command is desirable. User interrupts and application shutdown still cancel active work. Captured command output is capped at 64 KiB, the agent may perform up to 30 iterations per turn, and tool concurrency is one. The web research provider retains its own bounded request timeout.
+Legacy `model.request_timeout_seconds` and `limits.command_timeout_seconds` entries in existing config files are ignored and can be removed.
 
 ## Terminal interaction
 

@@ -8,7 +8,6 @@ provider = "lm_studio"
 base_url = "http://localhost:1234/v1"
 model = ""
 api_key = "lm-studio"
-request_timeout_seconds = 600
 
 [workspace]
 root = "."
@@ -22,10 +21,9 @@ binary = "ssh"
 directory = "~/.coder/sessions"
 
 [limits]
-command_timeout_seconds = 120
 max_output_bytes = 65536
 max_concurrent_tools = 1
-history_token_budget = 32768 # Match the context configured for your loaded model.
+history_token_budget = 200_000 
 history_compaction_trigger_percent = 85
 history_compaction_target_percent = 70
 summary_after_messages = 30
