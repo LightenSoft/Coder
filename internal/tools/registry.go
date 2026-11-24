@@ -197,7 +197,7 @@ func addAuto[I, O any](a *agentic.Agent, name, description string, fn func(conte
 	if err != nil {
 		return fmt.Errorf("register tool %s: %w", name, err)
 	}
-	a.AddTool(tool, registeredHandler)
+	a.AddTool(tool, withToolBudget(registeredHandler))
 	return nil
 }
 
@@ -208,7 +208,7 @@ func addApproval[I, O any](a *agentic.Agent, broker *approval.Broker, name, desc
 	if err != nil {
 		return fmt.Errorf("register approval tool %s: %w", name, err)
 	}
-	a.AddTool(tool, handler)
+	a.AddTool(tool, withToolBudget(handler))
 	return nil
 }
 

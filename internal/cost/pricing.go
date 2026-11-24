@@ -155,11 +155,14 @@ func (c *Calculator) Estimate(provider, model string, metrics usage.ModelUsage, 
 	if pricing.CacheWriteInputPerMillion != nil {
 		writeRate = *pricing.CacheWriteInputPerMillion
 	}
-	plainInput := max(0, metrics.InputTokens-metrics.CachedInputTokens-metrics.CacheWriteInputTokens)
+	input := max(int64(0), metrics.InputTokens)
+	cached := min(input, max(int64(0), metrics.CachedInputTokens))
+	written := min(input-cached, max(int64(0), metrics.CacheWriteInputTokens))
+	plainInput := input - cached - written
 	cost := (float64(plainInput)*pricing.InputPerMillion +
-		float64(metrics.CachedInputTokens)*cachedRate +
-		float64(metrics.CacheWriteInputTokens)*writeRate +
-		float64(metrics.OutputTokens)*pricing.OutputPerMillion) / 1_000_000
+		float64(cached)*cachedRate +
+		float64(written)*writeRate +
+		float64(max(int64(0), metrics.OutputTokens))*pricing.OutputPerMillion) / 1_000_000
 	return usage.Estimate{
 		AmountUSD: &cost, Status: usage.PricingPriced, Currency: usage.CurrencyUSD,
 		Version: pricing.Version, InputRatePerMillion: pricing.InputPerMillion,

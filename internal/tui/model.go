@@ -23,15 +23,15 @@ import (
 )
 
 type ChatEngine interface {
-	RunStream(context.Context, string, string, []agentic.Message) (*agentic.StreamResult, []string, error)
+	RunStream(ctx context.Context, conversationID, prompt string, history []agentic.Message) (*agentic.StreamResult, []string, error)
 }
 
 type SessionRecoverer interface {
-	RecoverSession(context.Context, string, []agentic.Message) ([]agentic.Message, []string, error)
+	RecoverSession(ctx context.Context, conversationID string, history []agentic.Message) ([]agentic.Message, []string, error)
 }
 
 type SessionCloser interface {
-	CloseSession(context.Context, string) error
+	CloseSession(ctx context.Context, conversationID string) error
 }
 
 type Switcher func(provider, modelID string) (ChatEngine, error)
@@ -78,20 +78,24 @@ type Model struct {
 	planDetails          bool
 	planClockRunning     bool
 	planViewport         viewport.Model
+	planTaskLineOffsets  []int
 	sessions             *session.Store
-	sessionID            string
-	workspace            string
-	provider             string
-	modelName            string
-	configPath           string
-	available            []string
-	costService          *costexplorer.Service
-	costExportDir        string
-	costView             bool
-	costReport           *costexplorer.Report
-	costFilter           usage.Filter
-	costDimension        string
-	switchModel          Switcher
+	// sessionID owns durable plans, decisions, and cost attribution. conversationID
+	// identifies the active Agentic journal and changes when context is reset.
+	sessionID      string
+	conversationID string
+	workspace      string
+	provider       string
+	modelName      string
+	configPath     string
+	available      []string
+	costService    *costexplorer.Service
+	costExportDir  string
+	costView       bool
+	costReport     *costexplorer.Report
+	costFilter     usage.Filter
+	costDimension  string
+	switchModel    Switcher
 
 	input                textarea.Model
 	conversation         viewport.Model
@@ -198,10 +202,17 @@ func New(opts Options) *Model {
 		uiTheme, _ = newTheme(ThemeAuto)
 	}
 
+	conversationID := opts.SessionID
+	if opts.Sessions != nil && opts.SessionID != "" {
+		if storedID, loadErr := opts.Sessions.LoadConversationID(opts.SessionID); loadErr == nil {
+			conversationID = storedID
+		}
+	}
+
 	m := &Model{
 		appContext: appContext,
 		engine:     opts.Engine, broker: opts.Broker, activityBroker: opts.Activity, sessions: opts.Sessions,
-		sessionID: opts.SessionID, workspace: opts.Workspace,
+		sessionID: opts.SessionID, conversationID: conversationID, workspace: opts.Workspace,
 		provider: opts.Provider, modelName: opts.Model, configPath: opts.ConfigPath,
 		available: opts.Available, switchModel: opts.SwitchModel, input: input,
 		costService: opts.CostService, costExportDir: opts.CostExportDir,
@@ -363,7 +374,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if closer, ok := m.engine.(SessionCloser); ok {
-			if err := closer.CloseSession(m.appContext, m.sessionID); err != nil {
+			if err := closer.CloseSession(m.appContext, m.currentConversationID()); err != nil {
 				m.addLog(m.theme.warning.Render("Model switch could not release the active session: ") + err.Error())
 				return m, nil
 			}
@@ -497,8 +508,27 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	var inputCmd, viewportCmd tea.Cmd
+
+	// Mouse-wheel events are routed by their position rather than keyboard
+	// focus. This lets the visible split plan pane scroll independently while
+	// the conversation remains focused.
+	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
+		mouse := wheel.Mouse()
+		if m.planViewportContains(mouse.X, mouse.Y) {
+			m.planViewport, viewportCmd = m.planViewport.Update(msg)
+			return m, viewportCmd
+		}
+		// In split mode the left side remains the conversation, even while the
+		// plan has keyboard focus. Let the pointer choose which pane to scroll.
+		mainTop := lipgloss.Height(m.headerView())
+		if m.planVisibleInSplit() && mouse.Y >= mainTop && mouse.Y < mainTop+m.conversation.Height() {
+			m.conversation, viewportCmd = m.conversation.Update(msg)
+			return m, viewportCmd
+		}
+	}
+
 	if _, isKey := msg.(tea.KeyPressMsg); !isKey {
-		if m.planFocus && m.plan != nil {
+		if m.planFocus && m.hasPlanPanel() {
 			m.planViewport, viewportCmd = m.planViewport.Update(msg)
 		} else if m.activityOpen {
 			m.activityViewport, viewportCmd = m.activityViewport.Update(msg)
@@ -581,6 +611,20 @@ func (m *Model) costExplorerView() string {
 		formatTokenCount(report.CachedInputTokens), formatTokenCount(report.CacheWriteInputTokens),
 		formatTokenCount(report.ReasoningTokens)))
 	b.WriteString(fmt.Sprintf("Tracked tasks  %d   Average fully known task cost  $%.6f (%d tasks)\n", report.TrackedTasks, report.AverageTaskCostUSD, report.AverageCostTasks))
+	if m.costDimension == "cache" {
+		savingsLabel := "not available (no priced usage)"
+		if report.CacheSavingsKnownRequests > 0 {
+			savingsLabel = fmt.Sprintf("$%.6f", report.CacheSavingsUSD)
+		}
+		b.WriteString("\n" + m.theme.title.Render("PROMPT CACHE PERFORMANCE") + "\n")
+		b.WriteString(fmt.Sprintf("Cache hit rate  %.2f%%   Cache reads  %s tokens (%d requests)   Cache writes  %s tokens (%d requests)\n",
+			report.CacheHitRate, formatTokenCount(report.CachedInputTokens), report.CacheReadRequests,
+			formatTokenCount(report.CacheWriteInputTokens), report.CacheWriteRequests))
+		b.WriteString(fmt.Sprintf("Input cost without cache  $%.6f   Actual priced input cost  $%.6f\n",
+			report.NoCacheInputCostUSD, report.ActualInputCostUSD))
+		b.WriteString(fmt.Sprintf("Net estimated cache savings  %s   (based on %d priced requests; negative means cache premiums exceeded savings)\n",
+			savingsLabel, report.CacheSavingsKnownRequests))
+	}
 	b.WriteString(fmt.Sprintf("Successful  %d   Failed  %d   Local/no-charge  %d\n",
 		report.SucceededRequests, report.FailedRequests, report.NoChargeRequests))
 	if report.UnknownPricingRequests > 0 {
@@ -593,10 +637,12 @@ func (m *Model) costExplorerView() string {
 	if report.UnavailableUsageRequests > 0 {
 		b.WriteString(m.theme.warning.Render(fmt.Sprintf("Usage unavailable: %d request(s); cost cannot be estimated.\n", report.UnavailableUsageRequests)))
 	}
-	for _, model := range report.ByModel {
-		if model.KnownCostRequests > 0 {
-			b.WriteString(fmt.Sprintf("Highest known spend model  %s  ($%.6f)\n", model.Key, model.EstimatedSpendUSD))
-			break
+	if m.costDimension != "cache" {
+		for _, model := range report.ByModel {
+			if model.KnownCostRequests > 0 {
+				b.WriteString(fmt.Sprintf("Highest known spend model  %s  ($%.6f)\n", model.Key, model.EstimatedSpendUSD))
+				break
+			}
 		}
 	}
 	b.WriteString("\n" + m.theme.title.Render("SPENDING TREND") + "\n")
@@ -616,7 +662,11 @@ func (m *Model) costExplorerView() string {
 			b.WriteString(fmt.Sprintf("%-10s %-24s $%.6f  (%d requests)\n", day.Key, strings.Repeat("▰", barLength), day.EstimatedSpendUSD, day.Requests))
 		}
 	}
-	b.WriteString("\n" + m.theme.title.Render("USAGE BY "+strings.ToUpper(m.costDimension)) + "\n")
+	heading := "USAGE BY " + strings.ToUpper(m.costDimension)
+	if m.costDimension == "cache" {
+		heading = "CACHE PERFORMANCE BY MODEL"
+	}
+	b.WriteString("\n" + m.theme.title.Render(heading) + "\n")
 	var groups []costexplorer.Aggregate
 	switch m.costDimension {
 	case "provider":
@@ -639,6 +689,19 @@ func (m *Model) costExplorerView() string {
 			label := group.Key
 			if len(label) > 34 {
 				label = label[:31] + "…"
+			}
+			if m.costDimension == "cache" {
+				hitRate := 0.0
+				if group.InputTokens > 0 {
+					hitRate = float64(group.CachedInputTokens) / float64(group.InputTokens) * 100
+				}
+				savings := "unknown"
+				if group.KnownCostRequests > 0 {
+					savings = fmt.Sprintf("$%.6f", group.CacheSavingsUSD)
+				}
+				b.WriteString(fmt.Sprintf("%-34s %7.2f%% hit  read %8s  write %8s  net %s\n",
+					label, hitRate, formatTokenCount(group.CachedInputTokens), formatTokenCount(group.CacheWriteInputTokens), savings))
+				continue
 			}
 			costLabel := "unknown"
 			if group.KnownCostRequests > 0 {
@@ -681,16 +744,16 @@ func (m *Model) composerView() string {
 func (m *Model) statusView() string {
 	statusText := fmt.Sprintf("session %s  ·  Ctrl+S send  ·  Ctrl+T activity  ·  F1 help", shortID(m.sessionID))
 	if m.costView {
-		statusText = "cost explorer  ·  Esc return  ·  /cost [today|month|providers|models|sessions|tasks|export]"
+		statusText = "cost explorer  ·  Esc return  ·  /cost [today|month|providers|models|sessions|tasks|cache|export]"
 	}
 	if m.plan != nil || m.workflow != nil {
 		switch {
 		case m.planFocus:
-			statusText += "  ·  ↑/↓ tasks  ·  Enter details  ·  Esc return"
+			statusText += "  ·  ↑/↓ tasks  ·  Enter details  ·  PgUp/PgDn scroll  ·  Esc return"
 		case m.planNarrowMode():
 			statusText += "  ·  Ctrl+P view plan"
 		case m.planOpen:
-			statusText += "  ·  Ctrl+P hide plan  ·  Tab focus plan"
+			statusText += "  ·  Ctrl+P hide plan  ·  Tab focus plan  ·  mouse wheel scroll"
 		default:
 			statusText += "  ·  Ctrl+P show plan"
 		}
@@ -709,8 +772,12 @@ func (m *Model) statusView() string {
 		statusText += "  ·  Ctrl+O details  ·  Ctrl+J/K select"
 	}
 
-	if !m.costView && m.conversation.TotalLineCount() > m.conversation.Height() {
-		statusText += fmt.Sprintf("  ·  %.0f%%", m.conversation.ScrollPercent()*100)
+	if !m.costView {
+		if m.planFocus && m.planViewport.TotalLineCount() > m.planViewport.Height() {
+			statusText += fmt.Sprintf("  ·  plan %.0f%%", m.planViewport.ScrollPercent()*100)
+		} else if m.conversation.TotalLineCount() > m.conversation.Height() {
+			statusText += fmt.Sprintf("  ·  %.0f%%", m.conversation.ScrollPercent()*100)
+		}
 	}
 
 	return lipgloss.NewStyle().Width(max(1, m.width)).Render(m.theme.muted.Render(statusText))
@@ -931,6 +998,7 @@ func (m *Model) submit(prompt string) tea.Cmd {
 	}
 
 	ctx, cancel := context.WithCancel(m.appContext)
+	ctx = session.WithID(ctx, m.sessionID)
 	ctx = usage.WithRunID(ctx, fmt.Sprintf("%s-%d", m.sessionID, m.started.UnixNano()))
 	if m.plan != nil {
 		for _, task := range m.plan.Tasks {
@@ -941,11 +1009,11 @@ func (m *Model) submit(prompt string) tea.Cmd {
 		}
 	}
 	m.turnCtx, m.cancelTurn = ctx, cancel
-	sessionID := m.sessionID
+	conversationID := m.currentConversationID()
 	history := m.history()
 
 	run := func() tea.Msg {
-		stream, indeterminate, err := m.engine.RunStream(ctx, sessionID, prompt, history)
+		stream, indeterminate, err := m.engine.RunStream(ctx, conversationID, prompt, history)
 		return streamReadyMsg{stream: stream, indeterminate: indeterminate, err: err}
 	}
 	m.refreshPlanViewport()
@@ -955,9 +1023,19 @@ func (m *Model) submit(prompt string) tea.Cmd {
 	return run
 }
 
+func (m *Model) currentConversationID() string {
+	if m.conversationID != "" {
+		return m.conversationID
+	}
+	return m.sessionID
+}
+
 func (m *Model) history() []agentic.Message {
 	if len(m.historyCache) > 0 {
 		return m.historyCache
+	}
+	if m.sessions == nil || m.sessionID == "" {
+		return nil
 	}
 
 	data, err := m.sessions.LoadHistory(m.sessionID)

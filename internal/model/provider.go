@@ -158,7 +158,12 @@ func Connect(cfg config.ModelConfig, captures ...usage.Capture) (agentic.Model, 
 		return nil, err
 	}
 	if cfg.Provider == "openai" {
-		requestHTTPClient := option.WithHTTPClient(newOpenAIModelHTTPClient())
+		httpClient := newOpenAIModelHTTPClient()
+		httpClient.Transport = &providerCacheTransport{
+			next: httpClient.Transport, model: cfg.Model, retention: cfg.Caching.Retention,
+			enabled: PromptCachingEnabled(cfg), openRouter: isOpenRouterURL(base),
+		}
+		requestHTTPClient := option.WithHTTPClient(httpClient)
 		// OpenAI's Responses API is the first-class path for current reasoning
 		// models and agentic function calling. Keep compatible/local providers
 		// on Chat Completions for maximum endpoint compatibility.
@@ -171,7 +176,7 @@ func Connect(cfg config.ModelConfig, captures ...usage.Capture) (agentic.Model, 
 		if err != nil {
 			return nil, fmt.Errorf("initialize OpenAI Responses model %q: %w", cfg.Model, err)
 		}
-		reliable := &reliableModel{inner: client, provider: cfg.Provider, capture: capture}
+		reliable := &reliableModel{inner: client, provider: UsageProvider(cfg), capture: capture}
 		var streamModel agentic.StreamModel = client
 		return &reliableStreamingModel{reliableModel: reliable, inner: streamModel}, nil
 	}
@@ -185,7 +190,7 @@ func Connect(cfg config.ModelConfig, captures ...usage.Capture) (agentic.Model, 
 	if err != nil {
 		return nil, fmt.Errorf("initialize %s model %q: %w", cfg.Provider, cfg.Model, err)
 	}
-	reliable := &reliableModel{inner: client, provider: cfg.Provider, capture: capture}
+	reliable := &reliableModel{inner: client, provider: UsageProvider(cfg), capture: capture}
 	var streamModel agentic.StreamModel = client
 	return &reliableStreamingModel{reliableModel: reliable, inner: streamModel}, nil
 }

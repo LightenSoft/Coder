@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -166,7 +167,7 @@ func TestPlanningRecommendationsAndFinalPlanRequireSeparateApproval(t *testing.T
 	if _, err := store.StartPlanning(sessionID, "Implement durable session recovery"); err != nil {
 		t.Fatal(err)
 	}
-	workflow, err := store.ProposeRecommendation(sessionID, session.PlanningRecommendation{
+	_, err = store.ProposeRecommendation(sessionID, session.PlanningRecommendation{
 		Topic: "Recovery architecture", Title: "Snapshot-first recovery",
 		Proposal:  "Restore the last valid checkpoint, then replay later journal events.",
 		Rationale: "This reduces recovery work without losing execution history.",
@@ -187,12 +188,12 @@ func TestPlanningRecommendationsAndFinalPlanRequireSeparateApproval(t *testing.T
 		t.Fatalf("decision controls contain the unwanted spacing around separators:\n%s", decisionView)
 	}
 	m.applyPlanningDecision(session.PlanningAccept, "")
-	workflow, err = store.LoadPlanningWorkflow(sessionID)
+	loadedWorkflow, err := store.LoadPlanningWorkflow(sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if workflow.Recommendations[0].Status != session.RecommendationAccepted || m.hasPlanningDecision() {
-		t.Fatalf("recommendation was not durably accepted: %#v", workflow.Recommendations[0])
+	if loadedWorkflow.Recommendations[0].Status != session.RecommendationAccepted || m.hasPlanningDecision() {
+		t.Fatalf("recommendation was not durably accepted: %#v", loadedWorkflow.Recommendations[0])
 	}
 	if _, err := store.FinalizeRecommendations(sessionID); err != nil {
 		t.Fatal(err)
@@ -224,12 +225,12 @@ func TestPlanningRecommendationsAndFinalPlanRequireSeparateApproval(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	workflow, err = store.LoadPlanningWorkflow(sessionID)
+	loadedWorkflow, err = store.LoadPlanningWorkflow(sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if approved.Status != session.PlanActive || workflow.Stage != session.PlanningExecution {
-		t.Fatalf("final plan approval did not unlock execution: plan=%s stage=%s", approved.Status, workflow.Stage)
+	if approved.Status != session.PlanActive || loadedWorkflow.Stage != session.PlanningExecution {
+		t.Fatalf("final plan approval did not unlock execution: plan=%s stage=%s", approved.Status, loadedWorkflow.Stage)
 	}
 }
 
@@ -245,10 +246,9 @@ func TestPlanningFeedbackIsPersistedAndRestored(t *testing.T) {
 	if _, err := store.StartPlanning(sessionID, "Design recovery"); err != nil {
 		t.Fatal(err)
 	}
-	workflow, err := store.ProposeRecommendation(sessionID, session.PlanningRecommendation{
+	if _, err := store.ProposeRecommendation(sessionID, session.PlanningRecommendation{
 		Topic: "Persistence", Title: "One combined file", Proposal: "Store everything in a single file.", Rationale: "Minimizes implementation work.",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	m := New(Options{Workspace: "/workspace/planning-feedback", Sessions: store, SessionID: sessionID})
@@ -256,17 +256,95 @@ func TestPlanningFeedbackIsPersistedAndRestored(t *testing.T) {
 	m.beginPlanningFeedback()
 	m.input.SetValue("Keep plan state separate from the execution journal.")
 	m.persistPlanningFeedback(m.input.Value())
-	workflow, err = store.LoadPlanningWorkflow(sessionID)
+	loadedWorkflow, err := store.LoadPlanningWorkflow(sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if workflow.Recommendations[0].Status != session.RecommendationChangesRequested || !strings.Contains(workflow.Recommendations[0].Feedback, "separate") {
-		t.Fatalf("planning feedback was not persisted: %#v", workflow.Recommendations[0])
+	if loadedWorkflow.Recommendations[0].Status != session.RecommendationChangesRequested || !strings.Contains(loadedWorkflow.Recommendations[0].Feedback, "separate") {
+		t.Fatalf("planning feedback was not persisted: %#v", loadedWorkflow.Recommendations[0])
 	}
 	if pending := m.pendingPlanningRecommendation(); pending != nil {
 		t.Fatal("recommendation should no longer be pending after requesting changes")
 	}
-	if !strings.Contains(strings.ToLower(session.PlanningContext(&workflow, 4096)), "replace") {
-		t.Fatalf("model context does not explain replacement workflow: %s", session.PlanningContext(&workflow, 4096))
+	if !strings.Contains(strings.ToLower(session.PlanningContext(loadedWorkflow, 4096)), "replace") {
+		t.Fatalf("model context does not explain replacement workflow: %s", session.PlanningContext(loadedWorkflow, 4096))
+	}
+}
+
+func TestPlanPanelRendersAllTasksAndSupportsKeyboardScrolling(t *testing.T) {
+	m, store, sessionID, _ := newPlanPanelModel(t)
+	_, err := store.UpdatePlan(sessionID, func(plan *session.Plan) error {
+		for index := 5; index < 45; index++ {
+			plan.Tasks = append(plan.Tasks, session.PlanTask{
+				ID:     fmt.Sprintf("task-%03d", index),
+				Title:  fmt.Sprintf("Implementation task %03d", index),
+				Status: session.TaskPending,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reloadPlanFromStore()
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+
+	if !strings.Contains(m.planViewport.GetContent(), "task-044") {
+		t.Fatal("plan viewport content should include tasks beyond the initially visible rows")
+	}
+	if m.planViewport.TotalLineCount() <= m.planViewport.Height() {
+		t.Fatalf("plan content has %d lines for viewport height %d; expected scrollable content", m.planViewport.TotalLineCount(), m.planViewport.Height())
+	}
+
+	if !m.handlePlanKey("tab") {
+		t.Fatal("Tab should focus the plan pane")
+	}
+	if !m.handlePlanKey("pgdown") || m.planViewport.YOffset() == 0 {
+		t.Fatalf("PageDown did not scroll the plan viewport; offset=%d", m.planViewport.YOffset())
+	}
+	if !m.handlePlanKey("ctrl+home") || m.planViewport.YOffset() != 0 {
+		t.Fatalf("Ctrl+Home did not return the plan viewport to the top; offset=%d", m.planViewport.YOffset())
+	}
+
+	// Moving the selected task should bring its row into view without resetting
+	// the viewport to the beginning of the plan.
+	for range len(m.plan.Tasks) - 1 {
+		m.movePlanCursor(1)
+	}
+	selectedLine := m.planTaskLineOffsets[m.planCursor]
+	if selectedLine < m.planViewport.YOffset() || selectedLine >= m.planViewport.YOffset()+m.planViewport.Height() {
+		t.Fatalf("selected task line %d is outside viewport [%d,%d)", selectedLine, m.planViewport.YOffset(), m.planViewport.YOffset()+m.planViewport.Height())
+	}
+}
+
+func TestPlanPanelMouseWheelScrollsSplitPaneWithoutKeyboardFocus(t *testing.T) {
+	m, store, sessionID, _ := newPlanPanelModel(t)
+	_, err := store.UpdatePlan(sessionID, func(plan *session.Plan) error {
+		for index := 5; index < 45; index++ {
+			plan.Tasks = append(plan.Tasks, session.PlanTask{
+				ID:     fmt.Sprintf("task-%03d", index),
+				Title:  fmt.Sprintf("Implementation task %03d", index),
+				Status: session.TaskPending,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reloadPlanFromStore()
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+
+	if m.planFocus {
+		t.Fatal("split plan pane should not require keyboard focus for mouse-wheel scrolling")
+	}
+	mouseX := m.width - 2
+	mouseY := lipgloss.Height(m.headerView()) + 2
+	m.Update(tea.MouseWheelMsg{X: mouseX, Y: mouseY, Button: tea.MouseWheelDown})
+	if m.planViewport.YOffset() == 0 {
+		t.Fatal("mouse wheel over the visible split plan pane did not scroll it")
+	}
+	if m.conversation.YOffset() != 0 {
+		t.Fatal("mouse wheel over the plan pane should not scroll the conversation")
 	}
 }

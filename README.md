@@ -68,7 +68,13 @@ base_url = "https://api.openai.com/v1"
 model = "gpt-6.2-sol"
 api_key_env = "OPENAI_API_KEY"
 api_key = "" # Prefer the environment variable over storing a secret here.
+
+[model.caching]
+mode = "auto"       # auto, enabled, disabled
+retention = "short" # short or long (provider support varies)
 ```
+
+`agent.max_tool_calls` is the total tool-call budget for one agent turn. Coder reserves the final call for `coder_finish`, so a limit of 30 permits at most 29 regular tool-handler executions. Failed handler executions and retries count toward the budget; a resumed deferred handler does not count twice. At the boundary, Coder removes regular tools from the next model request and requires a structured handoff summary. `/continue` starts a new turn with a fresh budget while retaining the durable plan and conversation journal. `agent.max_iterations` remains an independent execution-iteration ceiling; keep it at least as high as `agent.max_tool_calls` so it does not stop the run before the reserved handoff.
 
 `api_key_env` names the process environment variable Coder reads. Coder does not parse `.env` files itself; export the variable in your shell or load your `.env` into the process environment before starting Coder. OpenAI API billing is separate from a ChatGPT subscription.
 
@@ -113,6 +119,7 @@ The default configuration path is `~/.coder/config.toml`. An example is in [`con
 [agent]
 name = "coder"
 max_iterations = 30
+max_tool_calls = 30 # Total tool calls per turn; reserves the final call for coder_finish.
 planning = "automatic"
 
 [model]
@@ -120,6 +127,10 @@ provider = "lm_studio"
 base_url = "http://localhost:1234/v1"
 model = "your-loaded-model-id"
 api_key = "lm-studio"
+
+[model.caching]
+mode = "auto"       # auto, enabled, disabled
+retention = "short" # short or long (provider support varies)
 
 [workspace]
 root = "."
@@ -200,8 +211,8 @@ Coder uses a multiline text area. The current key bindings are:
 | `/model ollama <model-id>` | Switch to an Ollama model |
 | `/model openai <model-id>` | Switch to an OpenAI model using the Responses API |
 | `/model openai_compatible <model-id>` | Switch to a model at the configured compatible endpoint |
-| `/new` | Retire the current conversation and start fresh |
-| `/continue` | Recover the current session's latest durable checkpoint and continue the previous task |
+| `/new` | Retire the current logical session and start a new one |
+| `/continue` | Recover durable session state and continue the previous task or active plan |
 | `/resume <session-id>` | Switch to and restore another saved conversation |
 | `/sessions` | List saved conversations |
 | `/status` | Show workspace, model, and session |
@@ -216,6 +227,7 @@ Coder uses a multiline text area. The current key bindings are:
 | `/cost` | Open the Cost Explorer for the current session |
 | `/cost today` / `/cost month` | Show usage for today or the current month across sessions |
 | `/cost providers` / `/cost models` / `/cost sessions` / `/cost tasks` | Group usage across providers, models, sessions, or plan tasks |
+| `/cost cache` | Show prompt-cache hit rate, cache reads/writes, and estimated net savings by model |
 | `/cost --from YYYY-MM-DD --to YYYY-MM-DD` | Filter by an inclusive local-date range |
 | `/cost --provider <name> --model <id> --session <id> --task <id>` | Filter usage by provider, model, session, or plan task |
 | `/cost export` | Export matching request-level usage records to a private CSV file |
@@ -223,10 +235,11 @@ Coder uses a multiline text area. The current key bindings are:
 | `/diff` | Ask the agent to inspect the current diff |
 | `/init` | Ask the agent to prepare a repository `AGENTS.md` |
 | `/config` | Show the active configuration path |
-| `/clear` | Clear the visible transcript |
+| `/clear` | Clear only the visible TUI transcript |
+| `/clear-context` | Start a fresh model conversation in the same logical session while preserving its plan, planning decisions, task progress, and cost attribution |
 | `/exit` | Exit Coder |
 
-Launching Coder reopens the most recent active session for the current workspace. After an interrupted run or process crash, use `/continue` to restore its latest durable checkpoint and ask Coder to continue the unfinished work. If the latest prompt was persisted to the display transcript but had not yet reached the Agentic journal, `/continue` carries that request forward as context. Use `/new` to retire the current session and start a clean conversation. `/sessions` lists saved sessions, and `/resume <session-id>` switches to another one.
+Launching Coder reopens the most recent active session for the current workspace. After an interrupted run or process crash, use `/continue` to restore its latest durable checkpoint and ask Coder to continue the unfinished work. If the latest prompt was persisted to the display transcript but had not yet reached the Agentic journal, `/continue` carries that request forward as context. After `/clear-context`, `/continue` uses the approved plan, persisted task progress, and inspected workspace as the source of truth because the previous conversation is intentionally no longer part of the active model context. Use `/clear-context` when a long-running task needs a fresh model conversation: it starts a new Agentic conversation generation but keeps the same logical Coder session, including its implementation plan, planning workflow, decisions, task progress, and cost attribution. Previous conversation records and Agentic journals remain on disk; only the active transcript/history view is reset. The command is unavailable while a turn, recovery, or approval is active. Use `/new` to retire the current logical session and start a clean one. `/sessions` lists saved sessions, and `/resume <session-id>` switches to another one.
 
 
 ### Durable implementation plans
@@ -293,7 +306,29 @@ Add exact provider and model IDs to `pricing.toml`. The registry is loaded at st
 
 The sample values above are placeholders, not published model prices. Until a matching price entry exists, cloud usage is marked **unknown pricing** and excluded from known estimated spend rather than treated as free. The sample TOML entry is commented out so copying the documentation cannot accidentally create an active zero-price entry. LM Studio and Ollama usage is shown as no-charge local usage. For a self-hosted endpoint configured with `provider = "openai_compatible"`, set `no_charge = true` in `[model]` only when the endpoint does not incur provider usage charges. This override is ignored by the dedicated `openai` provider. Coder does not infer free usage from a private or localhost URL, since a local proxy or private gateway may still be billable. Reasoning tokens are reported separately for visibility but remain part of output-token billing; they are not charged a second time. Cached input and cache-write tokens are split from ordinary input when their respective rates are configured.
 
-`/cost` defaults to the current session. `/cost today`, `/cost month`, `/cost providers`, `/cost models`, `/cost sessions`, `/cost tasks`, and `/cost export` span all sessions unless a `--session` filter is supplied; filter-only reports remain scoped to the current session. The `--to` date is inclusive. CSV exports are written under `~/.coder/exports/` (or the active configuration directory's `exports/` folder) with owner-only permissions.
+### Prompt caching
+
+`[model.caching]` controls provider-managed prompt caching. `mode = "auto"` enables caching for the known direct OpenAI and OpenRouter endpoints using Coder's dedicated OpenAI Responses adapter; an unknown custom Responses endpoint requires `mode = "enabled"` as an explicit opt-in. `disabled` turns off Coder's cache identity and OpenRouter cache directives. The Chat Completions-compatible adapter and local LM Studio/Ollama endpoints are not sent cache settings. Coder keeps the cache identity stable for a durable session, uses OpenAI's prompt-cache key where supported, and sends OpenRouter's `session_id` for sticky routing. For GPT-6.2 and later, it moves the stable system instructions into the first developer input message because top-level Responses `instructions` are not part of the cacheable input prefix for those models. For OpenRouter models routed to Anthropic, Coder also sends an explicit ephemeral `cache_control` directive. `retention = "short"` uses the provider's ordinary short-lived cache; `long` requests a one-hour cache for supported OpenRouter Anthropic routes. Longer cache writes can cost more, so keep the short default unless measured usage justifies the longer retention.
+
+Cache savings are estimates based on each request's stored input, cached-input, cache-write rates and provider-reported usage. A negative net saving means cache-write premiums exceeded read savings. Providers may differ in whether they expose cache-write usage; Coder reports only observed fields and does not infer cache hits from request configuration. The `/cost cache` report shows the overall hit rate, cache reads/writes, priced input cost with and without caching, and per-model results.
+
+To use OpenRouter through Coder's Responses integration, configure the model as follows and export `OPENROUTER_API_KEY` before launching Coder:
+
+```toml
+[model]
+provider = "openai"
+base_url = "https://openrouter.ai/api/v1"
+model = "anthropic/claude-sonnet-4.6" # Replace with your selected OpenRouter model ID.
+api_key_env = "OPENROUTER_API_KEY"
+
+[model.caching]
+mode = "auto"
+retention = "short"
+```
+
+Coder then records usage under the `openrouter` provider for pricing lookups. In auto mode it sends the durable session ID for sticky routing; Anthropic routes also receive an explicit ephemeral cache directive. Cache configuration is injected only into the Responses API request; it does not change Coder's conversation, checkpoint, or tool state.
+
+`/cost` defaults to the current session. `/cost today`, `/cost month`, `/cost providers`, `/cost models`, `/cost sessions`, `/cost tasks`, `/cost cache`, and `/cost export` span all sessions unless a `--session` filter is supplied; filter-only reports remain scoped to the current session. The `--to` date is inclusive. CSV exports are written under `~/.coder/exports/` (or the active configuration directory's `exports/` folder) with owner-only permissions.
 
 All amounts are local estimates calculated from the configured rate snapshot and provider-reported usage, not a reconciliation with provider invoices. If a provider does not return token usage, Coder records the request as usage-unavailable. Usage recording runs asynchronously and is best-effort: storage errors or a full queue are logged but never block or fail the agent request. Cost reports and exports flush already-queued records before querying SQLite so a just-finished request appears in the report. Budget enforcement is not part of this implementation.
 

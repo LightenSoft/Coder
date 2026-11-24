@@ -11,17 +11,30 @@ import (
 )
 
 type continueTestEngine struct {
-	recoverCalls int
-	recovered    []agentic.Message
+	recoverCalls               int
+	recovered                  []agentic.Message
+	closed                     []string
+	closeErr                   error
+	recoveredConversationIDs   []string
+	recoveredLogicalSessionIDs []string
 }
 
 func (e *continueTestEngine) RunStream(context.Context, string, string, []agentic.Message) (*agentic.StreamResult, []string, error) {
 	return nil, nil, nil
 }
 
-func (e *continueTestEngine) RecoverSession(context.Context, string, []agentic.Message) ([]agentic.Message, []string, error) {
+func (e *continueTestEngine) RecoverSession(ctx context.Context, conversationID string, _ []agentic.Message) ([]agentic.Message, []string, error) {
 	e.recoverCalls++
+	e.recoveredConversationIDs = append(e.recoveredConversationIDs, conversationID)
+	if logicalSessionID, ok := session.IDFromContext(ctx); ok {
+		e.recoveredLogicalSessionIDs = append(e.recoveredLogicalSessionIDs, logicalSessionID)
+	}
 	return append([]agentic.Message(nil), e.recovered...), nil, nil
+}
+
+func (e *continueTestEngine) CloseSession(_ context.Context, id string) error {
+	e.closed = append(e.closed, id)
+	return e.closeErr
 }
 
 func TestContinueRecoversCurrentCheckpointThenSubmitsContinuation(t *testing.T) {
@@ -77,6 +90,12 @@ func TestContinueRecoversCurrentCheckpointThenSubmitsContinuation(t *testing.T) 
 	if engine.recoverCalls != 1 {
 		t.Fatalf("recovery calls = %d, want 1", engine.recoverCalls)
 	}
+	if len(engine.recoveredConversationIDs) != 1 || engine.recoveredConversationIDs[0] != id {
+		t.Fatalf("recovered Agentic conversation IDs = %#v, want [%q]", engine.recoveredConversationIDs, id)
+	}
+	if len(engine.recoveredLogicalSessionIDs) != 1 || engine.recoveredLogicalSessionIDs[0] != id {
+		t.Fatalf("recovery logical session IDs = %#v, want [%q]", engine.recoveredLogicalSessionIDs, id)
+	}
 	if continuationCmd == nil {
 		t.Fatal("successful /continue recovery did not schedule a continuation turn")
 	}
@@ -94,7 +113,7 @@ func TestContinueRecoversCurrentCheckpointThenSubmitsContinuation(t *testing.T) 
 			lastUser = record.Content
 		}
 	}
-	if !strings.Contains(lastUser, "Continue the previous task from its latest durable checkpoint") {
+	if !strings.Contains(lastUser, "Continue the active task from durable state") {
 		t.Fatalf("last persisted user message = %q, want continuation instruction", lastUser)
 	}
 }
@@ -162,6 +181,7 @@ func TestResumeCommandDoesNotStartContinuationPrompt(t *testing.T) {
 
 var _ ChatEngine = (*continueTestEngine)(nil)
 var _ SessionRecoverer = (*continueTestEngine)(nil)
+var _ SessionCloser = (*continueTestEngine)(nil)
 
 func TestContinueCarriesForwardTranscriptRequestMissingFromModelCheckpoint(t *testing.T) {
 	store, err := session.NewStore(t.TempDir(), "/workspace/project")
@@ -256,6 +276,10 @@ func TestContinueCanResumeAnActivePlanWithoutConversationHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	conversationID, err := store.ResetConversation(id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	engine := &continueTestEngine{}
 	m := New(Options{Workspace: "/workspace/project", Sessions: store, SessionID: id, Engine: engine})
 
@@ -264,6 +288,12 @@ func TestContinueCanResumeAnActivePlanWithoutConversationHistory(t *testing.T) {
 		t.Fatal("/continue did not start recovery for an active plan")
 	}
 	_, continuationCmd := m.Update(cmd())
+	if len(engine.recoveredConversationIDs) != 1 || engine.recoveredConversationIDs[0] != conversationID {
+		t.Fatalf("recovery conversation IDs = %#v, want [%q]", engine.recoveredConversationIDs, conversationID)
+	}
+	if len(engine.recoveredLogicalSessionIDs) != 1 || engine.recoveredLogicalSessionIDs[0] != id {
+		t.Fatalf("recovery logical session IDs = %#v, want [%q]", engine.recoveredLogicalSessionIDs, id)
+	}
 	if continuationCmd == nil || !m.busy {
 		t.Fatal("recovered active plan did not schedule a continuation")
 	}

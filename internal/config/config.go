@@ -26,16 +26,25 @@ type Config struct {
 type AgentConfig struct {
 	Name          string `toml:"name"`
 	MaxIterations int    `toml:"max_iterations"`
+	MaxToolCalls  int    `toml:"max_tool_calls"`
 	Planning      string `toml:"planning"`
 }
 
 type ModelConfig struct {
-	Provider  string `toml:"provider"`
-	BaseURL   string `toml:"base_url"`
-	Model     string `toml:"model"`
-	APIKey    string `toml:"api_key"`
-	APIKeyEnv string `toml:"api_key_env"`
-	NoCharge  bool   `toml:"no_charge"`
+	Provider  string             `toml:"provider"`
+	BaseURL   string             `toml:"base_url"`
+	Model     string             `toml:"model"`
+	APIKey    string             `toml:"api_key"`
+	APIKeyEnv string             `toml:"api_key_env"`
+	NoCharge  bool               `toml:"no_charge"`
+	Caching   ModelCachingConfig `toml:"caching"`
+}
+
+// ModelCachingConfig controls provider-managed prompt caching. Auto enables
+// caching only for endpoints whose behavior Coder knows how to configure.
+type ModelCachingConfig struct {
+	Mode      string `toml:"mode"`
+	Retention string `toml:"retention"`
 }
 
 type WorkspaceConfig struct {
@@ -80,12 +89,13 @@ type WebConfig struct {
 
 func Default() Config {
 	return Config{
-		Agent: AgentConfig{Name: "coder", MaxIterations: 30, Planning: "automatic"},
+		Agent: AgentConfig{Name: "coder", MaxIterations: 30, MaxToolCalls: 30, Planning: "automatic"},
 		Model: ModelConfig{
 			Provider:  "lm_studio",
 			BaseURL:   "http://localhost:1234/v1",
 			APIKey:    "",
 			APIKeyEnv: "OPENAI_API_KEY",
+			Caching:   ModelCachingConfig{Mode: "auto", Retention: "short"},
 		},
 		Workspace: WorkspaceConfig{Root: ".", ApprovalPolicy: "conservative"},
 		SSH:       SSHConfig{Enabled: true, Binary: "ssh"},
@@ -142,11 +152,20 @@ func (c Config) Validate() error {
 	if c.Agent.MaxIterations < 1 || c.Agent.MaxIterations > 500 {
 		return fmt.Errorf("agent.max_iterations must be between 1 and 500")
 	}
+	if c.Agent.MaxToolCalls < 2 || c.Agent.MaxToolCalls > 500 {
+		return fmt.Errorf("agent.max_tool_calls must be between 2 and 500 (one call is reserved for coder_finish)")
+	}
 	if c.Model.Provider == "" {
 		return fmt.Errorf("model.provider is required")
 	}
 	if c.Model.APIKeyEnv != "" && !validEnvName(c.Model.APIKeyEnv) {
 		return fmt.Errorf("model.api_key_env must be a valid environment variable name")
+	}
+	if c.Model.Caching.Mode != "auto" && c.Model.Caching.Mode != "enabled" && c.Model.Caching.Mode != "disabled" {
+		return fmt.Errorf("model.caching.mode must be auto, enabled, or disabled")
+	}
+	if c.Model.Caching.Retention != "short" && c.Model.Caching.Retention != "long" {
+		return fmt.Errorf("model.caching.retention must be short or long")
 	}
 	switch c.Model.Provider {
 	case "lm_studio", "ollama", "openai", "openai_compatible":

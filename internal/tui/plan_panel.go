@@ -124,6 +124,24 @@ func (m *Model) planVisibleInSplit() bool {
 	return m.hasPlanPanel() && m.planOpen && !m.planNarrowMode()
 }
 
+// planViewportContains reports whether a terminal mouse coordinate falls
+// inside the currently rendered plan viewport. Coordinates are zero-based,
+// matching Bubble Tea's Mouse messages.
+func (m *Model) planViewportContains(x, y int) bool {
+	if !m.hasPlanPanel() || !m.planOpen || m.costView || m.width <= 0 || m.planViewport.Height() <= 0 {
+		return false
+	}
+	top := lipgloss.Height(m.headerView())
+	if y < top || y >= top+m.planViewport.Height() {
+		return false
+	}
+	if m.planVisibleInSplit() {
+		left := m.width - m.planPanelWidth()
+		return x >= left && x < m.width
+	}
+	return m.planNarrowMode() && m.planFocus && x >= 0 && x < m.width
+}
+
 func (m *Model) planPanelWidth() int {
 	return min(46, max(34, m.width/3))
 }
@@ -153,6 +171,7 @@ func (m *Model) planSummaryView() string {
 
 func (m *Model) refreshPlanViewport() {
 	if !m.hasPlanPanel() {
+		m.planTaskLineOffsets = nil
 		m.planViewport.SetContent(m.theme.muted.Render("No planning workflow or implementation plan for this session."))
 		return
 	}
@@ -199,6 +218,7 @@ func (m *Model) refreshPlanViewport() {
 	}
 
 	if m.plan == nil {
+		m.planTaskLineOffsets = nil
 		lines = append(lines, m.theme.muted.Render("The final implementation plan has not been drafted yet."))
 		lines = append(lines, "", m.planLiveStatusLine(), m.theme.muted.Render("Ctrl+P hide  ·  /plan show"))
 		m.planViewport.SetContent(strings.Join(lines, "\n"))
@@ -234,17 +254,12 @@ func (m *Model) refreshPlanViewport() {
 	}
 	lines = append(lines, "")
 
-	taskRows := max(1, m.planViewport.Height()-12)
-	start := max(0, m.planCursor-taskRows/2)
-	end := min(len(m.plan.Tasks), start+taskRows)
-	if end == len(m.plan.Tasks) {
-		start = max(0, end-taskRows)
-	}
-	if start > 0 {
-		lines = append(lines, m.theme.muted.Render(fmt.Sprintf("… %d earlier tasks", start)))
-	}
-	for index := start; index < end; index++ {
-		task := m.plan.Tasks[index]
+	// Keep every task in the viewport content. Previously only a slice around
+	// the selected task was rendered, which made the remaining plan impossible
+	// to reach by scrolling. The viewport now owns scrolling for the full plan.
+	m.planTaskLineOffsets = make([]int, 0, len(m.plan.Tasks))
+	for index, task := range m.plan.Tasks {
+		m.planTaskLineOffsets = append(m.planTaskLineOffsets, lipgloss.Height(strings.Join(lines, "\n")))
 		icon, style := planTaskMarker(task.Status, m.theme)
 		marker := "  "
 		if index == m.planCursor {
@@ -256,9 +271,6 @@ func (m *Model) refreshPlanViewport() {
 			line = m.theme.activityRun.Bold(true).Render(line)
 		}
 		lines = append(lines, line)
-	}
-	if end < len(m.plan.Tasks) {
-		lines = append(lines, m.theme.muted.Render(fmt.Sprintf("… %d more tasks", len(m.plan.Tasks)-end)))
 	}
 
 	if m.planDetails && len(m.plan.Tasks) > 0 {
@@ -294,7 +306,11 @@ func (m *Model) refreshPlanViewport() {
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render("• "+decision.Decision))
 		}
 	}
-	lines = append(lines, "", m.theme.muted.Render("↑/↓ select  ·  Enter details  ·  Tab return"))
+	navigationHint := "Tab focus  ·  mouse wheel scroll"
+	if m.planFocus {
+		navigationHint = "↑/↓ select  ·  Enter details  ·  PgUp/PgDn scroll  ·  Tab return"
+	}
+	lines = append(lines, "", m.theme.muted.Render(navigationHint))
 	m.planViewport.SetContent(strings.Join(lines, "\n"))
 }
 
@@ -416,7 +432,9 @@ func (m *Model) movePlanCursor(delta int) {
 	m.planCursorTouched = true
 	m.planSelectedTaskID = m.plan.Tasks[m.planCursor].ID
 	m.refreshPlanViewport()
-	m.planViewport.GotoTop()
+	if m.planCursor < len(m.planTaskLineOffsets) {
+		m.planViewport.EnsureVisible(m.planTaskLineOffsets[m.planCursor], 0, 0)
+	}
 }
 
 func planTaskCounts(plan *session.Plan) (completed, total, blocked int) {

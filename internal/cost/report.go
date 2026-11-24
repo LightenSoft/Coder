@@ -23,6 +23,11 @@ type Aggregate struct {
 	OutputTokens             int64
 	CachedInputTokens        int64
 	CacheWriteInputTokens    int64
+	CacheReadRequests        int
+	CacheWriteRequests       int
+	NoCacheInputCostUSD      float64
+	ActualInputCostUSD       float64
+	CacheSavingsUSD          float64
 	ReasoningTokens          int64
 	TotalTokens              int64
 	EstimatedSpendUSD        float64
@@ -33,28 +38,35 @@ type Aggregate struct {
 
 // Report is an immutable snapshot of usage for a filter.
 type Report struct {
-	Filter                   usage.Filter
-	Requests                 int
-	SucceededRequests        int
-	FailedRequests           int
-	InputTokens              int64
-	OutputTokens             int64
-	CachedInputTokens        int64
-	CacheWriteInputTokens    int64
-	ReasoningTokens          int64
-	TotalTokens              int64
-	EstimatedSpendUSD        float64
-	UnknownPricingRequests   int
-	UnavailableUsageRequests int
-	NoChargeRequests         int
-	TrackedTasks             int
-	AverageCostTasks         int
-	AverageTaskCostUSD       float64
-	ByProvider               []Aggregate
-	ByModel                  []Aggregate
-	BySession                []Aggregate
-	ByTask                   []Aggregate
-	ByDay                    []Aggregate
+	Filter                    usage.Filter
+	Requests                  int
+	SucceededRequests         int
+	FailedRequests            int
+	InputTokens               int64
+	OutputTokens              int64
+	CachedInputTokens         int64
+	CacheWriteInputTokens     int64
+	CacheReadRequests         int
+	CacheWriteRequests        int
+	CacheHitRate              float64
+	NoCacheInputCostUSD       float64
+	ActualInputCostUSD        float64
+	CacheSavingsUSD           float64
+	CacheSavingsKnownRequests int
+	ReasoningTokens           int64
+	TotalTokens               int64
+	EstimatedSpendUSD         float64
+	UnknownPricingRequests    int
+	UnavailableUsageRequests  int
+	NoChargeRequests          int
+	TrackedTasks              int
+	AverageCostTasks          int
+	AverageTaskCostUSD        float64
+	ByProvider                []Aggregate
+	ByModel                   []Aggregate
+	BySession                 []Aggregate
+	ByTask                    []Aggregate
+	ByDay                     []Aggregate
 }
 
 // Service builds reports and exports request-level records.
@@ -111,6 +123,18 @@ func (s *Service) Report(ctx context.Context, filter usage.Filter) (Report, erro
 		report.OutputTokens += record.OutputTokens
 		report.CachedInputTokens += record.CachedInputTokens
 		report.CacheWriteInputTokens += record.CacheWriteInputTokens
+		if record.CachedInputTokens > 0 {
+			report.CacheReadRequests++
+		}
+		if record.CacheWriteInputTokens > 0 {
+			report.CacheWriteRequests++
+		}
+		if baseline, actual, ok := cacheInputEconomics(record); ok {
+			report.NoCacheInputCostUSD += baseline
+			report.ActualInputCostUSD += actual
+			report.CacheSavingsUSD += baseline - actual
+			report.CacheSavingsKnownRequests++
+		}
 		report.ReasoningTokens += record.ReasoningTokens
 		report.TotalTokens += record.TotalTokens
 		if record.EstimatedCostUSD != nil {
@@ -130,6 +154,9 @@ func (s *Service) Report(ctx context.Context, filter usage.Filter) (Report, erro
 		addRecord(tasks, record.TaskID, record)
 		day := record.CreatedAt.Local().Format("2006-01-02")
 		addRecord(days, day, record)
+	}
+	if report.InputTokens > 0 {
+		report.CacheHitRate = float64(report.CachedInputTokens) / float64(report.InputTokens) * 100
 	}
 	report.ByProvider = sortedAggregates(providers)
 	report.ByModel = sortedAggregates(models)
@@ -170,6 +197,17 @@ func addRecord(groups map[string]*Aggregate, key string, record usage.Record) {
 	aggregate.OutputTokens += record.OutputTokens
 	aggregate.CachedInputTokens += record.CachedInputTokens
 	aggregate.CacheWriteInputTokens += record.CacheWriteInputTokens
+	if record.CachedInputTokens > 0 {
+		aggregate.CacheReadRequests++
+	}
+	if record.CacheWriteInputTokens > 0 {
+		aggregate.CacheWriteRequests++
+	}
+	if baseline, actual, ok := cacheInputEconomics(record); ok {
+		aggregate.NoCacheInputCostUSD += baseline
+		aggregate.ActualInputCostUSD += actual
+		aggregate.CacheSavingsUSD += baseline - actual
+	}
 	aggregate.ReasoningTokens += record.ReasoningTokens
 	aggregate.TotalTokens += record.TotalTokens
 	if record.EstimatedCostUSD != nil {
@@ -200,6 +238,24 @@ func sortedAggregates(groups map[string]*Aggregate) []Aggregate {
 	return result
 }
 
+// cacheInputEconomics compares the input cost recorded with caching against
+// the cost of billing every input token at the uncached input rate. It uses
+// the immutable rate snapshot stored on the request record.
+func cacheInputEconomics(record usage.Record) (noCacheCost, actualCost float64, ok bool) {
+	if record.PricingStatus != usage.PricingPriced || record.InputRatePerMillion < 0 || record.CachedInputRatePerMillion < 0 || record.CacheWriteRatePerMillion < 0 {
+		return 0, 0, false
+	}
+	input := max(int64(0), record.InputTokens)
+	cached := min(input, max(int64(0), record.CachedInputTokens))
+	written := min(input-cached, max(int64(0), record.CacheWriteInputTokens))
+	plain := input - cached - written
+	noCacheCost = float64(input) * record.InputRatePerMillion / 1_000_000
+	actualCost = (float64(plain)*record.InputRatePerMillion +
+		float64(cached)*record.CachedInputRatePerMillion +
+		float64(written)*record.CacheWriteRatePerMillion) / 1_000_000
+	return noCacheCost, actualCost, true
+}
+
 // ExportCSV writes one row per provider request attempt. Prompt and response
 // contents are intentionally never exported.
 func (s *Service) ExportCSV(ctx context.Context, filter usage.Filter, writer io.Writer) error {
@@ -220,6 +276,7 @@ func (s *Service) ExportCSV(ctx context.Context, filter usage.Filter, writer io.
 		"reasoning_tokens", "total_tokens", "estimated_cost_usd", "currency", "pricing_status",
 		"pricing_version", "input_rate_per_million", "output_rate_per_million",
 		"cached_input_rate_per_million", "cache_write_rate_per_million",
+		"no_cache_input_cost_usd", "actual_input_cost_usd", "cache_savings_usd",
 		"succeeded", "error_type", "duration_millis",
 	}); err != nil {
 		return err
@@ -238,6 +295,15 @@ func (s *Service) ExportCSV(ctx context.Context, filter usage.Filter, writer io.
 				strconv.FormatFloat(record.CacheWriteRatePerMillion, 'f', -1, 64),
 			}
 		}
+		noCacheCost, actualCacheCost, hasCacheCost := cacheInputEconomics(record)
+		cacheCosts := []string{"", "", ""}
+		if hasCacheCost {
+			cacheCosts = []string{
+				strconv.FormatFloat(noCacheCost, 'f', -1, 64),
+				strconv.FormatFloat(actualCacheCost, 'f', -1, 64),
+				strconv.FormatFloat(noCacheCost-actualCacheCost, 'f', -1, 64),
+			}
+		}
 		row := []string{
 			record.CreatedAt.Format(time.RFC3339Nano), record.Provider, record.Model,
 			record.SessionID, record.TaskID, record.RunID, strconv.Itoa(record.Attempt),
@@ -246,6 +312,7 @@ func (s *Service) ExportCSV(ctx context.Context, filter usage.Filter, writer io.
 			strconv.FormatInt(record.ReasoningTokens, 10), strconv.FormatInt(record.TotalTokens, 10),
 			amount, record.Currency, record.PricingStatus, record.PricingVersion,
 			rates[0], rates[1], rates[2], rates[3],
+			cacheCosts[0], cacheCosts[1], cacheCosts[2],
 			strconv.FormatBool(record.Succeeded), record.ErrorType, strconv.FormatInt(record.DurationMillis, 10),
 		}
 		if err := csvWriter.Write(row); err != nil {

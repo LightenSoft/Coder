@@ -20,12 +20,13 @@ import (
 )
 
 type Engine struct {
-	modelConfig config.ModelConfig
-	harness     *harness.Harness[string]
-	harnessIDs  *sessionIDGenerator
-	mu          sync.Mutex
-	sessions    map[string]*harness.Session[string]
-	telemetry   *observability.Provider
+	modelConfig  config.ModelConfig
+	maxToolCalls int
+	harness      *harness.Harness[string]
+	harnessIDs   *sessionIDGenerator
+	mu           sync.Mutex
+	sessions     map[string]*harness.Session[string]
+	telemetry    *observability.Provider
 }
 
 func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, activityBroker *activity.Broker, harnessDirectory string, sessions *session.Store, telemetry *observability.Provider, captures ...usage.Capture) (*Engine, error) {
@@ -47,12 +48,24 @@ func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, act
 		instrumentation = presentation
 	}
 	planAware := &planAwareModel{inner: llm, plans: sessions}
-	runner := agentic.NewAgent(systemPrompt, planAware,
+	options := []agentic.AgentOption{
 		agentic.WithMaxIterations(cfg.Agent.MaxIterations),
 		agentic.WithAgentIdentity(agentic.AgentIdentity{Name: cfg.Agent.Name, Description: "Local-first software engineering agent", Version: "0.1.0"}),
 		agentic.WithInstrumentation(instrumentation),
 		agentic.WithOutputValidatorFunc(validateCompletionSignal),
-	)
+	}
+	if model.PromptCachingEnabled(cfg.Model) {
+		retention := agentic.PromptCacheShort
+		if cfg.Model.Caching.Retention == "long" {
+			retention = agentic.PromptCacheLong
+		}
+		// The durable harness replaces this fallback identity with the stable
+		// durable session ID for each run.
+		options = append(options, agentic.WithPromptCache(agentic.PromptCacheConfig{
+			Key: "coder", Retention: retention,
+		}))
+	}
+	runner := agentic.NewAgent(systemPrompt, planAware, options...)
 	registry := tools.NewRegistry(w, cfg, broker, sessions)
 	if err := registry.Register(runner, cfg.SSH.Enabled); err != nil {
 		return nil, fmt.Errorf("register tools: %w", err)
@@ -70,7 +83,8 @@ Operating principles:
 - The final plan is a separate approval gate. Do not start tasks, execute commands, or modify workspace files until the user explicitly accepts the final plan. The application enforces this gate for workspace-changing tools and blocks the next model request while a decision is pending.
 - After the final plan is approved, call plan_start_task before beginning a task, plan_complete_task only after verifying its acceptance criteria, and plan_block_task when progress cannot safely continue. Record durable architectural choices with plan_record_decision.
 - The planning workflow and current plan synopsis are refreshed into every model request. After compaction or recovery, call planning_get and plan_get for full details. If a task is already in_progress after recovery, inspect the workspace and execution outcomes, then continue that task instead of starting it again.
-- A Coder run is complete only when you call coder_finish with a concise, non-empty final_message. Plain assistant text without this signal is treated as progress and cannot finish the run. Use normal tools while work remains; never say you are about to inspect, test, implement, or present something and then stop. Call coder_finish only after those actions actually happened. Do not combine coder_finish with other tool calls. Planning approval gates are application-managed; do not try to finish while the runtime is waiting for a user's persisted decision.
+- When a request includes TOOL-CALL BUDGET REACHED, stop using ordinary tools and immediately call coder_finish with the requested execution handoff. The final configured tool call is reserved for this explicit handoff.
+- A Coder turn ends only when you call coder_finish with a concise, non-empty final_message; plain assistant text without this signal is progress, not completion. Use normal tools while work remains and budget remains. When TOOL-CALL BUDGET REACHED is present, stop ordinary work and call coder_finish with a factual handoff even if the overall task remains unfinished; this ends only the current turn, and /continue can resume the durable plan. Never claim unfinished work is complete. Do not say you are about to inspect, test, implement, or present something and then stop. Do not combine coder_finish with other tool calls. Planning approval gates are application-managed; do not try to finish while the runtime is waiting for a user's persisted decision.
 - Once the final plan is approved, do not silently alter its architecture, scope, task breakdown, or dependencies. If an important discovery requires a material amendment, stop before making that change, explain the required deviation to the user, and wait for explicit direction. Do not try to bypass the approval baseline with plan mutation tools.
 - Never mark work complete based only on narration or intention. Include concrete verification commands/results and changed files when completing a task. Do not silently change the user's objective or materially expand scope.
 - Form a hypothesis before searching; confirm it with one targeted command instead of broad exploration.

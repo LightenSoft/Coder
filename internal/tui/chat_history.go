@@ -24,7 +24,7 @@ func (m *Model) restoreSession(id string) error {
 	}
 	if id != m.sessionID {
 		if closer, ok := m.engine.(SessionCloser); ok {
-			if err := closer.CloseSession(m.appContext, m.sessionID); err != nil {
+			if err := closer.CloseSession(m.appContext, m.currentConversationID()); err != nil {
 				return fmt.Errorf("close current Agentic session: %w", err)
 			}
 		}
@@ -45,6 +45,10 @@ func (m *Model) restoreSession(id string) error {
 	}
 
 	m.sessionID = id
+	m.conversationID = id
+	if conversationID, loadErr := m.sessions.LoadConversationID(id); loadErr == nil {
+		m.conversationID = conversationID
+	}
 	m.plan = nil
 	m.workflow = nil
 	m.planOpen = false

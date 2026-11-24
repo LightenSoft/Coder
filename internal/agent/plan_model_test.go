@@ -7,6 +7,7 @@ import (
 
 	agentic "github.com/regularkevvv/agentic"
 	"github.com/ubpat16/coder/internal/session"
+	"github.com/ubpat16/coder/internal/toolbudget"
 	"github.com/ubpat16/coder/internal/usage"
 )
 
@@ -63,7 +64,7 @@ func TestPlanAwareModelRefreshesPlanForEveryRequestWithoutMutatingHistory(t *tes
 		t.Fatalf("model received %d messages, want original two plus plan context", len(inner.request.Messages))
 	}
 	planMessage := inner.request.Messages[1].GetTextContent()
-	if inner.request.Messages[1].Role != agentic.RoleSystem || !strings.Contains(planMessage, "CURRENT TASK: task-1") {
+	if inner.request.Messages[1].Role != agentic.RoleSystem || !strings.Contains(planMessage, "NEXT AVAILABLE WORK: task-1") {
 		t.Fatalf("plan context message = %#v", inner.request.Messages[1])
 	}
 	if len(original.Messages) != 2 {
@@ -229,5 +230,74 @@ func TestPlanAwareModelForcesReplacementToolAfterUserRequestsChanges(t *testing.
 	}
 	if len(request.Tools) != 2 || request.ToolChoice != nil {
 		t.Fatalf("original request was mutated: tools=%d choice=%v", len(request.Tools), request.ToolChoice)
+	}
+}
+
+func TestPlanAwareModelForcesToolFreeFinalizationAtBudgetBoundary(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/tool-budget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreatePlan(sessionID, session.Plan{
+		Title: "Finish the requested change", Objective: "Preserve the approved plan during handoff",
+		Tasks: []session.PlanTask{{ID: "task-1", Title: "Implement the change"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inner := &planCaptureModel{}
+	model := &planAwareModel{inner: inner, plans: store}
+	request := &agentic.ChatRequest{
+		Model: "test-model",
+		Messages: []agentic.Message{
+			agentic.NewTextMessage(agentic.RoleSystem, "Base instructions"),
+			agentic.NewTextMessage(agentic.RoleUser, "Continue implementation"),
+		},
+		Tools: []agentic.Tool{{Type: agentic.ToolTypeFunction, Function: agentic.Function{Name: "read_file"}}},
+	}
+	budget := toolbudget.New(3)
+	if err := budget.TryStart("read_file"); err != nil {
+		t.Fatal(err)
+	}
+	if err := budget.TryStart("search_files"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := toolbudget.WithContext(session.WithID(context.Background(), sessionID), budget)
+
+	if _, err := model.Request(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if inner.request == nil {
+		t.Fatal("inner model did not receive a request")
+	}
+	if len(inner.request.Tools) != 1 || inner.request.Tools[0].Function.Name != completionToolName {
+		t.Fatalf("tools = %#v, want only %s", inner.request.Tools, completionToolName)
+	}
+	if inner.request.ToolChoice == nil || *inner.request.ToolChoice != agentic.ToolChoiceRequired {
+		t.Fatalf("tool choice = %v, want required", inner.request.ToolChoice)
+	}
+	var instructions string
+	for _, message := range inner.request.Messages {
+		if message.Role == agentic.RoleSystem {
+			instructions += message.GetTextContent() + "\n"
+		}
+	}
+	for _, want := range []string{
+		"TOOL-CALL BUDGET REACHED",
+		"next regular tool call will be blocked",
+		"Objective:", "Completed work:", "Files changed:", "Verification:",
+		"Remaining work:", "Blockers:", "Next action:",
+		"NEXT AVAILABLE WORK: task-1",
+	} {
+		if !strings.Contains(instructions, want) {
+			t.Fatalf("finalization instructions missing %q:\n%s", want, instructions)
+		}
+	}
+	if len(request.Tools) != 1 || request.Tools[0].Function.Name != "read_file" || request.ToolChoice != nil {
+		t.Fatalf("original request was mutated: tools=%#v choice=%v", request.Tools, request.ToolChoice)
 	}
 }

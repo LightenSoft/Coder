@@ -23,7 +23,7 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	args := parts[1:]
 	switch command {
 	case "help":
-		m.addLog("Commands: /help /model /new /continue /resume <id> /sessions /status /approvals /activity /compact /cost [today|month|providers|models|sessions|tasks|export] [filters] /plan [show <task-id>|accept|reject|suggest|pause|resume|cancel|export|auto [on|off]] /review /diff /init /config /clear /exit")
+		m.addLog("Commands: /help /model /new /continue /resume <id> /sessions /status /approvals /activity /compact /cost [today|month|providers|models|sessions|tasks|cache|export] [filters] /plan [show <task-id>|accept|reject|suggest|pause|resume|cancel|export|auto [on|off]] /review /diff /init /config /clear /clear-context /exit")
 	case "status":
 		m.addLog(fmt.Sprintf("Workspace: %s | Model: %s/%s | Session: %s | Iterations: configured in TOML", m.workspace, m.provider, m.modelName, m.sessionID))
 	case "approvals":
@@ -61,7 +61,7 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 			return nil
 		}
 		if closer, ok := m.engine.(SessionCloser); ok {
-			if err := closer.CloseSession(m.appContext, m.sessionID); err != nil {
+			if err := closer.CloseSession(m.appContext, m.currentConversationID()); err != nil {
 				m.addLog("Could not release the current session: " + err.Error())
 				return nil
 			}
@@ -71,7 +71,7 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 			m.addLog("Could not create session: " + err.Error())
 			return nil
 		}
-		m.sessionID, m.historyCache = id, nil
+		m.sessionID, m.conversationID, m.historyCache = id, id, nil
 		m.plan = nil
 		m.planOpen = false
 		m.planFocus = false
@@ -158,6 +158,12 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	case "clear":
 		m.log = nil
 		m.refreshConversation()
+	case "clear-context":
+		if len(args) != 0 {
+			m.addLog("Usage: /clear-context")
+			return nil
+		}
+		m.clearConversationContext()
 	case "exit", "quit":
 		return tea.Quit
 	default:
@@ -166,7 +172,7 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	return nil
 }
 
-const continueFromCheckpointPrompt = "Continue the previous task from its latest durable checkpoint. Review the original request, conversation history, and current workspace state. Identify what remains incomplete and continue from there without repeating completed work. Treat operations whose outcomes were recorded as unknown as uncertain: inspect their effects before attempting them again."
+const continueFromCheckpointPrompt = "Continue the active task from durable state. Review the approved implementation plan, planning decisions, task progress, and current workspace state; use prior conversation history and execution checkpoints when they are available. Identify what remains incomplete and continue without repeating completed work. When conversation context has been reset, treat the approved plan, persisted task notes, and inspected workspace as authoritative rather than guessing at missing chat context. Treat operations whose outcomes were recorded as unknown as uncertain: inspect their effects before attempting them again."
 
 func (m *Model) beginSessionRecovery(continueTask bool) tea.Cmd {
 	recoverer, ok := m.engine.(SessionRecoverer)
@@ -176,12 +182,14 @@ func (m *Model) beginSessionRecovery(continueTask bool) tea.Cmd {
 	}
 	m.recovering = true
 	m.refreshPlanViewport()
-	m.addLog(m.theme.muted.Render("Recovering the latest durable checkpoint…"))
+	m.addLog(m.theme.muted.Render("Recovering durable session state…"))
 	m.refreshConversation()
 	sessionID := m.sessionID
+	conversationID := m.currentConversationID()
+	ctx := session.WithID(m.appContext, sessionID)
 	history := append([]agentic.Message(nil), m.history()...)
 	return func() tea.Msg {
-		messages, indeterminate, err := recoverer.RecoverSession(m.appContext, sessionID, history)
+		messages, indeterminate, err := recoverer.RecoverSession(ctx, conversationID, history)
 		return sessionRecoveredMsg{
 			sessionID:     sessionID,
 			messages:      messages,
@@ -190,6 +198,47 @@ func (m *Model) beginSessionRecovery(continueTask bool) tea.Cmd {
 			continueTask:  continueTask,
 		}
 	}
+}
+
+func (m *Model) clearConversationContext() {
+	if m.busy || m.recovering || m.pending != nil || len(m.approvalQueue) > 0 {
+		m.addLog("Cannot clear conversation context while a turn, recovery, or approval is active. Finish or resolve it first.")
+		return
+	}
+	if m.sessions == nil || m.sessionID == "" {
+		m.addLog("Conversation context reset is unavailable because session storage is not configured.")
+		return
+	}
+
+	previousConversationID := m.currentConversationID()
+	conversationID, err := m.sessions.ResetConversation(m.sessionID)
+	if err != nil {
+		m.addLog(m.theme.warning.Render("Could not reset conversation context: ") + err.Error())
+		return
+	}
+
+	// Persisting the generation marker is the reset commit point. Switch the
+	// active ID before closing the old in-memory journal so a cleanup failure
+	// cannot leave Coder pointing at a closed conversation.
+	m.conversationID = conversationID
+	var cleanupErr error
+	if closer, ok := m.engine.(SessionCloser); ok {
+		cleanupErr = closer.CloseSession(m.appContext, previousConversationID)
+	}
+	m.historyCache = nil
+	m.log = nil
+	m.streaming.Reset()
+	m.thinking.Reset()
+	m.stream = nil
+	m.resetActivity()
+	m.refreshConversation()
+	m.addLog(m.theme.muted.Render("Conversation context cleared. The durable implementation plan, planning decisions, and task progress are preserved."))
+	m.addLog(m.theme.muted.Render("A fresh model conversation will start on the next message. Use /continue to resume the active plan."))
+	if cleanupErr != nil {
+		m.addLog(m.theme.warning.Render("The old conversation journal could not be closed cleanly; it will remain inactive: ") + cleanupErr.Error())
+	}
+	m.refreshConversation()
+	m.conversation.GotoBottom()
 }
 
 func (m *Model) handlePlanCommand(args []string) tea.Cmd {
@@ -444,12 +493,14 @@ func (m *Model) handleCostCommand(args []string) tea.Cmd {
 			dimension, globalScope = "session", true
 		case "tasks":
 			dimension, globalScope = "task", true
+		case "cache":
+			dimension, globalScope = "cache", true
 		case "export":
 			export, globalScope = true, true
 		default:
 			name, value, hasValue := strings.Cut(arg, "=")
 			if !strings.HasPrefix(name, "--") {
-				m.addLog("Usage: /cost [today|month|providers|models|sessions|tasks|export] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--provider name] [--model id] [--session id] [--task id]")
+				m.addLog("Usage: /cost [today|month|providers|models|sessions|tasks|cache|export] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--provider name] [--model id] [--session id] [--task id]")
 				return nil
 			}
 			if !hasValue {

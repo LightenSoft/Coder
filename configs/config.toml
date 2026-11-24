@@ -1,6 +1,8 @@
 [agent]
 name = "coder"
 max_iterations = 30
+# Total tool-call budget per turn; the final call is reserved for coder_finish.
+max_tool_calls = 30
 planning = "automatic"
 
 [model]
@@ -10,6 +12,10 @@ model = ""
 api_key_env = "OPENAI_API_KEY"
 # Set true only for a custom self-hosted model endpoint with no per-token provider charge.
 no_charge = false
+
+[model.caching]
+mode = "auto"       # auto, enabled, disabled
+retention = "short" # short or long (provider support varies)
 
 [workspace]
 root = "."

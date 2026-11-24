@@ -118,3 +118,34 @@ func TestConnectDoesNotAssumeOpenAICompatibleEndpointIsFree(t *testing.T) {
 		t.Fatal("OpenAI-compatible endpoint was incorrectly assumed to be free")
 	}
 }
+
+func TestPromptCachingPolicyOnlyEnablesResponsesProvider(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  config.ModelConfig
+		want bool
+	}{
+		{name: "default OpenAI endpoint in auto mode", cfg: config.ModelConfig{Provider: "openai", Caching: config.ModelCachingConfig{Mode: "auto"}}, want: true},
+		{name: "known direct OpenAI endpoint in auto mode", cfg: config.ModelConfig{Provider: "openai", BaseURL: "https://api.openai.com/v1", Caching: config.ModelCachingConfig{Mode: "auto"}}, want: true},
+		{name: "known OpenRouter endpoint in auto mode", cfg: config.ModelConfig{Provider: "openai", BaseURL: "https://openrouter.ai/api/v1", Caching: config.ModelCachingConfig{Mode: "auto"}}, want: true},
+		{name: "unknown custom endpoint in auto mode", cfg: config.ModelConfig{Provider: "openai", BaseURL: "https://gateway.example/v1", Caching: config.ModelCachingConfig{Mode: "auto"}}, want: false},
+		{name: "explicit opt-in for custom Responses endpoint", cfg: config.ModelConfig{Provider: "openai", BaseURL: "https://gateway.example/v1", Caching: config.ModelCachingConfig{Mode: "enabled"}}, want: true},
+		{name: "disabled OpenAI", cfg: config.ModelConfig{Provider: "openai", Caching: config.ModelCachingConfig{Mode: "disabled"}}, want: false},
+		{name: "compatible Chat Completions adapter", cfg: config.ModelConfig{Provider: "openai_compatible", Caching: config.ModelCachingConfig{Mode: "enabled"}}, want: false},
+		{name: "local endpoint", cfg: config.ModelConfig{Provider: "lm_studio", Caching: config.ModelCachingConfig{Mode: "enabled"}}, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := PromptCachingEnabled(test.cfg); got != test.want {
+				t.Fatalf("PromptCachingEnabled() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestUsageProviderRecognizesOpenRouterEndpoint(t *testing.T) {
+	cfg := config.ModelConfig{Provider: "openai", BaseURL: "https://openrouter.ai/api/v1"}
+	if got := UsageProvider(cfg); got != "openrouter" {
+		t.Fatalf("UsageProvider() = %q, want openrouter", got)
+	}
+}

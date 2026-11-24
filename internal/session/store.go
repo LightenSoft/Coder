@@ -28,6 +28,7 @@ type Record struct {
 	Content           string          `json:"content,omitempty"`
 	Status            string          `json:"status,omitempty"`
 	History           json.RawMessage `json:"history,omitempty"`
+	ConversationID    string          `json:"conversation_id,omitempty"`
 	TranscriptVersion int             `json:"transcript_version,omitempty"`
 }
 
@@ -169,6 +170,58 @@ func (s *Store) MarkInactive(id string) error {
 	return s.Append(id, Record{Type: "session_state", Status: "inactive"})
 }
 
+// LoadConversationID returns the Agentic journal ID for the current
+// conversation generation. Existing sessions default to their logical session
+// ID, preserving compatibility with journals created before generation resets.
+func (s *Store) LoadConversationID(id string) (string, error) {
+	if !validID(id) {
+		return "", fmt.Errorf("invalid session id")
+	}
+	f, err := os.Open(filepath.Join(s.dir, id+".jsonl"))
+	if err != nil {
+		return "", fmt.Errorf("open session %q: %w", id, err)
+	}
+	defer f.Close()
+
+	conversationID := id
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		var record Record
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			continue
+		}
+		if record.Type == "conversation_reset" && validID(record.ConversationID) {
+			conversationID = record.ConversationID
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("read conversation generation: %w", err)
+	}
+	return conversationID, nil
+}
+
+// ResetConversation starts a new Agentic conversation generation while
+// retaining the logical Coder session and its plan/workflow files. Previous
+// transcript and history records remain append-only but are hidden by the
+// reset marker; the previous Agentic journal remains available for audit.
+func (s *Store) ResetConversation(id string) (string, error) {
+	if !validID(id) {
+		return "", fmt.Errorf("invalid session id")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, id+".jsonl")); err != nil {
+		return "", fmt.Errorf("find session %q: %w", id, err)
+	}
+	conversationID, err := newID()
+	if err != nil {
+		return "", fmt.Errorf("create conversation generation: %w", err)
+	}
+	if err := s.Append(id, Record{Type: "conversation_reset", ConversationID: conversationID}); err != nil {
+		return "", err
+	}
+	return conversationID, nil
+}
+
 func (s *Store) Append(id string, record Record) error {
 	if !validID(id) {
 		return fmt.Errorf("invalid session id")
@@ -220,8 +273,13 @@ func (s *Store) LoadHistory(id string) ([]byte, error) {
 		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
 			continue
 		}
-		if record.Type == "history" && len(record.History) > 0 {
-			latest = append(latest[:0], record.History...)
+		switch record.Type {
+		case "conversation_reset":
+			latest = nil
+		case "history":
+			if len(record.History) > 0 {
+				latest = append(latest[:0], record.History...)
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -259,6 +317,8 @@ func (s *Store) LoadTranscript(id string) (Transcript, error) {
 			if record.TranscriptVersion > transcript.Version {
 				transcript.Version = record.TranscriptVersion
 			}
+		case "conversation_reset":
+			transcript.Records = nil
 		case "user", "assistant":
 			transcript.Records = append(transcript.Records, record)
 		}

@@ -14,7 +14,7 @@ import (
 const completionToolName = "coder_finish"
 
 type completionToolInput struct {
-	FinalMessage string `json:"final_message" description:"The final user-facing response. Call this only after all work for the current request is complete, or when intentionally handing control back to the user. Do not use it to narrate an action that has not happened."`
+	FinalMessage string `json:"final_message" description:"The final user-facing response or execution handoff. When the tool-call budget is reached, summarize completed work, verification, unfinished work, blockers, and the next action truthfully."`
 }
 
 type completionContextKey struct{}
@@ -55,7 +55,7 @@ func (s *completionState) isCompleted() bool {
 func completionToolDefinition() agentic.Tool {
 	return agentic.MustNewToolFromStruct(
 		completionToolName,
-		"Explicitly finish the current Coder run. Put the final user-facing response in final_message. Use this only when all work for this request is complete, or when you are intentionally handing control back to the user. Do not call it to announce work that you are about to do. If more work remains, use the appropriate tools and continue.",
+		"Explicitly finish the current Coder turn. Put the final user-facing response or execution handoff in final_message. Use this when the request is complete, or when Coder instructs you that the tool-call budget is reached and you must hand control back with unfinished work clearly summarized. A budget handoff does not mean the overall task is complete; /continue can resume it. Do not call this merely to announce work you are about to do.",
 		completionToolInput{},
 	)
 }
@@ -73,7 +73,7 @@ func withCompletionTool(tools []agentic.Tool) []agentic.Tool {
 func validateCompletionSignal(ctx context.Context, output string) error {
 	state := completionStateFromContext(ctx)
 	if state == nil || !state.isCompleted() {
-		return errors.New("Coder run is not complete: ordinary assistant text is progress, not a completion signal; continue working with the available tools, or call coder_finish only when the work is actually complete")
+		return errors.New("Coder turn is not complete: ordinary assistant text is progress, not a completion signal; continue with tools while the budget remains, or call coder_finish with a truthful handoff when TOOL-CALL BUDGET REACHED is present")
 	}
 	if strings.TrimSpace(output) == "" {
 		return errors.New("coder_finish must include a non-empty final_message")
@@ -290,7 +290,7 @@ func applyCompletionStream(ctx context.Context, source *agentic.StreamResult) *a
 }
 
 func completionRetryMessage(err error) string {
-	return fmt.Sprintf("The completion signal was not accepted: %v. Continue the work, or call %s alone with a non-empty final_message only when the request is complete.", err, completionToolName)
+	return fmt.Sprintf("The completion signal was not accepted: %v. Continue with ordinary tools if the tool-call budget remains. When TOOL-CALL BUDGET REACHED is present, call %s alone with a non-empty, truthful handoff that identifies unfinished work.", err, completionToolName)
 }
 
 func completionAssistantMessage(original agentic.Message, finalMessage string) agentic.Message {

@@ -19,6 +19,7 @@ import (
 	"github.com/ubpat16/coder/internal/model"
 	"github.com/ubpat16/coder/internal/observability"
 	"github.com/ubpat16/coder/internal/session"
+	"github.com/ubpat16/coder/internal/toolbudget"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 )
@@ -123,18 +124,21 @@ func newEngine(runner *agentic.Agent, llm agentic.Model, cfg config.Config, work
 	}
 
 	return &Engine{
-		modelConfig: cfg.Model,
-		harness:     runtime,
-		harnessIDs:  ids,
-		sessions:    make(map[string]*harness.Session[string]),
-		telemetry:   telemetry,
+		modelConfig:  cfg.Model,
+		maxToolCalls: cfg.Agent.MaxToolCalls,
+		harness:      runtime,
+		harnessIDs:   ids,
+		sessions:     make(map[string]*harness.Session[string]),
+		telemetry:    telemetry,
 	}, nil
 }
 
 // RunStream executes a prompt inside its durable session and exposes the
 // harness's typed observations through Coder's existing streaming interface.
-func (e *Engine) RunStream(ctx context.Context, sessionID, prompt string, legacyHistory []agentic.Message) (*agentic.StreamResult, []string, error) {
-	ctx = session.WithID(ctx, sessionID)
+func (e *Engine) RunStream(ctx context.Context, conversationID, prompt string, legacyHistory []agentic.Message) (*agentic.StreamResult, []string, error) {
+	if _, ok := session.IDFromContext(ctx); !ok {
+		ctx = session.WithID(ctx, conversationID)
+	}
 	ctx, _ = withCompletionState(ctx)
 	preflightCtx, preflightSpan := e.telemetry.StartSpan(ctx, "coder.model.preflight")
 	preflightErr := model.Preflight(preflightCtx, e.modelConfig)
@@ -147,7 +151,7 @@ func (e *Engine) RunStream(ctx context.Context, sessionID, prompt string, legacy
 	preflightSpan.SetAttributes(attribute.String("coder.outcome", "completed"))
 	preflightSpan.End()
 
-	session, snapshot, uncertainTools, err := e.recoverSession(ctx, sessionID, legacyHistory)
+	session, snapshot, uncertainTools, err := e.recoverSession(ctx, conversationID, legacyHistory)
 	if err != nil {
 		return nil, uncertainTools, err
 	}
@@ -198,19 +202,20 @@ func (e *Engine) getSession(ctx context.Context, id string, legacyHistory []agen
 	return created, nil
 }
 
-// CloseSession releases a session journal before Coder switches sessions or
-// model engines. The durable journal remains on disk for a later recovery.
-func (e *Engine) CloseSession(ctx context.Context, id string) error {
+// CloseSession releases an Agentic conversation journal before Coder switches
+// conversation generations, logical sessions, or model engines. The durable
+// journal remains on disk for audit or later recovery.
+func (e *Engine) CloseSession(ctx context.Context, conversationID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	session := e.sessions[id]
+	session := e.sessions[conversationID]
 	if session == nil {
 		return nil
 	}
 	if err := session.Close(ctx); err != nil {
-		return fmt.Errorf("close Agentic session %q: %w", id, err)
+		return fmt.Errorf("close Agentic conversation %q: %w", conversationID, err)
 	}
-	delete(e.sessions, id)
+	delete(e.sessions, conversationID)
 	return nil
 }
 
@@ -218,8 +223,11 @@ func (e *Engine) CloseSession(ctx context.Context, id string) error {
 // protocol transcript. Started tools without a committed result are never
 // replayed: each receives an explicit unknown-outcome result before the driver
 // is allowed to continue.
-func (e *Engine) RecoverSession(ctx context.Context, id string, legacyHistory []agentic.Message) ([]agentic.Message, []string, error) {
-	_, snapshot, uncertainTools, err := e.recoverSession(ctx, id, legacyHistory)
+func (e *Engine) RecoverSession(ctx context.Context, conversationID string, legacyHistory []agentic.Message) ([]agentic.Message, []string, error) {
+	if _, ok := session.IDFromContext(ctx); !ok {
+		ctx = session.WithID(ctx, conversationID)
+	}
+	_, snapshot, uncertainTools, err := e.recoverSession(ctx, conversationID, legacyHistory)
 	if err != nil {
 		return snapshot.Messages, uncertainTools, err
 	}
@@ -364,6 +372,7 @@ func unknownOutcomeResolutions(data json.RawMessage) ([]harness.ToolResolution, 
 // snapshot before the stream closes, while previews remain transient.
 func (e *Engine) runStream(ctx context.Context, session *harness.Session[string], prompt string, afterCursor uint64) *agentic.StreamResult {
 	started := time.Now()
+	ctx = toolbudget.WithContext(ctx, toolbudget.New(e.maxToolCalls))
 	runCtx, runSpan := e.telemetry.StartSpan(ctx, "coder.agent.run",
 		attribute.String("gen_ai.request.model", e.modelConfig.Model),
 		attribute.String("coder.model.provider", e.modelConfig.Provider),

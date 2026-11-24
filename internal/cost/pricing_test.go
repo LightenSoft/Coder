@@ -53,6 +53,29 @@ func TestCalculatorUsesEffectiveVersionAndSeparateCacheRates(t *testing.T) {
 	}
 }
 
+func TestCalculatorClampsCacheUsageToProviderInputTotal(t *testing.T) {
+	cachedRate, writeRate := 0.1, 0.5
+	registry, err := NewRegistry([]ModelPricing{{
+		Provider: "openrouter", Model: "anthropic/claude", InputPerMillion: 1, OutputPerMillion: 2,
+		CachedInputPerMillion: &cachedRate, CacheWriteInputPerMillion: &writeRate,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	estimate := NewCalculator(registry).Estimate("openrouter", "anthropic/claude", usage.ModelUsage{
+		InputTokens: 100, CachedInputTokens: 90, CacheWriteInputTokens: 50,
+	}, time.Now())
+	if estimate.AmountUSD == nil {
+		t.Fatalf("estimate amount is nil: %#v", estimate)
+	}
+	// Cache reads consume 90 of 100 input tokens; only the remaining 10 can
+	// be cache writes, even if a provider reports inconsistent overlapping data.
+	want := (90*0.1 + 10*0.5) / 1_000_000
+	if math.Abs(*estimate.AmountUSD-want) > 1e-12 {
+		t.Fatalf("estimate = %.12f, want %.12f", *estimate.AmountUSD, want)
+	}
+}
+
 func TestCalculatorNeverTreatsUnknownCloudModelAsFree(t *testing.T) {
 	registry, err := NewRegistry(nil)
 	if err != nil {

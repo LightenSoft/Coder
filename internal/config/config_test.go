@@ -13,6 +13,106 @@ func TestDefaultConfigHasNoGlobalExecutionTimeouts(t *testing.T) {
 	}
 }
 
+func TestDefaultToolCallBudget(t *testing.T) {
+	cfg := Default()
+	if cfg.Agent.MaxToolCalls != 30 {
+		t.Fatalf("default max tool calls = %d, want 30", cfg.Agent.MaxToolCalls)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Default() config should validate: %v", err)
+	}
+}
+
+func TestLoadPreservesDefaultToolCallBudgetWhenOmitted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	contents := `[agent]
+name = "coder"
+max_iterations = 20
+`
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Agent.MaxToolCalls != 30 {
+		t.Fatalf("loaded max tool calls = %d, want default 30", cfg.Agent.MaxToolCalls)
+	}
+}
+
+func TestValidateMaxToolCallBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		limit   int
+		wantErr bool
+	}{
+		{name: "minimum", limit: 2},
+		{name: "default", limit: 30},
+		{name: "maximum", limit: 500},
+		{name: "no finalization slot", limit: 1, wantErr: true},
+		{name: "above maximum", limit: 501, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Agent.MaxToolCalls = tc.limit
+			if err := cfg.Validate(); (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %t", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDefaultPromptCachingPolicy(t *testing.T) {
+	cfg := Default()
+	if cfg.Model.Caching.Mode != "auto" || cfg.Model.Caching.Retention != "short" {
+		t.Fatalf("default prompt caching policy = %+v, want auto/short", cfg.Model.Caching)
+	}
+}
+
+func TestLoadPreservesDefaultPromptCachingPolicyWhenOmitted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	contents := `[model]
+provider = "openai"
+base_url = "https://api.openai.com/v1"
+model = "test-model"
+`
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Model.Caching.Mode != "auto" || cfg.Model.Caching.Retention != "short" {
+		t.Fatalf("loaded prompt caching policy = %+v, want auto/short", cfg.Model.Caching)
+	}
+}
+
+func TestValidatePromptCachingPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mode      string
+		retention string
+		wantErr   bool
+	}{
+		{name: "auto short", mode: "auto", retention: "short"},
+		{name: "enabled long", mode: "enabled", retention: "long"},
+		{name: "disabled short", mode: "disabled", retention: "short"},
+		{name: "unknown mode", mode: "automatic", retention: "short", wantErr: true},
+		{name: "unknown retention", mode: "auto", retention: "forever", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Model.Caching.Mode = tc.mode
+			cfg.Model.Caching.Retention = tc.retention
+			if err := cfg.Validate(); (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %t", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestDefaultHistoryCompactionPolicy(t *testing.T) {
 	cfg := Default()
 	if cfg.Limits.HistoryTokenBudget != 32768 {
@@ -188,5 +288,24 @@ func TestValidateOpenAIProvider(t *testing.T) {
 	cfg.Model.Provider = "openai"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("openai provider rejected: %v", err)
+	}
+}
+
+func TestPromptCacheDefaultsAndValidation(t *testing.T) {
+	cfg := Default()
+	if cfg.Model.Caching.Mode != "auto" || cfg.Model.Caching.Retention != "short" {
+		t.Fatalf("default model caching config = %+v, want auto/short", cfg.Model.Caching)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("default config should validate: %v", err)
+	}
+	cfg.Model.Caching.Mode = "sometimes"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "model.caching.mode") {
+		t.Fatalf("invalid caching mode error = %v", err)
+	}
+	cfg = Default()
+	cfg.Model.Caching.Retention = "forever"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "model.caching.retention") {
+		t.Fatalf("invalid caching retention error = %v", err)
 	}
 }

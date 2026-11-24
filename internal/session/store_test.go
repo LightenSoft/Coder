@@ -293,3 +293,99 @@ func TestMostRecentlyActivatedSessionWinsDuringInterruptedSwitch(t *testing.T) {
 		t.Fatal("session creation time must not override a more recent explicit activation")
 	}
 }
+
+func TestResetConversationStartsNewGenerationAndHidesPreviousContext(t *testing.T) {
+	baseDir := t.TempDir()
+	store, err := NewStore(baseDir, "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldHistory := []byte(`{"messages":[{"role":"user","content":"old context"}]}`)
+	if err := store.SaveHistory(id, oldHistory); err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []Record{
+		{Type: "user", Content: "Old request"},
+		{Type: "assistant", Content: "Old response"},
+	} {
+		if err := store.Append(id, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldConversationID, err := store.LoadConversationID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldConversationID != id {
+		t.Fatalf("initial conversation ID = %q, want logical session ID %q", oldConversationID, id)
+	}
+
+	newConversationID, err := store.ResetConversation(id)
+	if err != nil {
+		t.Fatalf("reset conversation: %v", err)
+	}
+	if newConversationID == oldConversationID || !validID(newConversationID) {
+		t.Fatalf("new conversation ID = %q, want a distinct valid ID", newConversationID)
+	}
+	loadedConversationID, err := store.LoadConversationID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loadedConversationID != newConversationID {
+		t.Fatalf("loaded conversation ID = %q, want %q", loadedConversationID, newConversationID)
+	}
+	reopened, err := NewStore(baseDir, "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopenedConversationID, err := reopened.LoadConversationID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopenedConversationID != newConversationID {
+		t.Fatalf("conversation ID after store reopen = %q, want %q", reopenedConversationID, newConversationID)
+	}
+
+	history, err := store.LoadHistory(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("history after reset = %s, want no prior model context", history)
+	}
+	transcript, err := store.LoadTranscript(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcript.Records) != 0 {
+		t.Fatalf("transcript after reset has %d records, want none", len(transcript.Records))
+	}
+
+	newHistory := []byte(`{"messages":[{"role":"user","content":"new context"}]}`)
+	if err := store.Append(id, Record{Type: "user", Content: "New request"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveHistory(id, newHistory); err != nil {
+		t.Fatal(err)
+	}
+	history, err = store.LoadHistory(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(history) != string(newHistory) {
+		t.Fatalf("history after new conversation = %s, want %s", history, newHistory)
+	}
+	transcript, err = store.LoadTranscript(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcript.Records) != 1 || transcript.Records[0].Content != "New request" {
+		t.Fatalf("transcript after new conversation = %#v, want only new request", transcript.Records)
+	}
+}

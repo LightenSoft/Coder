@@ -116,3 +116,32 @@ func TestCostProvidersCommandUsesProviderDimension(t *testing.T) {
 		t.Fatalf("provider report = dimension %q, filter %#v", msg.dimension, msg.report.Filter)
 	}
 }
+
+func TestCostCacheCommandUsesGlobalCacheDimension(t *testing.T) {
+	repository := &costCommandRepository{}
+	model := New(Options{SessionID: "session-current", CostService: cost.NewService(repository)})
+	msg := runCostCommand(t, model, []string{"cache"})
+	if msg.err != nil {
+		t.Fatalf("cost report error = %v", msg.err)
+	}
+	if msg.dimension != "cache" || msg.report.Filter.SessionID != "" || repository.filter.SessionID != "" {
+		t.Fatalf("cache report = dimension %q, filter %#v", msg.dimension, msg.report.Filter)
+	}
+}
+
+func TestCostExplorerShowsCacheSavingsAndWritePremiums(t *testing.T) {
+	model := New(Options{SessionID: "session-current"})
+	model.costDimension = "cache"
+	model.costReport = &cost.Report{
+		Requests: 2, InputTokens: 10_000, CachedInputTokens: 4_000, CacheWriteInputTokens: 2_000,
+		CacheReadRequests: 1, CacheWriteRequests: 2, CacheHitRate: 40,
+		NoCacheInputCostUSD: 0.02, ActualInputCostUSD: 0.0138, CacheSavingsUSD: 0.0062, CacheSavingsKnownRequests: 1,
+		ByModel: []cost.Aggregate{{Key: "openrouter/anthropic/claude", InputTokens: 10_000, CachedInputTokens: 4_000, CacheWriteInputTokens: 2_000, KnownCostRequests: 1, CacheSavingsUSD: 0.0062}},
+	}
+	view := model.costExplorerView()
+	for _, expected := range []string{"PROMPT CACHE PERFORMANCE", "40.00%", "Net estimated cache savings", "CACHE PERFORMANCE BY MODEL", "$0.006200"} {
+		if !strings.Contains(view, expected) {
+			t.Fatalf("cache explorer view missing %q: %s", expected, view)
+		}
+	}
+}

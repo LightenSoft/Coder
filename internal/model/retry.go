@@ -46,11 +46,13 @@ func (m *reliableModel) Request(ctx context.Context, req *agentic.ChatRequest) (
 		}
 
 		started := time.Now()
-		response, requestErr := m.inner.Request(ctx, req)
+		attemptCtx, cacheWrites := withCacheWriteObserver(ctx)
+		response, requestErr := m.inner.Request(attemptCtx, req)
 		metrics := usage.ModelUsage{}
 		if response != nil {
 			metrics = usage.MetricsFromUsage(&response.Usage)
 		}
+		metrics.CacheWriteInputTokens = max(metrics.CacheWriteInputTokens, cacheWrites.count())
 		err := requestErr
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = ctxErr
@@ -113,8 +115,10 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 		started := time.Now()
 		metrics := usage.ModelUsage{}
 		attemptCtx, cancelAttempt := context.WithCancel(ctx)
+		attemptCtx, cacheWrites := withCacheWriteObserver(attemptCtx)
 		upstream, err := m.inner.RequestStream(attemptCtx, req)
 		if err != nil {
+			metrics.CacheWriteInputTokens = max(metrics.CacheWriteInputTokens, cacheWrites.count())
 			cancelAttempt()
 			m.recordUsage(ctx, req, attempt+1, metrics, started, false, err)
 			lastErr = err
@@ -129,6 +133,7 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 			continue
 		}
 		if upstream == nil || upstream.Events == nil {
+			metrics.CacheWriteInputTokens = max(metrics.CacheWriteInputTokens, cacheWrites.count())
 			cancelAttempt()
 			lastErr = errEmptyProviderResponse
 			m.recordUsage(ctx, req, attempt+1, metrics, started, false, lastErr)
@@ -153,6 +158,7 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 				return
 			}
 			attemptRecorded = true
+			metrics.CacheWriteInputTokens = max(metrics.CacheWriteInputTokens, cacheWrites.count())
 			m.recordUsage(ctx, req, attempt+1, metrics, started, succeeded, callErr)
 		}
 		for streamOpen {

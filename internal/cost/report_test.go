@@ -65,7 +65,7 @@ func TestExportCSVContainsUsageMetadataButNotContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := output.String()
-	if !strings.Contains(text, "estimated_cost_usd") || !strings.Contains(text, "input_rate_per_million") || !strings.Contains(text, "gpt-a") || !strings.Contains(text, "0.0001") || !strings.Contains(text, "1.25") {
+	if !strings.Contains(text, "estimated_cost_usd") || !strings.Contains(text, "input_rate_per_million") || !strings.Contains(text, "cache_savings_usd") || !strings.Contains(text, "gpt-a") || !strings.Contains(text, "0.0001") || !strings.Contains(text, "1.25") {
 		t.Fatalf("CSV missing usage fields: %s", text)
 	}
 	if strings.Contains(strings.ToLower(text), "prompt") || strings.Contains(strings.ToLower(text), "completion text") {
@@ -111,5 +111,59 @@ func TestReportFlushesPendingUsageBeforeQuery(t *testing.T) {
 	}
 	if len(events) != 2 || events[0] != "flush" || events[1] != "query" {
 		t.Fatalf("report operation order = %#v, want flush then query", events)
+	}
+}
+
+func TestReportCalculatesNetPromptCacheSavingsFromPricingSnapshot(t *testing.T) {
+	base := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	firstCost, secondCost := 0.0188, 0.006
+	repo := memoryUsageRepository{records: []usage.Record{
+		{
+			Provider: "openrouter", Model: "anthropic/claude-sonnet-4.6", SessionID: "session-a",
+			ModelUsage:       usage.ModelUsage{InputTokens: 10_000, CachedInputTokens: 4_000, CacheWriteInputTokens: 2_000, OutputTokens: 500, TotalTokens: 10_500},
+			EstimatedCostUSD: &firstCost, PricingStatus: usage.PricingPriced, InputRatePerMillion: 2, CachedInputRatePerMillion: 0.2, CacheWriteRatePerMillion: 2.5,
+			CreatedAt: base,
+		},
+		{
+			Provider: "openrouter", Model: "anthropic/claude-sonnet-4.6", SessionID: "session-a",
+			ModelUsage:       usage.ModelUsage{InputTokens: 2_000, CacheWriteInputTokens: 2_000, OutputTokens: 100, TotalTokens: 2_100},
+			EstimatedCostUSD: &secondCost, PricingStatus: usage.PricingPriced, InputRatePerMillion: 2, CachedInputRatePerMillion: 0.2, CacheWriteRatePerMillion: 2.5,
+			CreatedAt: base.Add(time.Minute),
+		},
+	}}
+	report, err := NewService(repo).Report(context.Background(), usage.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First request: baseline $0.0200, cached input cost $0.0138, saving $0.0062.
+	// Second request: all tokens are cache writes, adding a $0.0010 premium.
+	if report.CacheReadRequests != 1 || report.CacheWriteRequests != 2 {
+		t.Fatalf("cache request counts = reads %d writes %d", report.CacheReadRequests, report.CacheWriteRequests)
+	}
+	if report.CacheHitRate < 33.333 || report.CacheHitRate > 33.334 {
+		t.Fatalf("cache hit rate = %.6f%%, want 33.333%%", report.CacheHitRate)
+	}
+	if report.NoCacheInputCostUSD < 0.023999 || report.NoCacheInputCostUSD > 0.024001 {
+		t.Fatalf("no-cache input cost = %.8f, want 0.024", report.NoCacheInputCostUSD)
+	}
+	if report.ActualInputCostUSD < 0.018799 || report.ActualInputCostUSD > 0.018801 {
+		t.Fatalf("actual input cost = %.8f, want 0.0188", report.ActualInputCostUSD)
+	}
+	if report.CacheSavingsUSD < 0.005199 || report.CacheSavingsUSD > 0.005201 {
+		t.Fatalf("net cache savings = %.8f, want 0.0052", report.CacheSavingsUSD)
+	}
+	if len(report.ByModel) != 1 || report.ByModel[0].CacheReadRequests != 1 || report.ByModel[0].CacheWriteRequests != 2 {
+		t.Fatalf("model cache aggregate = %#v", report.ByModel)
+	}
+}
+
+func TestCacheInputEconomicsCanReportNegativeSavings(t *testing.T) {
+	record := usage.Record{
+		ModelUsage:    usage.ModelUsage{InputTokens: 10_000, CacheWriteInputTokens: 10_000},
+		PricingStatus: usage.PricingPriced, InputRatePerMillion: 2, CacheWriteRatePerMillion: 2.5,
+	}
+	baseline, actual, ok := cacheInputEconomics(record)
+	if !ok || actual <= baseline {
+		t.Fatalf("cache economics baseline %.6f actual %.6f known %t; wanted cache write premium", baseline, actual, ok)
 	}
 }
