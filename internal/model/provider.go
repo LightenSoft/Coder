@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -14,7 +15,17 @@ import (
 	agentic "github.com/regularkevvv/agentic"
 	"github.com/regularkevvv/agentic/provider/openai"
 	"github.com/ubpat16/coder/internal/config"
+	"github.com/ubpat16/coder/internal/usage"
 )
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
 
 type ModelInfo struct {
 	Provider string
@@ -92,37 +103,99 @@ func listModelsWithAPIKey(ctx context.Context, client *http.Client, baseURL, api
 	return ids, nil
 }
 
-func Connect(cfg config.ModelConfig) (agentic.Model, error) {
+func resolveAPIKey(cfg config.ModelConfig) (string, error) {
+	key := strings.TrimSpace(cfg.APIKey)
+	// The shipped local default is a placeholder, not a real credential.
+	// Do not let it shadow OPENAI_API_KEY when users only change the provider.
+	if cfg.Provider == "openai" && key == "lm-studio" {
+		key = ""
+	}
+	if key == "" {
+		envName := strings.TrimSpace(cfg.APIKeyEnv)
+		if envName == "" && cfg.Provider == "openai" {
+			envName = "OPENAI_API_KEY"
+		}
+		if envName != "" {
+			key = strings.TrimSpace(os.Getenv(envName))
+		}
+	}
+	if cfg.Provider == "openai" && key == "" {
+		return "", fmt.Errorf("OpenAI API key is missing; set %s or model.api_key in ~/.coder/config.toml", firstNonEmpty(strings.TrimSpace(cfg.APIKeyEnv), "OPENAI_API_KEY"))
+	}
+	if key == "" {
+		key = "coder-local"
+	}
+	return key, nil
+}
+
+func Connect(cfg config.ModelConfig, captures ...usage.Capture) (agentic.Model, error) {
+	var capture usage.Capture
+	if len(captures) > 0 {
+		capture = captures[0]
+	}
 	if strings.TrimSpace(cfg.Model) == "" {
 		return nil, fmt.Errorf("model.model must be selected")
 	}
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if base == "" && cfg.Provider == "openai" {
+		base = "https://api.openai.com/v1"
+	}
 	if base == "" {
 		return nil, fmt.Errorf("model.base_url must be configured")
+	}
+	// The explicit no-charge override is only meaningful for custom
+	// OpenAI-compatible endpoints. Never carry that setting over to the
+	// dedicated OpenAI provider, which can incur normal API charges.
+	if cfg.NoCharge && cfg.Provider == "openai_compatible" {
+		capture.NoCharge = true
 	}
 	parsed, err := url.Parse(base)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, fmt.Errorf("invalid model.base_url %q", cfg.BaseURL)
 	}
-	key := strings.TrimSpace(cfg.APIKey)
-	if key == "" {
-		key = "coder-local"
+	key, err := resolveAPIKey(cfg)
+	if err != nil {
+		return nil, err
 	}
+	if cfg.Provider == "openai" {
+		requestHTTPClient := option.WithHTTPClient(newOpenAIModelHTTPClient())
+		// OpenAI's Responses API is the first-class path for current reasoning
+		// models and agentic function calling. Keep compatible/local providers
+		// on Chat Completions for maximum endpoint compatibility.
+		client, err := openai.NewResponses(
+			cfg.Model,
+			openai.WithBaseURL(base),
+			openai.WithAPIKey(key),
+			openai.WithRequestOptions(requestHTTPClient),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("initialize OpenAI Responses model %q: %w", cfg.Model, err)
+		}
+		reliable := &reliableModel{inner: client, provider: cfg.Provider, capture: capture}
+		var streamModel agentic.StreamModel = client
+		return &reliableStreamingModel{reliableModel: reliable, inner: streamModel}, nil
+	}
+	requestHTTPClient := option.WithHTTPClient(newModelHTTPClient())
 	client, err := openai.New(
 		cfg.Model,
 		openai.WithBaseURL(base),
 		openai.WithAPIKey(key),
-		openai.WithRequestOptions(option.WithHTTPClient(newModelHTTPClient())),
+		openai.WithRequestOptions(requestHTTPClient),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("initialize %s model %q: %w", cfg.Provider, cfg.Model, err)
 	}
-	reliable := &reliableModel{inner: client}
-	// openai.New returns a concrete *openai.Model, not an interface value.
-	// The pinned provider implements both Agentic model interfaces, so assign
-	// it directly to the streaming interface instead of using a type assertion.
+	reliable := &reliableModel{inner: client, provider: cfg.Provider, capture: capture}
 	var streamModel agentic.StreamModel = client
 	return &reliableStreamingModel{reliableModel: reliable, inner: streamModel}, nil
+}
+
+// newOpenAIModelHTTPClient applies the OpenAI Responses SSE compatibility
+// filter while retaining the unbounded generation-timeout policy.
+func newOpenAIModelHTTPClient() *http.Client {
+	client := newModelHTTPClient()
+	client.Transport = &sseEmptyEventFilteringTransport{next: client.Transport}
+	return client
 }
 
 // newModelHTTPClient deliberately has no total request timeout and no

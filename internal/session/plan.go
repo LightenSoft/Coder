@@ -19,10 +19,12 @@ var ErrPlanNotFound = errors.New("implementation plan not found")
 type PlanStatus string
 
 const (
-	PlanActive    PlanStatus = "active"
-	PlanPaused    PlanStatus = "paused"
-	PlanCompleted PlanStatus = "completed"
-	PlanCancelled PlanStatus = "cancelled"
+	PlanActive           PlanStatus = "active"
+	PlanPaused           PlanStatus = "paused"
+	PlanCompleted        PlanStatus = "completed"
+	PlanCancelled        PlanStatus = "cancelled"
+	PlanAwaitingApproval PlanStatus = "awaiting_approval"
+	PlanRejected         PlanStatus = "rejected"
 )
 
 type TaskStatus string
@@ -93,7 +95,7 @@ func (s *Store) CreatePlan(sessionID string, plan Plan) (Plan, error) {
 	if err != nil && !errors.Is(err, ErrPlanNotFound) {
 		return Plan{}, err
 	}
-	if current != nil && current.Status != PlanCompleted && current.Status != PlanCancelled {
+	if current != nil && current.Status != PlanCompleted && current.Status != PlanCancelled && current.Status != PlanRejected {
 		return Plan{}, fmt.Errorf("session already has an implementation plan (%s, revision %d); update or complete it before creating another", current.Status, current.Revision)
 	}
 	if current != nil {
@@ -118,6 +120,27 @@ func (s *Store) CreatePlan(sessionID string, plan Plan) (Plan, error) {
 	plan.Objective = strings.TrimSpace(plan.Objective)
 	plan.Revision = 1
 	plan.Status = PlanActive
+	workflowForApproval, workflowErr := s.loadPlanningLocked(sessionID)
+	if workflowErr != nil && !errors.Is(workflowErr, ErrPlanningNotFound) {
+		return Plan{}, workflowErr
+	}
+	if workflowForApproval != nil {
+		if workflowForApproval.Stage != PlanningReadyForPlan {
+			return Plan{}, fmt.Errorf("final plan can only be created after recommendations are finalized (stage: %s)", workflowForApproval.Stage)
+		}
+		plan.Status = PlanAwaitingApproval
+		for _, recommendation := range workflowForApproval.Recommendations {
+			if recommendation.Status != RecommendationAccepted {
+				continue
+			}
+			decisionID := fmt.Sprintf("approved-%s", strings.TrimPrefix(recommendation.ID, "rec-"))
+			plan.Decisions = append(plan.Decisions, PlanDecision{
+				ID:        decisionID,
+				Decision:  recommendation.Title + ": " + recommendation.Proposal,
+				Rationale: recommendation.Rationale,
+			})
+		}
+	}
 	plan.CreatedAt = now
 	plan.UpdatedAt = now
 	usedTaskIDs := make(map[string]struct{}, len(plan.Tasks))
@@ -145,13 +168,29 @@ func (s *Store) CreatePlan(sessionID string, plan Plan) (Plan, error) {
 		plan.Tasks[i].StartedAt = nil
 		plan.Tasks[i].CompletedAt = nil
 	}
+	if len(plan.Decisions) > 256 {
+		return Plan{}, fmt.Errorf("final plan contains more than 256 decisions; consolidate recommendations")
+	}
 	if err := validatePlan(&plan); err != nil {
 		return Plan{}, err
 	}
 	if err := s.writePlanLocked(sessionID, plan); err != nil {
 		return Plan{}, err
 	}
+	// Notify consumers immediately after the plan file is durable. If the
+	// workflow-stage write below fails, LoadPlanningWorkflow can reconcile the
+	// draft to its approval state and wake the model's approval gate.
 	s.publishPlanEvent(sessionID, plan)
+	if workflowForApproval != nil {
+		workflowForApproval.Stage = PlanningAwaitingPlanApproval
+		workflowForApproval.FinalPlanID = plan.ID
+		workflowForApproval.Revision++
+		workflowForApproval.UpdatedAt = now
+		if err := s.writePlanningLocked(sessionID, *workflowForApproval); err != nil {
+			return Plan{}, err
+		}
+		s.publishPlanningEvent(sessionID, *workflowForApproval)
+	}
 	return clonePlan(plan)
 }
 
@@ -171,6 +210,9 @@ func (s *Store) UpdatePlan(sessionID string, mutate func(*Plan) error) (Plan, er
 	plan, err := s.loadPlanLocked(sessionID)
 	if err != nil {
 		return Plan{}, err
+	}
+	if plan.Status == PlanAwaitingApproval || plan.Status == PlanRejected {
+		return Plan{}, fmt.Errorf("implementation plan cannot be modified while it is %s", plan.Status)
 	}
 	if err := mutate(plan); err != nil {
 		return Plan{}, err
@@ -192,8 +234,19 @@ func (s *Store) SetPlanStatus(sessionID string, status PlanStatus) (Plan, error)
 		return Plan{}, fmt.Errorf("plan status must be active, paused, or cancelled")
 	}
 	return s.UpdatePlan(sessionID, func(plan *Plan) error {
-		if plan.Status == PlanCompleted || plan.Status == PlanCancelled {
-			return fmt.Errorf("cannot change the status of a %s plan", plan.Status)
+		switch status {
+		case PlanActive:
+			if plan.Status != PlanPaused {
+				return fmt.Errorf("only a paused plan can be resumed; current status is %s", plan.Status)
+			}
+		case PlanPaused:
+			if plan.Status != PlanActive {
+				return fmt.Errorf("only an active plan can be paused; current status is %s", plan.Status)
+			}
+		case PlanCancelled:
+			if plan.Status == PlanCompleted || plan.Status == PlanCancelled || plan.Status == PlanRejected {
+				return fmt.Errorf("cannot cancel a %s plan", plan.Status)
+			}
 		}
 		plan.Status = status
 		return nil
@@ -300,7 +353,7 @@ func validatePlan(plan *Plan) error {
 		return fmt.Errorf("plan revision must be positive")
 	}
 	switch plan.Status {
-	case PlanActive, PlanPaused, PlanCompleted, PlanCancelled:
+	case PlanActive, PlanPaused, PlanCompleted, PlanCancelled, PlanAwaitingApproval, PlanRejected:
 	default:
 		return fmt.Errorf("invalid plan status %q", plan.Status)
 	}
@@ -541,8 +594,10 @@ func PlanContext(plan *Plan, maxBytes int) string {
 		b.WriteString("THE PLAN IS PAUSED. Do not start or continue implementation tasks until the user resumes it with /plan resume.\n")
 	case PlanCompleted:
 		b.WriteString("THE PLAN IS COMPLETE. Do not reopen or repeat its tasks. A new user request requires a new plan.\n")
-	case PlanCancelled:
-		b.WriteString("THE PLAN IS CANCELLED. Do not execute its remaining tasks. Wait for a new user request and create a new plan if needed.\n")
+	case PlanCancelled, PlanRejected:
+		b.WriteString("THE PLAN IS NOT APPROVED OR HAS BEEN CANCELLED. Do not execute its remaining tasks. Wait for a revised plan or a new user request.\n")
+	case PlanAwaitingApproval:
+		b.WriteString("THE FINAL PLAN IS AWAITING USER APPROVAL. Do not start tasks or modify workspace files until the user accepts it.\n")
 	}
 	var current *PlanTask
 	for i := range plan.Tasks {

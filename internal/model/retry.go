@@ -11,6 +11,7 @@ import (
 	"time"
 
 	agentic "github.com/regularkevvv/agentic"
+	"github.com/ubpat16/coder/internal/usage"
 )
 
 const (
@@ -24,7 +25,13 @@ var errEmptyProviderResponse = errors.New("empty response from provider")
 // agent execution loop. This boundary is important: retrying an entire agent
 // run could execute tools more than once after a partially successful turn.
 type reliableModel struct {
-	inner agentic.Model
+	inner    agentic.Model
+	provider string
+	capture  usage.Capture
+}
+
+func (m *reliableModel) recordUsage(ctx context.Context, req *agentic.ChatRequest, attempt int, metrics usage.ModelUsage, started time.Time, succeeded bool, callErr error) {
+	usage.CaptureRequest(ctx, m.capture, m.provider, req.Model, "", attempt, metrics, started, time.Now(), succeeded, callErr)
 }
 
 func (m *reliableModel) Name() string { return m.inner.Name() }
@@ -38,15 +45,24 @@ func (m *reliableModel) Request(ctx context.Context, req *agentic.ChatRequest) (
 			return nil, err
 		}
 
-		response, err := m.inner.Request(ctx, req)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+		started := time.Now()
+		response, requestErr := m.inner.Request(ctx, req)
+		metrics := usage.ModelUsage{}
+		if response != nil {
+			metrics = usage.MetricsFromUsage(&response.Usage)
 		}
-		if err == nil {
+		err := requestErr
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		} else if err == nil {
 			err = validateProviderResponse(response)
 		}
+		m.recordUsage(ctx, req, attempt+1, metrics, started, err == nil, err)
 		if err == nil {
 			return response, nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 		lastErr = err
 		if attempt == providerMaxRetries || !retryableProviderError(err) {
@@ -94,10 +110,13 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 			return
 		}
 
+		started := time.Now()
+		metrics := usage.ModelUsage{}
 		attemptCtx, cancelAttempt := context.WithCancel(ctx)
 		upstream, err := m.inner.RequestStream(attemptCtx, req)
 		if err != nil {
 			cancelAttempt()
+			m.recordUsage(ctx, req, attempt+1, metrics, started, false, err)
 			lastErr = err
 			if attempt == providerMaxRetries || !retryableProviderError(err) {
 				break
@@ -112,6 +131,7 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 		if upstream == nil || upstream.Events == nil {
 			cancelAttempt()
 			lastErr = errEmptyProviderResponse
+			m.recordUsage(ctx, req, attempt+1, metrics, started, false, lastErr)
 			if attempt == providerMaxRetries {
 				break
 			}
@@ -127,9 +147,18 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 		usableOutput := false
 		retryAttempt := false
 		streamOpen := true
+		attemptRecorded := false
+		recordAttempt := func(succeeded bool, callErr error) {
+			if attemptRecorded {
+				return
+			}
+			attemptRecorded = true
+			m.recordUsage(ctx, req, attempt+1, metrics, started, succeeded, callErr)
+		}
 		for streamOpen {
 			select {
 			case <-ctx.Done():
+				recordAttempt(false, ctx.Err())
 				cancelAttempt()
 				sendTerminalStreamEvent(out, agentic.StreamEvent{Type: agentic.StreamEventError, Error: ctx.Err()})
 				return
@@ -137,6 +166,9 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 				if !ok {
 					streamOpen = false
 					continue
+				}
+				if event.Usage != nil {
+					metrics = usage.MetricsFromUsage(event.Usage)
 				}
 				if event.Type == agentic.StreamEventError || (event.Type == agentic.StreamEventDone && event.FinishReason == agentic.FinishReasonError) {
 					if event.Error != nil {
@@ -149,6 +181,7 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 						streamOpen = false
 						continue
 					}
+					recordAttempt(false, lastErr)
 					cancelAttempt()
 					sendTerminalStreamEvent(out, agentic.StreamEvent{Type: agentic.StreamEventError, Error: fmt.Errorf("provider %s: %w", m.Name(), lastErr)})
 					return
@@ -158,6 +191,7 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 					usableOutput = true
 					for _, pending := range leading {
 						if !sendStreamEvent(ctx, out, pending) {
+							recordAttempt(false, ctx.Err())
 							cancelAttempt()
 							return
 						}
@@ -171,6 +205,7 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 					continue
 				}
 				if !sendStreamEvent(ctx, out, event) {
+					recordAttempt(false, ctx.Err())
 					cancelAttempt()
 					return
 				}
@@ -180,6 +215,7 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 		if retryAttempt {
 			// Cancel the failed provider request before draining its remaining events.
 			// This releases the HTTP stream and prevents an abandoned producer goroutine.
+			recordAttempt(false, lastErr)
 			cancelAttempt()
 			drainProviderStream(ctx, upstream.Events)
 			if ctx.Err() != nil {
@@ -197,6 +233,7 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 		cancelAttempt()
 		if !usableOutput && !containsContentFilter(leading) {
 			lastErr = emptyStreamResponseError(leading)
+			recordAttempt(false, lastErr)
 			if attempt < providerMaxRetries {
 				m.logRetry(attempt, lastErr)
 				if err := waitProviderRetry(ctx, attempt); err != nil {
@@ -211,9 +248,11 @@ func (m *reliableStreamingModel) forwardStream(ctx context.Context, req *agentic
 
 		for _, pending := range leading {
 			if !sendStreamEvent(ctx, out, pending) {
+				recordAttempt(false, ctx.Err())
 				return
 			}
 		}
+		recordAttempt(true, nil)
 		return
 	}
 
@@ -341,7 +380,7 @@ func retryableProviderError(err error) bool {
 		return true
 	}
 	for _, transient := range []string{
-		"empty response", "no usable response", "unexpected eof", "connection reset",
+		"empty response", "no usable response", "unexpected eof", "unexpected end of json input", "connection reset",
 		"connection refused", "broken pipe", "temporarily unavailable", "temporary failure",
 		"timeout", "timed out", "deadline exceeded",
 		"status 408", "status code 408", "error code: 408",

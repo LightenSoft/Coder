@@ -22,10 +22,13 @@ import (
 	"github.com/ubpat16/coder/internal/agent"
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
+	"github.com/ubpat16/coder/internal/cost"
 	"github.com/ubpat16/coder/internal/model"
 	"github.com/ubpat16/coder/internal/observability"
 	"github.com/ubpat16/coder/internal/session"
+	"github.com/ubpat16/coder/internal/storage"
 	"github.com/ubpat16/coder/internal/tui"
+	"github.com/ubpat16/coder/internal/usage"
 	"github.com/ubpat16/coder/internal/workspace"
 )
 
@@ -113,6 +116,40 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if err != nil {
 		return err
 	}
+
+	// Cost tracking is optional and best-effort. A local database or pricing
+	// registry failure must never prevent Coder from starting or running tasks.
+	configDir := filepath.Dir(configPath)
+	pricingRegistry, pricingErr := cost.LoadRegistry(filepath.Join(configDir, "pricing.toml"))
+	if pricingErr != nil {
+		slog.Warn("model pricing registry unavailable; cloud usage will remain unpriced", "error_type", fmt.Sprintf("%T", pricingErr))
+		pricingRegistry, _ = cost.NewRegistry(nil)
+	}
+	usageCapture := usage.Capture{Estimator: cost.NewCalculator(pricingRegistry)}
+	var costService *cost.Service
+	usageDB, usageDBErr := storage.NewSQLiteUsageStore(filepath.Join(configDir, "usage.sqlite3"))
+	if usageDBErr != nil {
+		slog.Warn("cost tracking storage unavailable; continuing without usage persistence", "error_type", fmt.Sprintf("%T", usageDBErr))
+	} else {
+		usageRecorder := storage.NewAsyncUsageRecorder(usageDB, 1024)
+		usageCapture.Recorder = usageRecorder
+		costService = cost.NewService(usageDB, usageRecorder.Flush)
+		defer func() {
+			// Stop any remaining provider work before closing the recorder queue.
+			cancelApp()
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer closeCancel()
+			if closeErr := usageRecorder.Close(closeCtx); closeErr != nil {
+				slog.Warn("model usage recorder shutdown incomplete", "error_type", fmt.Sprintf("%T", closeErr))
+				// Do not close a database connection that the worker may still be
+				// using. Process shutdown will reclaim it if the queue did not drain.
+				return
+			}
+			if closeErr := usageDB.Close(); closeErr != nil {
+				slog.Warn("model usage database close failed", "error_type", fmt.Sprintf("%T", closeErr))
+			}
+		}()
+	}
 	activeSession, hasActiveSession, err := store.ActiveSession()
 	if err != nil {
 		return fmt.Errorf("find current session: %w", err)
@@ -131,7 +168,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	activityBroker := activity.NewBroker()
 	planEvents, unsubscribePlanEvents := store.SubscribePlanEvents()
 	defer unsubscribePlanEvents()
-	engine, err := agent.New(cfg, w, broker, activityBroker, store.HarnessDirectory(), store, telemetry)
+	engine, err := agent.New(cfg, w, broker, activityBroker, store.HarnessDirectory(), store, telemetry, usageCapture)
 	if err != nil {
 		return fmt.Errorf("initialize agent with model %q at %s: %w\n\nCheck that the model server is running, the model is loaded, the configured model ID is correct, and any enabled tool integrations are configured", cfg.Model.Model, cfg.Model.BaseURL, err)
 	}
@@ -145,12 +182,14 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 			next.Model.BaseURL = "http://localhost:1234/v1"
 		case "ollama":
 			next.Model.BaseURL = "http://localhost:11434/v1"
+		case "openai":
+			next.Model.BaseURL = "https://api.openai.com/v1"
 		case "openai_compatible":
 			// Keep the configured custom endpoint.
 		default:
 			return nil, fmt.Errorf("unsupported provider %q", provider)
 		}
-		return agent.New(next, w, broker, activityBroker, store.HarnessDirectory(), store, telemetry)
+		return agent.New(next, w, broker, activityBroker, store.HarnessDirectory(), store, telemetry, usageCapture)
 	}
 
 	availableLabels := make([]string, 0, len(available))
@@ -167,6 +206,8 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		CompactToolActivity:  cfg.TUI.CompactToolActivity,
 		NotificationsEnabled: cfg.TUI.Notifications,
 		Theme:                cfg.TUI.Theme,
+		CostService:          costService,
+		CostExportDir:        filepath.Join(configDir, "exports"),
 	}), tea.WithContext(ctx))
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("run terminal interface: %w", err)
@@ -199,6 +240,9 @@ func chooseModel(cfg config.Config, opts Options, discovered []model.ModelInfo, 
 	if strings.TrimSpace(opts.Provider) != "" {
 		previousProvider := cfg.Model.Provider
 		cfg.Model.Provider = normalizeProvider(opts.Provider)
+		if cfg.Model.Provider == "openai" && previousProvider != "openai" && strings.TrimSpace(cfg.Model.APIKey) == "lm-studio" {
+			cfg.Model.APIKey = ""
+		}
 		if strings.TrimSpace(opts.BaseURL) == "" {
 			if cfg.Model.Provider == "openai_compatible" && previousProvider != "openai_compatible" {
 				cfg.Model.BaseURL = ""
@@ -261,7 +305,7 @@ func chooseModel(cfg config.Config, opts Options, discovered []model.ModelInfo, 
 
 func promptForModel(reader *bufio.Reader, cfg config.Config, configPath string, baseURLExplicit bool) (config.Config, error) {
 	fmt.Println("\nNo model was selected from discovery.")
-	fmt.Printf("Provider [lm_studio/ollama/openai_compatible] (%s): ", cfg.Model.Provider)
+	fmt.Printf("Provider [lm_studio/ollama/openai/openai_compatible] (%s): ", cfg.Model.Provider)
 	providerLine, err := readLine(reader)
 	if err != nil {
 		return cfg, err
@@ -269,6 +313,9 @@ func promptForModel(reader *bufio.Reader, cfg config.Config, configPath string, 
 	if providerLine != "" {
 		previousProvider := cfg.Model.Provider
 		cfg.Model.Provider = normalizeProvider(providerLine)
+		if cfg.Model.Provider == "openai" && previousProvider != "openai" && strings.TrimSpace(cfg.Model.APIKey) == "lm-studio" {
+			cfg.Model.APIKey = ""
+		}
 		if cfg.Model.Provider == "openai_compatible" && previousProvider != "openai_compatible" && !baseURLExplicit {
 			cfg.Model.BaseURL = ""
 		}
@@ -313,7 +360,9 @@ func normalizeProvider(provider string) string {
 		return "lm_studio"
 	case "ollama":
 		return "ollama"
-	case "openai", "openai-compatible", "openai_compatible":
+	case "openai":
+		return "openai"
+	case "openai-compatible", "openai_compatible":
 		return "openai_compatible"
 	default:
 		return strings.ToLower(strings.TrimSpace(provider))
@@ -326,13 +375,15 @@ func applyProviderDefault(cfg config.Config) config.Config {
 		cfg.Model.BaseURL = "http://localhost:1234/v1"
 	case "ollama":
 		cfg.Model.BaseURL = "http://localhost:11434/v1"
+	case "openai":
+		cfg.Model.BaseURL = "https://api.openai.com/v1"
 	}
 	return cfg
 }
 
 func ensureProviderURL(cfg config.Config) error {
 	switch cfg.Model.Provider {
-	case "lm_studio", "ollama", "openai_compatible":
+	case "lm_studio", "ollama", "openai", "openai_compatible":
 		if strings.TrimSpace(cfg.Model.BaseURL) == "" {
 			return fmt.Errorf("model.base_url is required for %s", cfg.Model.Provider)
 		}

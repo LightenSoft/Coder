@@ -10,6 +10,21 @@ import (
 	"github.com/ubpat16/coder/internal/session"
 )
 
+type planningStartInput struct {
+	Objective string `json:"objective" description:"The user's intended outcome for this planning workflow."`
+}
+
+type planningRecommendationInput struct {
+	Topic         string   `json:"topic" description:"Decision area, such as architecture, persistence, API design, execution order, or testing."`
+	Title         string   `json:"title" description:"Concise name for the recommendation."`
+	Proposal      string   `json:"proposal" description:"The proposed approach in concrete terms."`
+	Rationale     string   `json:"rationale" description:"Why this approach is recommended and its trade-offs."`
+	Alternatives  []string `json:"alternatives,omitempty" description:"Meaningful alternatives considered."`
+	Impact        []string `json:"impact,omitempty" description:"Expected consequences, risks, and implementation implications."`
+	AffectedAreas []string `json:"affected_areas,omitempty" description:"Components or areas of the codebase affected."`
+	ReplacesID    string   `json:"replaces_id,omitempty" description:"Prior rejected or changes-requested recommendation being replaced."`
+}
+
 type planTaskInput struct {
 	ID                 string   `json:"id,omitempty" description:"Stable task ID. Optional; Coder generates one when omitted."`
 	Title              string   `json:"title" description:"Short imperative task title."`
@@ -76,10 +91,56 @@ func (r *Registry) addPlanTools(agent *agentic.Agent) error {
 	if r.plans == nil {
 		return nil
 	}
-	if err := addAuto(agent, "plan_create", "Create the durable implementation plan for a multi-step task. Create a plan before implementation; include task IDs, dependencies, acceptance criteria, and realistic verification. Only one non-terminal plan may exist per session.", func(ctx context.Context, in planCreateInput) (session.Plan, error) {
+	if err := addAuto(agent, "planning_start", "Start or retrieve the durable recommendation-first planning workflow for a multi-step request. Do this after inspecting the relevant codebase and before creating any implementation plan. The user must review recommendations before the final plan is built.", func(ctx context.Context, in planningStartInput) (session.PlanningWorkflow, error) {
+		id, err := sessionID(ctx)
+		if err != nil {
+			return session.PlanningWorkflow{}, err
+		}
+		return r.plans.StartPlanning(id, in.Objective)
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "planning_get", "Retrieve the durable planning workflow, recommendation decisions, and feedback. Call after context compaction or recovery before proceeding.", func(ctx context.Context, _ emptyInput) (*session.PlanningWorkflow, error) {
+		id, err := sessionID(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return r.plans.LoadPlanningWorkflow(id)
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "planning_propose_recommendation", "Present ONE meaningful design or technical recommendation for explicit user review. The next model request is blocked until the user accepts, rejects, or requests changes. Never approve a recommendation yourself. If the user requested changes, the previous proposal is closed: immediately submit its revised replacement with replaces_id set to the previous recommendation ID, incorporate the user's feedback explicitly, and do not say you are waiting for confirmation of the old proposal.", func(ctx context.Context, in planningRecommendationInput) (session.PlanningWorkflow, error) {
+		id, err := sessionID(ctx)
+		if err != nil {
+			return session.PlanningWorkflow{}, err
+		}
+		return r.plans.ProposeRecommendation(id, session.PlanningRecommendation{
+			Topic: in.Topic, Title: in.Title, Proposal: in.Proposal, Rationale: in.Rationale,
+			Alternatives: in.Alternatives, Impact: in.Impact, AffectedAreas: in.AffectedAreas, ReplacesID: in.ReplacesID,
+		})
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "planning_finalize_recommendations", "Finish the recommendation stage after the user has explicitly reviewed every recommendation. This unlocks construction of the final implementation plan; it does not approve that plan.", func(ctx context.Context, _ emptyInput) (session.PlanningWorkflow, error) {
+		id, err := sessionID(ctx)
+		if err != nil {
+			return session.PlanningWorkflow{}, err
+		}
+		return r.plans.FinalizeRecommendations(id)
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "plan_create", "Create the FINAL durable implementation plan only after planning_finalize_recommendations has been called. It is persisted as awaiting user approval; execution is blocked until the user accepts it. Build it from accepted recommendations and user feedback, with task IDs, dependencies, acceptance criteria, and realistic verification.", func(ctx context.Context, in planCreateInput) (session.Plan, error) {
 		id, err := sessionID(ctx)
 		if err != nil {
 			return session.Plan{}, err
+		}
+		workflow, err := r.plans.LoadPlanningWorkflow(id)
+		if err != nil {
+			return session.Plan{}, fmt.Errorf("load planning workflow before creating final plan: %w", err)
+		}
+		if workflow.Stage != session.PlanningReadyForPlan {
+			return session.Plan{}, fmt.Errorf("final plan cannot be created during planning stage %s; obtain user decisions and finalize recommendations first", workflow.Stage)
 		}
 		tasks := make([]session.PlanTask, 0, len(in.Tasks))
 		for _, task := range in.Tasks {
@@ -101,59 +162,32 @@ func (r *Registry) addPlanTools(agent *agentic.Agent) error {
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "plan_update", "Update the durable plan title or objective when the user changes the goal. Do not silently change the user's intended scope; explain material scope changes first.", func(ctx context.Context, in planUpdateInput) (session.Plan, error) {
+	if err := addAuto(agent, "plan_update", "The approved plan objective and title are immutable. Do not use this tool to change approved scope; request a user-approved plan amendment instead.", func(ctx context.Context, in planUpdateInput) (session.Plan, error) {
 		id, err := sessionID(ctx)
 		if err != nil {
 			return session.Plan{}, err
 		}
+		if in.Title != nil || in.Objective != nil {
+			return session.Plan{}, fmt.Errorf("the approved plan objective and title are immutable; request user approval for a plan amendment")
+		}
 		return r.plans.UpdatePlan(id, func(plan *session.Plan) error {
-			if err := ensurePlanMutable(plan); err != nil {
-				return err
-			}
-			if in.Title != nil {
-				plan.Title = strings.TrimSpace(*in.Title)
-			}
-			if in.Objective != nil {
-				plan.Objective = strings.TrimSpace(*in.Objective)
-			}
-			return nil
+			return ensurePlanMutable(plan)
 		})
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "plan_add_task", "Add a newly discovered implementation task to the durable plan. Use stable IDs and declare dependencies. Explain material scope expansion to the user.", func(ctx context.Context, in planAddTaskInput) (session.Plan, error) {
+	if err := addAuto(agent, "plan_add_task", "Do not add tasks to an approved implementation plan. The task breakdown is the user's approved baseline; a new task requires a separately approved plan amendment.", func(ctx context.Context, in planAddTaskInput) (session.Plan, error) {
+		return session.Plan{}, fmt.Errorf("the approved task breakdown is immutable; request user approval for a plan amendment before adding tasks")
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "plan_update_task", "Update only implementation progress notes on an approved task. Titles, descriptions, dependencies, and acceptance criteria are part of the approved baseline and cannot be changed silently.", func(ctx context.Context, in planUpdateTaskInput) (session.Plan, error) {
 		id, err := sessionID(ctx)
 		if err != nil {
 			return session.Plan{}, err
 		}
-		return r.plans.UpdatePlan(id, func(plan *session.Plan) error {
-			if err := ensurePlanMutable(plan); err != nil {
-				return err
-			}
-			taskID := strings.TrimSpace(in.ID)
-			if taskID == "" {
-				for sequence := 1; ; sequence++ {
-					candidate := fmt.Sprintf("task-%03d", sequence)
-					if findPlanTask(plan, candidate) == nil {
-						taskID = candidate
-						break
-					}
-				}
-			}
-			plan.Tasks = append(plan.Tasks, session.PlanTask{
-				ID: taskID, Title: in.Title, Description: in.Description,
-				AcceptanceCriteria: in.AcceptanceCriteria, DependsOn: in.DependsOn,
-				Status: session.TaskPending, CreatedAt: time.Now().UTC(),
-			})
-			return nil
-		})
-	}); err != nil {
-		return err
-	}
-	if err := addAuto(agent, "plan_update_task", "Update a task's description, title, progress notes, acceptance criteria or dependencies without changing its execution status.", func(ctx context.Context, in planUpdateTaskInput) (session.Plan, error) {
-		id, err := sessionID(ctx)
-		if err != nil {
-			return session.Plan{}, err
+		if in.Title != nil || in.Description != nil || in.AcceptanceCriteria != nil || in.DependsOn != nil {
+			return session.Plan{}, fmt.Errorf("approved task structure and acceptance criteria are immutable; request user approval for a plan amendment")
 		}
 		return r.plans.UpdatePlan(id, func(plan *session.Plan) error {
 			if err := ensurePlanMutable(plan); err != nil {
@@ -228,7 +262,7 @@ func (r *Registry) addPlanTools(agent *agentic.Agent) error {
 		if strings.TrimSpace(in.Verification) == "" {
 			return session.Plan{}, fmt.Errorf("verification evidence is required")
 		}
-		return r.plans.UpdatePlan(id, func(plan *session.Plan) error {
+		updated, err := r.plans.UpdatePlan(id, func(plan *session.Plan) error {
 			if plan.Status != session.PlanActive {
 				return fmt.Errorf("cannot complete a task while the plan is %s", plan.Status)
 			}
@@ -260,6 +294,15 @@ func (r *Registry) addPlanTools(agent *agentic.Agent) error {
 			}
 			return nil
 		})
+		if err != nil {
+			return session.Plan{}, err
+		}
+		if updated.Status == session.PlanCompleted {
+			if err := r.plans.CompletePlanningWorkflow(id); err != nil {
+				return session.Plan{}, err
+			}
+		}
+		return updated, nil
 	}); err != nil {
 		return err
 	}
@@ -313,7 +356,7 @@ func (r *Registry) addPlanTools(agent *agentic.Agent) error {
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "plan_record_decision", "Persist an architectural or implementation decision so it remains available after conversation compaction and recovery.", func(ctx context.Context, in planDecisionInput) (session.Plan, error) {
+	if err := addAuto(agent, "plan_record_decision", "Persist a non-material implementation decision or execution note. Do not use this to change an approved architectural recommendation or task scope; material changes require a user-approved plan amendment.", func(ctx context.Context, in planDecisionInput) (session.Plan, error) {
 		id, err := sessionID(ctx)
 		if err != nil {
 			return session.Plan{}, err
@@ -344,8 +387,8 @@ func (r *Registry) addPlanTools(agent *agentic.Agent) error {
 }
 
 func ensurePlanMutable(plan *session.Plan) error {
-	if plan.Status == session.PlanCompleted || plan.Status == session.PlanCancelled {
-		return fmt.Errorf("implementation plan is %s and is immutable", plan.Status)
+	if plan.Status != session.PlanActive {
+		return fmt.Errorf("implementation plan is %s; task and plan mutations require an approved active plan", plan.Status)
 	}
 	return nil
 }

@@ -46,6 +46,7 @@ func (m *Model) restoreSession(id string) error {
 
 	m.sessionID = id
 	m.plan = nil
+	m.workflow = nil
 	m.planOpen = false
 	m.planFocus = false
 	m.planDetails = false
@@ -96,11 +97,25 @@ func (m *Model) continuationPrompt() string {
 	if m.sessions == nil {
 		return prompt
 	}
+	if workflow, err := m.sessions.LoadPlanningWorkflow(m.sessionID); err == nil {
+		switch workflow.Stage {
+		case session.PlanningRecommendations:
+			prompt += "\nA durable recommendation-first planning workflow is active. Call planning_get. If a recommendation is pending, wait for the user's persisted decision; otherwise continue preparing one recommendation at a time. Do not create the final plan or implement anything before the recommendation stage is finalized."
+		case session.PlanningReadyForPlan:
+			prompt += "\nAll design recommendations have been reviewed. Call planning_get and construct the final implementation plan from accepted recommendations and feedback. The final plan must receive separate user approval before implementation."
+		case session.PlanningAwaitingPlanApproval:
+			prompt += "\nThe final implementation plan is awaiting user approval. Call planning_get and plan_get for context, then wait. Do not execute or modify files."
+		case session.PlanningExecution:
+			prompt += "\nThe final implementation plan has been approved. Call planning_get and plan_get, reconcile the in-progress task against the workspace and execution journal, and continue. If a material scope or architecture change is required, stop before making it, explain the deviation, and wait for explicit user direction."
+		}
+	}
 	if plan, err := m.sessions.LoadPlan(m.sessionID); err == nil {
 		if plan.Status == session.PlanActive {
 			prompt += "\nA durable implementation plan is active. Call plan_get, reconcile the in-progress task against the workspace and execution journal, and continue the existing plan. Do not recreate it or mark work complete without verification."
 		} else if plan.Status == session.PlanPaused {
 			prompt += "\nThe durable implementation plan is paused. Do not resume implementation until the user explicitly runs /plan resume. You may summarize its current state and wait."
+		} else if plan.Status == session.PlanAwaitingApproval {
+			prompt += "\nThe final implementation plan is awaiting explicit approval. Do not implement anything until the user accepts it."
 		}
 	}
 	transcript, err := m.sessions.LoadTranscript(m.sessionID)
@@ -167,6 +182,9 @@ func (m *Model) hasPreviousTask() bool {
 	}
 	if m.sessions == nil {
 		return false
+	}
+	if workflow, err := m.sessions.LoadPlanningWorkflow(m.sessionID); err == nil && workflow.Stage != session.PlanningCompleted && workflow.Stage != session.PlanningCancelled {
+		return true
 	}
 	if plan, err := m.sessions.LoadPlan(m.sessionID); err == nil && plan.Status == session.PlanActive {
 		for _, task := range plan.Tasks {

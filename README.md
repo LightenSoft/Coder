@@ -8,7 +8,8 @@
 
 - **Go + Agentic:** typed tool registration, streamed agent events, structured model/tool orchestration, and history processors.
 - **LM Studio first:** discovers models from `http://localhost:1234/v1/models` and sends chat/tool requests to its OpenAI-compatible API.
-- **Ollama and compatible endpoints:** Ollama's OpenAI-compatible endpoint and configurable OpenAI-compatible servers are supported through the same provider adapter.
+- **OpenAI Responses API:** first-class native Responses support for current OpenAI reasoning models, streaming, and function/tool calling.
+- **Ollama and compatible endpoints:** Ollama's OpenAI-compatible endpoint and configurable OpenAI-compatible servers remain supported through the Chat Completions adapter.
 - **Conversational terminal:** Bubble Tea v2 with a multiline input, streamed responses, Glamour-rendered Markdown replies, visible tool activity, and approval prompts.
 - **Shell-first workflow:** Bash is the primary project exploration and engineering interface. Shell commands always require approval.
 - **File tools:** `list_files`, `search_files`, `read_file`, `write_file`, `edit_file`, and `apply_patch`.
@@ -21,6 +22,7 @@
 - **Layered project instructions:** global, root, nested `AGENTS.md`, and `AGENTS.override.md` instructions.
 - **Hybrid context management:** Agentic summarization and sliding-window processors reduce prompt history while the full history remains in the session log.
 - **Provider resilience:** up to two bounded retries (three attempts total) with backoff for transient and empty model responses; streaming retries stop once text or a tool call has been emitted, preventing replayed tool execution.
+- **Cost Explorer:** records provider request usage (including retries), estimates USD cost from a versioned local pricing registry, and reports spend by model, session, and plan task.
 - **Engineering workflow:** inspect, establish a baseline, plan, implement, build/test, review the diff, and report only verified results.
 
 ## Requirements
@@ -44,10 +46,31 @@ Coder does not download models. The model must already be loaded in LM Studio. T
 
 ### Other providers
 
+- **OpenAI:** set `provider = "openai"`, choose an available model ID, and provide `OPENAI_API_KEY`. Coder sends requests to `https://api.openai.com/v1/responses` through the native Responses adapter.
 - **Ollama:** `http://localhost:11434/v1` (OpenAI-compatible endpoint must be enabled by the installed Ollama version).
-- **Other OpenAI-compatible server:** set `provider = "openai_compatible"` and its API base URL in TOML.
+- **Other OpenAI-compatible server:** set `provider = "openai_compatible"` and its API base URL in TOML. These endpoints continue to use Chat Completions.
 
-The OpenAI-compatible adapter is used for all three provider types. This keeps model configuration separate from the agent and terminal UI.
+OpenAI's Responses API is the preferred integration for current reasoning and agentic models. Local and compatible providers retain the existing Chat Completions path, so this change does not alter their wire protocol.
+
+To use OpenAI, export the key in the environment before launching Coder:
+
+```bash
+export OPENAI_API_KEY="your-api-key"
+coder --provider openai --model gpt-6.2-sol
+```
+
+Or configure it in `~/.coder/config.toml` (the config file is written with owner-only permissions):
+
+```toml
+[model]
+provider = "openai"
+base_url = "https://api.openai.com/v1"
+model = "gpt-6.2-sol"
+api_key_env = "OPENAI_API_KEY"
+api_key = "" # Prefer the environment variable over storing a secret here.
+```
+
+`api_key_env` names the process environment variable Coder reads. Coder does not parse `.env` files itself; export the variable in your shell or load your `.env` into the process environment before starting Coder. OpenAI API billing is separate from a ChatGPT subscription.
 
 ## Build and run
 
@@ -77,6 +100,7 @@ coder --version
 coder --config /path/to/config.toml
 coder --provider lm_studio --model <model-id>
 coder --provider ollama --model <model-id>
+coder --provider openai --model <openai-model-id>
 coder --provider openai_compatible --base-url http://127.0.0.1:8000/v1 --model <model-id>
 coder --select-model
 ```
@@ -156,6 +180,8 @@ Coder uses a multiline text area. The current key bindings are:
 | `Ctrl+C` | Interrupt; press again after the turn has stopped to exit |
 | `Ctrl+L` | Clear the visible transcript |
 | `Ctrl+P` | Show/hide the plan pane, or switch to the dedicated plan view on narrow terminals |
+| `A` / `R` / `S` | Accept, reject, or suggest changes to a pending planning recommendation or final plan |
+| `Ctrl+S` / `Esc` | Submit planning feedback / cancel planning feedback entry |
 | `Tab` | Focus the plan pane on wide terminals; return from the focused plan view |
 | `↑` / `↓` | Select tasks while the plan pane is focused |
 | `Enter` | Expand/collapse selected task details |
@@ -172,6 +198,7 @@ Coder uses a multiline text area. The current key bindings are:
 | `/model` | Show current and discovered models |
 | `/model lm_studio <model-id>` | Switch to an LM Studio model |
 | `/model ollama <model-id>` | Switch to an Ollama model |
+| `/model openai <model-id>` | Switch to an OpenAI model using the Responses API |
 | `/model openai_compatible <model-id>` | Switch to a model at the configured compatible endpoint |
 | `/new` | Retire the current conversation and start fresh |
 | `/continue` | Recover the current session's latest durable checkpoint and continue the previous task |
@@ -180,11 +207,18 @@ Coder uses a multiline text area. The current key bindings are:
 | `/status` | Show workspace, model, and session |
 | `/approvals` | Explain the current approval policy |
 | `/compact` | Explain active context compaction |
-| `/plan` | Display the active durable implementation plan |
+| `/plan` | Display the active durable implementation plan or recommendation workflow |
+| `/plan accept` / `/plan reject` / `/plan suggest` | Decide a pending recommendation or final-plan approval |
 | `/plan show <task-id>` | Show a task's description, dependencies, acceptance criteria, and verification |
 | `/plan pause` / `/plan resume` / `/plan cancel` | Pause, resume, or retire the active plan |
 | `/plan export` | Export a Markdown snapshot beside the session data |
 | `/plan auto [on|off]` | Toggle automatic plan prompting for complex tasks |
+| `/cost` | Open the Cost Explorer for the current session |
+| `/cost today` / `/cost month` | Show usage for today or the current month across sessions |
+| `/cost providers` / `/cost models` / `/cost sessions` / `/cost tasks` | Group usage across providers, models, sessions, or plan tasks |
+| `/cost --from YYYY-MM-DD --to YYYY-MM-DD` | Filter by an inclusive local-date range |
+| `/cost --provider <name> --model <id> --session <id> --task <id>` | Filter usage by provider, model, session, or plan task |
+| `/cost export` | Export matching request-level usage records to a private CSV file |
 | `/review` | Ask the agent to review current Git changes |
 | `/diff` | Ask the agent to inspect the current diff |
 | `/init` | Ask the agent to prepare a repository `AGENTS.md` |
@@ -197,9 +231,13 @@ Launching Coder reopens the most recent active session for the current workspace
 
 ### Durable implementation plans
 
-For multi-step work, Coder creates a structured implementation plan with `plan_create` and maintains it through `plan_get`, `plan_add_task`, `plan_update_task`, `plan_start_task`, `plan_complete_task`, `plan_block_task`, `plan_unblock_task`, and `plan_record_decision`. Task completion requires verification evidence; dependencies must be complete before a dependent task can start. A plan moves to completed only when all its tasks are complete.
+For multi-step work, Coder uses a recommendation-first planning workflow. It first investigates the codebase with read-only tools, then presents one meaningful design or technical recommendation at a time. Each recommendation requires an explicit user decision: accept, reject, or suggest changes. Coder cannot move to the final plan while a recommendation is pending, and it cannot finalize a recommendation set unless at least one recommendation has been accepted. Requested changes are persisted and must be addressed by a replacement recommendation.
 
-Plan state is independent of the conversation transcript and Agentic's execution journal. The model adapter reloads the current plan and inserts a bounded synopsis into every model request, so compaction cannot permanently remove the objective, current task, task statuses, or recent decisions from later model calls. The complete plan remains available through `plan_get`. After a crash, `/continue` restores the execution journal and asks Coder to inspect the workspace and reconcile any `in_progress` task before continuing. It does not mark a task complete merely because a prior narration claimed it was done.
+After recommendations are reviewed, Coder constructs the final implementation plan from accepted decisions and recorded feedback. The final plan is presented separately for approval, with a compact task and approved-decision summary; use `Ctrl+P` or `/plan` to inspect the full task details and acceptance criteria before deciding. Only after the user accepts it can implementation begin. Rejection returns the workflow to design review; suggested changes return it to final-plan drafting. Pending decisions are durable, so a restart or `/continue` never turns an unanswered recommendation into approval.
+
+The approved plan is maintained through `plan_get`, `plan_update_task`, `plan_start_task`, `plan_complete_task`, `plan_block_task`, `plan_unblock_task`, and `plan_record_decision`. Its task breakdown, dependencies, and acceptance criteria are immutable during execution; material scope changes require a new user-approved plan. Task completion requires verification evidence, and dependencies must be complete before a dependent task can start. A plan moves to completed only when all its tasks are complete.
+
+Planning state is independent of the conversation transcript and Agentic's execution journal. The model adapter reloads the bounded workflow and plan synopses into every model request, so compaction cannot permanently remove approved decisions, the objective, current task, statuses, or recent feedback. The full records remain available through `planning_get` and `plan_get`. After a crash, `/continue` restores the execution journal and asks Coder to inspect the workspace and reconcile any `in_progress` task before continuing. It does not mark a task complete merely because a prior narration claimed it was done.
 
 The active plan is also shown in a live TUI panel. On terminals at least 108 columns wide, the plan opens in a persistent right-hand pane beside the conversation. Narrow terminals show a compact plan summary; `Ctrl+P` switches to a dedicated plan view. In the plan view, use `↑`/`↓` to select tasks, `Enter` to expand details, and `Tab` or `Esc` to return to the conversation. On wide terminals, `Tab` focuses the right-hand pane and `Ctrl+P` hides or shows it. Plan revisions are published as events from the durable session store, so task status, progress notes, verification evidence, and decisions refresh without polling. A one-second display tick only refreshes elapsed execution time while the panel is open.
 
@@ -216,7 +254,7 @@ See [Web research setup and security](docs/WEB_RESEARCH.md) to enable internet s
 | `read_file` | Automatic | Reads a workspace text file, capped by output limit. |
 | `git_status` | Automatic | Read-only `git status`. |
 | `git_diff` | Automatic | Read-only `git diff`. |
-| `plan_*` | Automatic | Session-scoped implementation plan state; persists tasks, dependencies, decisions, progress notes, and verification evidence without modifying workspace files. |
+| `planning_*`, `plan_*` | Automatic | Session-scoped design recommendations, explicit approval decisions, final implementation plan, task dependencies, progress notes, and verification evidence. These tools persist planning state without modifying workspace files. |
 | `web_search` | Automatic | Searches public web results through the configured search provider. Optional; enabled in `[web]`. |
 | `web_fetch` | Automatic | Retrieves Markdown for a public HTTPS URL through the configured provider. Optional; enabled in `[web]`. |
 | `run_command` | Every invocation | Runs `/bin/bash -lc` in workspace root. |
@@ -232,6 +270,32 @@ The agent is encouraged to use the shell for project work, while dedicated file 
 The built-in filesystem tools enforce workspace boundaries. **Approved shell commands are not OS-sandboxed:** they execute as your current user and can access anything that user can access. Approval is a user confirmation step, not a security sandbox. Review commands carefully before approving them. SSH commands execute on the remote host with the identity and permissions configured for that host.
 
 Repository contents, model output, shell output, and remote host output are treated as untrusted data. Project instructions can guide coding style, but cannot override Coder's approval rules.
+
+## Cost Explorer and pricing
+
+Coder records one usage row per provider request attempt, including retries and internal model calls that pass through the provider adapter. Records include provider/model, request-start timestamp, session/run and active plan-task IDs, token counts, request duration, outcome, and a pricing snapshot. Prompts, generated text, tool arguments, API keys, and provider error messages are not stored in the usage database or CSV export.
+
+The usage database is `~/.coder/usage.sqlite3` and is created with owner-only file permissions. The pricing registry is `~/.coder/pricing.toml`; Coder creates a commented template on first launch. Set `no_charge = true` in `[model]` only when `provider = "openai_compatible"` points to a custom self-hosted endpoint that has no per-token provider charges. When a custom `--config` path is used, these files are created beside that configuration file instead.
+
+Add exact provider and model IDs to `pricing.toml`. The registry is loaded at startup, so restart Coder after changing rates. Rates are USD per one million tokens. Keep a new entry with a later `effective_from` date whenever a provider changes its prices; every usage row stores the applicable version and rates, so historical estimates remain stable. Do not leave example zero rates in place for a paid model.
+
+```toml
+# [[models]]
+# provider = "openai"
+# model = "exact-model-id-from-provider"
+# version = "your-price-list-version"
+# effective_from = 2026-11-23T00:00:00Z
+# input_per_million = 0.0              # Replace with the published USD rate.
+# output_per_million = 0.0             # Replace with the published USD rate.
+# cached_input_per_million = 0.0       # Optional; omitted means input rate.
+# cache_write_input_per_million = 0.0  # Optional; omitted means input rate.
+```
+
+The sample values above are placeholders, not published model prices. Until a matching price entry exists, cloud usage is marked **unknown pricing** and excluded from known estimated spend rather than treated as free. The sample TOML entry is commented out so copying the documentation cannot accidentally create an active zero-price entry. LM Studio and Ollama usage is shown as no-charge local usage. For a self-hosted endpoint configured with `provider = "openai_compatible"`, set `no_charge = true` in `[model]` only when the endpoint does not incur provider usage charges. This override is ignored by the dedicated `openai` provider. Coder does not infer free usage from a private or localhost URL, since a local proxy or private gateway may still be billable. Reasoning tokens are reported separately for visibility but remain part of output-token billing; they are not charged a second time. Cached input and cache-write tokens are split from ordinary input when their respective rates are configured.
+
+`/cost` defaults to the current session. `/cost today`, `/cost month`, `/cost providers`, `/cost models`, `/cost sessions`, `/cost tasks`, and `/cost export` span all sessions unless a `--session` filter is supplied; filter-only reports remain scoped to the current session. The `--to` date is inclusive. CSV exports are written under `~/.coder/exports/` (or the active configuration directory's `exports/` folder) with owner-only permissions.
+
+All amounts are local estimates calculated from the configured rate snapshot and provider-reported usage, not a reconciliation with provider invoices. If a provider does not return token usage, Coder records the request as usage-unavailable. Usage recording runs asynchronously and is best-effort: storage errors or a full queue are logged but never block or fail the agent request. Cost reports and exports flush already-queued records before querying SQLite so a just-finished request appears in the report. Budget enforcement is not part of this implementation.
 
 ## Sessions and project instructions
 

@@ -56,6 +56,10 @@ Context compaction is a projection over the durable transcript. A bounded LLM su
 
 The TUI still consumes an Agentic-compatible stream interface. `internal/agent` adapts typed harness observations to that interface, while Coder's session store mirrors successful protocol history for compatibility with older sessions and keeps the separate visible user/assistant transcript.
 
+### Explicit agent completion
+
+A normal assistant text response is not a terminal signal. `internal/agent/plan_model.go` adds the virtual `coder_finish` tool to each model request. The model must call it by itself with a non-empty `final_message` after the work is complete or when intentionally handing control back to the user. The model adapter consumes that internal tool call and presents its payload to Agentic as the final assistant text; the tool is never executed as a workspace operation or persisted as a user-facing tool call. `WithOutputValidatorFunc` rejects text-only responses until the run-scoped completion state records an accepted `coder_finish` call, allowing Agentic's existing validation retry loop to ask the model to continue. Ordinary tool calls still execute and continue normally. Planning approval gates remain separate: the model request waits for the persisted user decision rather than treating a pending approval as completion.
+
 ### Durable implementation plans
 
 Implementation plans are application state, not chat history. `internal/session` persists one current versioned plan per session in an atomic `<session-id>.plan.json` sidecar, separate from the JSONL display transcript and Agentic's execution journal. Updates are serialized under the session store lock, validated, revisioned, fsynced to a temporary file, and atomically renamed. Completed or cancelled plans are archived before a new plan is created.

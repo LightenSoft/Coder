@@ -15,6 +15,7 @@ import (
 	"github.com/ubpat16/coder/internal/observability"
 	"github.com/ubpat16/coder/internal/session"
 	"github.com/ubpat16/coder/internal/tools"
+	"github.com/ubpat16/coder/internal/usage"
 	"github.com/ubpat16/coder/internal/workspace"
 )
 
@@ -27,8 +28,8 @@ type Engine struct {
 	telemetry   *observability.Provider
 }
 
-func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, activityBroker *activity.Broker, harnessDirectory string, sessions *session.Store, telemetry *observability.Provider) (*Engine, error) {
-	llm, err := model.Connect(cfg.Model)
+func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, activityBroker *activity.Broker, harnessDirectory string, sessions *session.Store, telemetry *observability.Provider, captures ...usage.Capture) (*Engine, error) {
+	llm, err := model.Connect(cfg.Model, captures...)
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +51,7 @@ func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, act
 		agentic.WithMaxIterations(cfg.Agent.MaxIterations),
 		agentic.WithAgentIdentity(agentic.AgentIdentity{Name: cfg.Agent.Name, Description: "Local-first software engineering agent", Version: "0.1.0"}),
 		agentic.WithInstrumentation(instrumentation),
+		agentic.WithOutputValidatorFunc(validateCompletionSignal),
 	)
 	registry := tools.NewRegistry(w, cfg, broker, sessions)
 	if err := registry.Register(runner, cfg.SSH.Enabled); err != nil {
@@ -63,9 +65,13 @@ func buildSystemPrompt(root, extra string, cfg config.Config) string {
 
 Operating principles:
 - Never dump whole files, directories, or the repository into context. Read the smallest slice of code that answers your current question, then expand only along the call graph.
-- Treat the durable implementation plan as application state, not as conversation history. For multi-step work, call plan_get first; if no plan exists, create one with plan_create before implementation. Never recreate a non-terminal plan.
-- Keep the plan current: call plan_start_task before beginning a task, plan_complete_task only after verifying its acceptance criteria, and plan_block_task when progress cannot safely continue. Record durable architectural choices with plan_record_decision.
-- The current plan synopsis is refreshed into every model request. After compaction or recovery, call plan_get for full task details. If a task is already in_progress after recovery, inspect the workspace and execution outcomes, then continue that task instead of starting it again.
+- Treat the durable planning workflow, final implementation plan, and execution journal as application state, not conversation history. For new multi-step work, inspect the relevant codebase, call planning_start, and use planning_propose_recommendation to present one meaningful design/technical recommendation at a time. Never approve a recommendation yourself; the user must explicitly accept, reject, or request changes in the TUI. Wait for each decision before proposing another recommendation.
+- A rejected recommendation is not an accepted design decision. When the user requests changes, incorporate the feedback and submit a replacement with replaces_id. After every recommendation has been reviewed, call planning_finalize_recommendations. Build the final task plan only from accepted recommendations and recorded user feedback, then call plan_create.
+- The final plan is a separate approval gate. Do not start tasks, execute commands, or modify workspace files until the user explicitly accepts the final plan. The application enforces this gate for workspace-changing tools and blocks the next model request while a decision is pending.
+- After the final plan is approved, call plan_start_task before beginning a task, plan_complete_task only after verifying its acceptance criteria, and plan_block_task when progress cannot safely continue. Record durable architectural choices with plan_record_decision.
+- The planning workflow and current plan synopsis are refreshed into every model request. After compaction or recovery, call planning_get and plan_get for full details. If a task is already in_progress after recovery, inspect the workspace and execution outcomes, then continue that task instead of starting it again.
+- A Coder run is complete only when you call coder_finish with a concise, non-empty final_message. Plain assistant text without this signal is treated as progress and cannot finish the run. Use normal tools while work remains; never say you are about to inspect, test, implement, or present something and then stop. Call coder_finish only after those actions actually happened. Do not combine coder_finish with other tool calls. Planning approval gates are application-managed; do not try to finish while the runtime is waiting for a user's persisted decision.
+- Once the final plan is approved, do not silently alter its architecture, scope, task breakdown, or dependencies. If an important discovery requires a material amendment, stop before making that change, explain the required deviation to the user, and wait for explicit direction. Do not try to bypass the approval baseline with plan mutation tools.
 - Never mark work complete based only on narration or intention. Include concrete verification commands/results and changed files when completing a task. Do not silently change the user's objective or materially expand scope.
 - Form a hypothesis before searching; confirm it with one targeted command instead of broad exploration.
 - Prefer one precise ripgrep plus one narrow read over opening many files.

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	agentic "github.com/regularkevvv/agentic"
+	"github.com/ubpat16/coder/internal/usage"
 )
 
 type fakeModel struct {
@@ -388,6 +390,7 @@ func TestRetryableProviderErrorClassification(t *testing.T) {
 		{"provider returned status 503", true},
 		{"Error code: 429 - rate limit exceeded", true},
 		{"request timed out", true},
+		{"openai responses stream: unexpected end of JSON input", true},
 		{"provider returned status 401: unauthorized", false},
 		{"400 Bad Request: No models loaded. Please load a model in the developer page", false},
 		{"invalid_request_error: no models loaded", false},
@@ -399,5 +402,100 @@ func TestRetryableProviderErrorClassification(t *testing.T) {
 				t.Fatalf("retryableProviderError() = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+type memoryUsageRecorder struct {
+	mu      sync.Mutex
+	records []usage.Record
+}
+
+func (r *memoryUsageRecorder) Record(_ context.Context, record usage.Record) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.records = append(r.records, record)
+	return nil
+}
+
+func (r *memoryUsageRecorder) snapshot() []usage.Record {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]usage.Record(nil), r.records...)
+}
+
+func TestReliableModelCapturesEachRetryAttempt(t *testing.T) {
+	inner := &fakeModel{responses: []*agentic.ChatResponse{
+		{
+			Message:      agentic.NewTextMessage(agentic.RoleAssistant, "partial"),
+			Usage:        agentic.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, ReasoningTokens: 10},
+			FinishReason: agentic.FinishReasonError,
+		},
+		{
+			Message: agentic.NewTextMessage(agentic.RoleAssistant, "complete"),
+			Usage:   agentic.Usage{PromptTokens: 200, CompletionTokens: 40, TotalTokens: 240},
+		},
+	}}
+	recorder := &memoryUsageRecorder{}
+	model := &reliableModel{
+		inner: inner, provider: "openai",
+		capture: usage.Capture{Recorder: recorder},
+	}
+	request := &agentic.ChatRequest{Model: "gpt-test", Messages: []agentic.Message{agentic.NewTextMessage(agentic.RoleUser, "hello")}}
+	if _, err := model.Request(context.Background(), request); err != nil {
+		t.Fatalf("Request() error = %v", err)
+	}
+
+	records := recorder.snapshot()
+	if len(records) != 2 {
+		t.Fatalf("captured records = %d, want 2: %#v", len(records), records)
+	}
+	if records[0].Attempt != 1 || records[0].Succeeded || records[0].InputTokens != 100 || records[0].ReasoningTokens != 10 {
+		t.Fatalf("first attempt usage = %#v", records[0])
+	}
+	if records[1].Attempt != 2 || !records[1].Succeeded || records[1].InputTokens != 200 || records[1].OutputTokens != 40 {
+		t.Fatalf("second attempt usage = %#v", records[1])
+	}
+}
+
+func TestReliableStreamingModelCapturesUsageOnEachAttempt(t *testing.T) {
+	firstUsage := &agentic.Usage{PromptTokens: 50, CompletionTokens: 5, TotalTokens: 55}
+	secondUsage := &agentic.Usage{PromptTokens: 80, CompletionTokens: 15, TotalTokens: 95, ReasoningTokens: 7}
+	inner := &fakeStreamModel{
+		fakeModel: &fakeModel{},
+		streams: []streamAttempt{
+			{events: []agentic.StreamEvent{{Type: agentic.StreamEventError, Error: errors.New("unexpected end of JSON input"), Usage: firstUsage}}},
+			{events: []agentic.StreamEvent{
+				{Type: agentic.StreamEventTextDelta, Delta: "done"},
+				{Type: agentic.StreamEventDone, FinishReason: agentic.FinishReasonStop, Usage: secondUsage},
+			}},
+		},
+	}
+	recorder := &memoryUsageRecorder{}
+	reliable := &reliableModel{
+		inner: inner, provider: "openai",
+		capture: usage.Capture{Recorder: recorder},
+	}
+	model := &reliableStreamingModel{reliableModel: reliable, inner: inner}
+	stream, err := model.RequestStream(context.Background(), &agentic.ChatRequest{
+		Model: "gpt-test", Messages: []agentic.Message{agentic.NewTextMessage(agentic.RoleUser, "hello")},
+	})
+	if err != nil {
+		t.Fatalf("RequestStream() error = %v", err)
+	}
+	for event := range stream.Events {
+		if event.Type == agentic.StreamEventError {
+			t.Fatalf("stream error = %v", event.Error)
+		}
+	}
+
+	records := recorder.snapshot()
+	if len(records) != 2 {
+		t.Fatalf("captured records = %d, want 2: %#v", len(records), records)
+	}
+	if records[0].Attempt != 1 || records[0].Succeeded || records[0].InputTokens != 50 {
+		t.Fatalf("first stream attempt usage = %#v", records[0])
+	}
+	if records[1].Attempt != 2 || !records[1].Succeeded || records[1].InputTokens != 80 || records[1].ReasoningTokens != 7 {
+		t.Fatalf("second stream attempt usage = %#v", records[1])
 	}
 }

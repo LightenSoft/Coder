@@ -170,3 +170,23 @@ func TestValidateWebConfigBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateModelAPIKeyEnvironmentName(t *testing.T) {
+	cfg := Default()
+	cfg.Model.APIKeyEnv = "CODER_OPENAI_KEY_1"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid model.api_key_env rejected: %v", err)
+	}
+	cfg.Model.APIKeyEnv = "OPENAI-KEY"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("invalid model.api_key_env accepted")
+	}
+}
+
+func TestValidateOpenAIProvider(t *testing.T) {
+	cfg := Default()
+	cfg.Model.Provider = "openai"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("openai provider rejected: %v", err)
+	}
+}

@@ -4,9 +4,11 @@ package session
 // committed. Consumers should reload the plan from Store instead of treating
 // events as a second source of truth.
 type PlanEvent struct {
-	SessionID string
-	Revision  int
-	Status    PlanStatus
+	SessionID        string
+	Revision         int
+	Status           PlanStatus
+	WorkflowRevision int
+	WorkflowStage    PlanningStage
 }
 
 // SubscribePlanEvents registers a buffered subscription. If several updates
@@ -43,6 +45,30 @@ func (s *Store) publishPlanEvent(sessionID string, plan Plan) {
 		case subscriber <- event:
 		default:
 			// Replace a stale event with the latest committed revision.
+			select {
+			case <-subscriber:
+			default:
+			}
+			select {
+			case subscriber <- event:
+			default:
+			}
+		}
+	}
+}
+
+func (s *Store) publishPlanningEvent(sessionID string, workflow PlanningWorkflow) {
+	event := PlanEvent{
+		SessionID:        sessionID,
+		WorkflowRevision: workflow.Revision,
+		WorkflowStage:    workflow.Stage,
+	}
+	s.planEventMu.Lock()
+	defer s.planEventMu.Unlock()
+	for _, subscriber := range s.planSubs {
+		select {
+		case subscriber <- event:
+		default:
 			select {
 			case <-subscriber:
 			default:

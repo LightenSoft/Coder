@@ -22,7 +22,7 @@ func run(args []string) error {
 	flags := flag.NewFlagSet("coder", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	configPath := flags.String("config", "", "path to TOML configuration file")
-	provider := flags.String("provider", "", "model provider: lm_studio, ollama, or openai_compatible")
+	provider := flags.String("provider", "", "model provider: lm_studio, ollama, openai, or openai_compatible")
 	modelID := flags.String("model", "", "model ID to use")
 	baseURL := flags.String("base-url", "", "OpenAI-compatible API base URL")
 	selectModel := flags.Bool("select-model", false, "run interactive local model discovery and selection")

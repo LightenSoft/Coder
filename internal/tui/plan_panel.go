@@ -28,7 +28,7 @@ func planClockTick() tea.Cmd {
 }
 
 func (m *Model) ensurePlanClock() tea.Cmd {
-	if m.plan == nil || !m.planOpen || !m.busy || m.planClockRunning {
+	if !m.hasPlanPanel() || !m.planOpen || !m.busy || m.planClockRunning {
 		return nil
 	}
 	m.planClockRunning = true
@@ -38,6 +38,7 @@ func (m *Model) ensurePlanClock() tea.Cmd {
 func (m *Model) reloadPlanFromStore() {
 	if m.sessions == nil || m.sessionID == "" {
 		m.plan = nil
+		m.workflow = nil
 		m.planOpen = false
 		m.planFocus = false
 		m.refreshPlanViewport()
@@ -47,26 +48,48 @@ func (m *Model) reloadPlanFromStore() {
 	if m.plan != nil {
 		previousPlanID = m.plan.ID
 	}
-	plan, err := m.sessions.LoadPlan(m.sessionID)
-	if err != nil {
-		if !errors.Is(err, session.ErrPlanNotFound) {
-			m.addLog(m.theme.warning.Render("Could not load implementation plan: ") + err.Error())
-		}
-		m.plan = nil
+
+	workflow, workflowErr := m.sessions.LoadPlanningWorkflow(m.sessionID)
+	if workflowErr != nil && !errors.Is(workflowErr, session.ErrPlanningNotFound) {
+		m.addLog(m.theme.warning.Render("Could not load planning workflow: ") + workflowErr.Error())
+		m.workflow = nil
+	} else {
+		m.workflow = workflow
+	}
+
+	plan, planErr := m.sessions.LoadPlan(m.sessionID)
+	if planErr != nil && !errors.Is(planErr, session.ErrPlanNotFound) {
+		m.addLog(m.theme.warning.Render("Could not load implementation plan: ") + planErr.Error())
+	}
+	if errors.Is(planErr, session.ErrPlanNotFound) {
+		plan = nil
+	}
+	m.plan = plan
+	if !m.hasPlanPanel() {
 		m.planOpen = false
 		m.planFocus = false
 		m.planCursor = 0
 		m.planCursorTouched = false
+		m.planSelectedTaskID = ""
 		m.refreshPlanViewport()
 		return
 	}
-	m.plan = plan
-	if previousPlanID != plan.ID {
+
+	if previousPlanID != "" && (plan == nil || previousPlanID != plan.ID) {
 		m.planCursorTouched = false
 		m.planSelectedTaskID = ""
-		if plan.Status == session.PlanActive || plan.Status == session.PlanPaused {
-			m.planOpen = true
-		}
+	}
+	if workflow != nil {
+		m.planOpen = workflow.Stage != session.PlanningCompleted && workflow.Stage != session.PlanningCancelled || m.planOpen
+	}
+	if plan != nil && (plan.Status == session.PlanActive || plan.Status == session.PlanPaused || plan.Status == session.PlanAwaitingApproval) {
+		m.planOpen = true
+	}
+	if plan == nil || len(plan.Tasks) == 0 {
+		m.planCursor = 0
+		m.planSelectedTaskID = ""
+		m.refreshPlanViewport()
+		return
 	}
 	if m.planCursorTouched && m.planSelectedTaskID != "" {
 		found := false
@@ -84,17 +107,13 @@ func (m *Model) reloadPlanFromStore() {
 	if !m.planCursorTouched {
 		m.planCursor = preferredPlanTask(plan)
 	}
-	if m.planCursor >= len(plan.Tasks) {
-		m.planCursor = max(0, len(plan.Tasks)-1)
-	}
-	if m.planCursor < 0 {
-		m.planCursor = 0
-	}
-	m.planSelectedTaskID = ""
-	if len(plan.Tasks) > 0 {
-		m.planSelectedTaskID = plan.Tasks[m.planCursor].ID
-	}
+	m.planCursor = max(0, min(m.planCursor, len(plan.Tasks)-1))
+	m.planSelectedTaskID = plan.Tasks[m.planCursor].ID
 	m.refreshPlanViewport()
+}
+
+func (m *Model) hasPlanPanel() bool {
+	return m.plan != nil || m.workflow != nil
 }
 
 func (m *Model) planNarrowMode() bool {
@@ -102,7 +121,7 @@ func (m *Model) planNarrowMode() bool {
 }
 
 func (m *Model) planVisibleInSplit() bool {
-	return m.plan != nil && m.planOpen && !m.planNarrowMode()
+	return m.hasPlanPanel() && m.planOpen && !m.planNarrowMode()
 }
 
 func (m *Model) planPanelWidth() int {
@@ -110,8 +129,18 @@ func (m *Model) planPanelWidth() int {
 }
 
 func (m *Model) planSummaryView() string {
-	if m.plan == nil {
+	if !m.hasPlanPanel() {
 		return ""
+	}
+	if m.plan == nil {
+		objective := "Planning"
+		stage := ""
+		if m.workflow != nil {
+			objective = m.workflow.Objective
+			stage = " [" + string(m.workflow.Stage) + "]"
+		}
+		text := fmt.Sprintf("%s%s · Ctrl+P view", truncatePlanText(objective, max(4, m.width-28)), stage)
+		return lipgloss.NewStyle().Width(max(1, m.width)).Foreground(lipgloss.Color("245")).Render(text)
 	}
 	completed, total, _ := planTaskCounts(m.plan)
 	status := ""
@@ -123,14 +152,61 @@ func (m *Model) planSummaryView() string {
 }
 
 func (m *Model) refreshPlanViewport() {
-	if m.plan == nil {
-		m.planViewport.SetContent(m.theme.muted.Render("No implementation plan for this session."))
+	if !m.hasPlanPanel() {
+		m.planViewport.SetContent(m.theme.muted.Render("No planning workflow or implementation plan for this session."))
 		return
 	}
 	width := max(18, m.planViewport.Width())
 	var lines []string
+	if m.workflow != nil {
+		lines = append(lines,
+			m.theme.assistant.Render("DESIGN & PLANNING"),
+			m.theme.muted.Render(string(m.workflow.Stage)+"  ·  revision "+fmt.Sprint(m.workflow.Revision)),
+			lipgloss.NewStyle().Width(width).Render(m.workflow.Objective),
+		)
+		if pending := m.pendingPlanningRecommendation(); pending != nil {
+			lines = append(lines, "", m.theme.warning.Render("AWAITING YOUR DECISION"), m.theme.assistant.Render(pending.Topic+" · "+pending.Title), lipgloss.NewStyle().Width(width).Render(pending.Proposal))
+		}
+		if len(m.workflow.Recommendations) > 0 {
+			lines = append(lines, "", m.theme.assistant.Render("RECOMMENDATIONS"))
+			for _, recommendation := range m.workflow.Recommendations {
+				marker, style := "○", m.theme.muted
+				switch recommendation.Status {
+				case session.RecommendationAccepted:
+					marker, style = "✓", m.theme.activityOK
+				case session.RecommendationPending:
+					marker, style = "●", m.theme.activityRun
+				case session.RecommendationRejected:
+					marker, style = "×", m.theme.error
+				case session.RecommendationChangesRequested:
+					marker, style = "↻", m.theme.warning
+				case session.RecommendationSuperseded:
+					marker, style = "↪", m.theme.muted
+				}
+				lines = append(lines, lipgloss.NewStyle().Width(width).Render(style.Render(marker)+" "+recommendation.Topic+" · "+recommendation.Title+" ["+string(recommendation.Status)+"]"))
+				if recommendation.Status == session.RecommendationPending {
+					lines = append(lines, lipgloss.NewStyle().Width(width).Render("  "+recommendation.Proposal))
+				}
+				if recommendation.Feedback != "" {
+					lines = append(lines, lipgloss.NewStyle().Width(width).Foreground(lipgloss.Color("245")).Render("  Feedback: "+recommendation.Feedback))
+				}
+			}
+		}
+		if m.workflow.PlanFeedback != "" {
+			lines = append(lines, "", m.theme.warning.Render("FINAL-PLAN FEEDBACK"), lipgloss.NewStyle().Width(width).Render(m.workflow.PlanFeedback))
+		}
+		lines = append(lines, "")
+	}
+
+	if m.plan == nil {
+		lines = append(lines, m.theme.muted.Render("The final implementation plan has not been drafted yet."))
+		lines = append(lines, "", m.planLiveStatusLine(), m.theme.muted.Render("Ctrl+P hide  ·  /plan show"))
+		m.planViewport.SetContent(strings.Join(lines, "\n"))
+		return
+	}
+
 	lines = append(lines,
-		m.theme.assistant.Render("IMPLEMENTATION PLAN"),
+		m.theme.assistant.Render("FINAL IMPLEMENTATION PLAN"),
 		m.theme.muted.Render(string(m.plan.Status)+"  ·  revision "+fmt.Sprint(m.plan.Revision)),
 		lipgloss.NewStyle().Width(width).Render(m.plan.Title),
 		lipgloss.NewStyle().Width(width).Foreground(lipgloss.Color("245")).Render(m.plan.Objective),
@@ -212,8 +288,8 @@ func (m *Model) refreshPlanViewport() {
 	}
 
 	if len(m.plan.Decisions) > 0 && !m.planDetails {
-		lines = append(lines, "", m.theme.assistant.Render("RECENT DECISIONS"))
-		start := max(0, len(m.plan.Decisions)-2)
+		lines = append(lines, "", m.theme.assistant.Render("APPROVED DESIGN DECISIONS"))
+		start := max(0, len(m.plan.Decisions)-3)
 		for _, decision := range m.plan.Decisions[start:] {
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render("• "+decision.Decision))
 		}
@@ -226,6 +302,21 @@ func (m *Model) planLiveStatusLine() string {
 	switch {
 	case m.recovering:
 		return m.theme.warning.Render("◷ Recovering durable checkpoint…")
+	case m.hasPlanningDecision():
+		if m.pendingPlanningRecommendation() != nil {
+			return m.theme.warning.Render("◷ Waiting for recommendation decision")
+		}
+		return m.theme.warning.Render("◷ Waiting for final-plan approval")
+	case m.workflow != nil && m.workflow.Stage == session.PlanningRecommendations:
+		return m.theme.activityRun.Render("● Reviewing design recommendations")
+	case m.workflow != nil && m.workflow.Stage == session.PlanningReadyForPlan:
+		return m.theme.activityRun.Render("● Preparing final implementation plan")
+	case m.workflow != nil && m.workflow.Stage == session.PlanningExecution && m.busy:
+		elapsed := ""
+		if !m.started.IsZero() {
+			elapsed = " · " + time.Since(m.started).Round(time.Second).String()
+		}
+		return m.theme.activityRun.Render("● Executing approved plan" + elapsed)
 	case m.pending != nil:
 		return m.theme.warning.Render("◷ Waiting for tool approval")
 	case m.busy:
@@ -234,12 +325,16 @@ func (m *Model) planLiveStatusLine() string {
 			elapsed = " · " + time.Since(m.started).Round(time.Second).String()
 		}
 		return m.theme.activityRun.Render("● Agent running" + elapsed)
-	case m.plan.Status == session.PlanPaused:
+	case m.workflow != nil && m.workflow.Stage == session.PlanningCompleted:
+		return m.theme.activityOK.Render("✓ Planning workflow completed")
+	case m.workflow != nil && m.workflow.Stage == session.PlanningCancelled:
+		return m.theme.muted.Render("⊘ Planning workflow cancelled")
+	case m.plan != nil && m.plan.Status == session.PlanPaused:
 		return m.theme.warning.Render("Ⅱ Plan paused")
-	case m.plan.Status == session.PlanCompleted:
+	case m.plan != nil && m.plan.Status == session.PlanCompleted:
 		return m.theme.activityOK.Render("✓ Plan completed")
-	case m.plan.Status == session.PlanCancelled:
-		return m.theme.muted.Render("⊘ Plan cancelled")
+	case m.plan != nil && (m.plan.Status == session.PlanCancelled || m.plan.Status == session.PlanRejected):
+		return m.theme.muted.Render("⊘ Plan not active")
 	default:
 		return m.theme.muted.Render("○ Agent idle")
 	}
@@ -256,7 +351,7 @@ func (m *Model) currentToolActivity() *ToolActivity {
 }
 
 func (m *Model) handlePlanKey(key string) bool {
-	if m.plan == nil {
+	if !m.hasPlanPanel() {
 		return false
 	}
 	if key == "ctrl+p" {

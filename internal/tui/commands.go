@@ -3,11 +3,15 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	agentic "github.com/regularkevvv/agentic"
 	"github.com/ubpat16/coder/internal/session"
+	"github.com/ubpat16/coder/internal/usage"
 )
 
 func (m *Model) handleCommand(line string) tea.Cmd {
@@ -19,7 +23,7 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	args := parts[1:]
 	switch command {
 	case "help":
-		m.addLog("Commands: /help /model /new /continue /resume <id> /sessions /status /approvals /activity /compact /plan [show <task-id>|pause|resume|cancel|export|auto [on|off]] /review /diff /init /config /clear /exit")
+		m.addLog("Commands: /help /model /new /continue /resume <id> /sessions /status /approvals /activity /compact /cost [today|month|providers|models|sessions|tasks|export] [filters] /plan [show <task-id>|accept|reject|suggest|pause|resume|cancel|export|auto [on|off]] /review /diff /init /config /clear /exit")
 	case "status":
 		m.addLog(fmt.Sprintf("Workspace: %s | Model: %s/%s | Session: %s | Iterations: configured in TOML", m.workspace, m.provider, m.modelName, m.sessionID))
 	case "approvals":
@@ -43,13 +47,13 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 		}
 		m.addLog("Active model: " + m.provider + " / " + m.modelName)
 		if len(m.available) == 0 {
-			m.addLog("No local models discovered. Start LM Studio's local server or Ollama, then restart Coder.")
+			m.addLog("No local models discovered. Start LM Studio or Ollama, or switch directly with /model openai <model-id>.")
 		} else {
 			m.addLog("Discovered models:")
 			for _, item := range m.available {
 				m.addLog("  " + item)
 			}
-			m.addLog("Switch with /model lm_studio <model-id> or /model ollama <model-id>.")
+			m.addLog("Switch with /model lm_studio <model-id>, /model ollama <model-id>, or /model openai <model-id>.")
 		}
 	case "new":
 		if m.busy || m.recovering || m.pending != nil || len(m.approvalQueue) > 0 {
@@ -136,6 +140,8 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 		m.addLog("Hybrid context compaction is enabled. Older messages are summarized by Agentic when the conversation grows; the complete transcript remains in JSONL.")
 	case "plan":
 		return m.handlePlanCommand(args)
+	case "cost":
+		return m.handleCostCommand(args)
 	case "review":
 		return m.submit("Review the current workspace changes. Inspect git status and the diff, then report actionable issues with file and line references. Do not change files.")
 	case "diff":
@@ -201,6 +207,27 @@ func (m *Model) handlePlanCommand(args []string) tea.Cmd {
 			taskID = args[1]
 		}
 		return m.showPlan(taskID)
+	case "accept":
+		if len(args) != 1 || !m.hasPlanningDecision() {
+			m.addLog("There is no pending planning decision to accept.")
+			return nil
+		}
+		m.applyPlanningDecision(session.PlanningAccept, "")
+		return nil
+	case "reject":
+		if len(args) != 1 || !m.hasPlanningDecision() {
+			m.addLog("There is no pending planning decision to reject.")
+			return nil
+		}
+		m.applyPlanningDecision(session.PlanningReject, "")
+		return nil
+	case "suggest":
+		if len(args) != 1 || !m.hasPlanningDecision() {
+			m.addLog("There is no pending planning decision to suggest changes for.")
+			return nil
+		}
+		m.beginPlanningFeedback()
+		return nil
 	case "pause", "resume", "cancel":
 		if len(args) != 1 {
 			m.addLog("Usage: /plan pause | /plan resume | /plan cancel")
@@ -269,27 +296,47 @@ func (m *Model) handlePlanCommand(args []string) tea.Cmd {
 		m.addLog(fmt.Sprintf("Automatic planning prompt: %t", m.planning))
 		return nil
 	default:
-		m.addLog("Usage: /plan [show <task-id>|pause|resume|cancel|export|auto [on|off]]")
+		m.addLog("Usage: /plan [show <task-id>|accept|reject|suggest|pause|resume|cancel|export|auto [on|off]]")
 		return nil
 	}
 }
 
 func (m *Model) showPlan(taskID string) tea.Cmd {
 	if m.sessions == nil {
-		m.addLog("Implementation plan storage is unavailable.")
+		m.addLog("Planning storage is unavailable.")
 		return nil
 	}
-	plan, err := m.sessions.LoadPlan(m.sessionID)
-	if err != nil {
-		if errors.Is(err, session.ErrPlanNotFound) {
-			m.addLog("No implementation plan exists for this session. Ask Coder to create one for multi-step work.")
-		} else {
-			m.addLog(m.theme.warning.Render("Could not load implementation plan: ") + err.Error())
+	workflow, workflowErr := m.sessions.LoadPlanningWorkflow(m.sessionID)
+	if workflowErr != nil && !errors.Is(workflowErr, session.ErrPlanningNotFound) {
+		m.addLog(m.theme.warning.Render("Could not load planning workflow: ") + workflowErr.Error())
+		return nil
+	}
+	plan, planErr := m.sessions.LoadPlan(m.sessionID)
+	if planErr != nil && !errors.Is(planErr, session.ErrPlanNotFound) {
+		m.addLog(m.theme.warning.Render("Could not load implementation plan: ") + planErr.Error())
+		return nil
+	}
+	if errors.Is(planErr, session.ErrPlanNotFound) {
+		plan = nil
+	}
+	m.workflow, m.plan = workflow, plan
+	if !m.hasPlanPanel() {
+		m.addLog("No planning workflow or implementation plan exists for this session. Ask Coder to start planning for a multi-step task.")
+		return nil
+	}
+	m.planOpen = true
+	if plan == nil {
+		m.refreshPlanViewport()
+		m.resizeConversation()
+		m.addLog(fmt.Sprintf("Planning workflow: %s | %s | revision %d", workflow.Stage, workflow.Objective, workflow.Revision))
+		for _, recommendation := range workflow.Recommendations {
+			m.addLog(fmt.Sprintf("  %s  %s  [%s]", recommendation.ID, recommendation.Title, recommendation.Status))
+		}
+		if m.hasPlanningDecision() {
+			m.addLog("Decision required: [A] accept · [R] reject · [S] suggest changes")
 		}
 		return nil
 	}
-	m.plan = plan
-	m.planOpen = true
 
 	if taskID != "" {
 		for index, task := range plan.Tasks {
@@ -365,4 +412,140 @@ func (m *Model) showPlan(taskID string) tea.Cmd {
 	}
 	m.addLog("Use /plan show <task-id> for task details, /plan pause/resume to control execution, /plan cancel to retire this plan, or /plan export for a Markdown snapshot.")
 	return nil
+}
+
+func (m *Model) handleCostCommand(args []string) tea.Cmd {
+	if m.costService == nil {
+		m.addLog(m.theme.warning.Render("Cost tracking is unavailable. Check the usage database beside the active config and the application logs."))
+		return nil
+	}
+
+	filter := usage.Filter{}
+	dimension := "model"
+	globalScope := false
+	export := false
+	sessionSpecified := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "today":
+			now := time.Now().In(time.Local)
+			filter.From = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+			globalScope = true
+		case "month":
+			now := time.Now().In(time.Local)
+			filter.From = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local)
+			globalScope = true
+		case "providers":
+			dimension, globalScope = "provider", true
+		case "models":
+			dimension, globalScope = "model", true
+		case "sessions":
+			dimension, globalScope = "session", true
+		case "tasks":
+			dimension, globalScope = "task", true
+		case "export":
+			export, globalScope = true, true
+		default:
+			name, value, hasValue := strings.Cut(arg, "=")
+			if !strings.HasPrefix(name, "--") {
+				m.addLog("Usage: /cost [today|month|providers|models|sessions|tasks|export] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--provider name] [--model id] [--session id] [--task id]")
+				return nil
+			}
+			if !hasValue {
+				if i+1 >= len(args) {
+					m.addLog("Missing value for " + name)
+					return nil
+				}
+				i++
+				value = args[i]
+			}
+			value = strings.TrimSpace(value)
+			if value == "" {
+				m.addLog("A non-empty value is required for " + name + ".")
+				return nil
+			}
+			switch name {
+			case "--from":
+				date, err := time.ParseInLocation("2006-01-02", value, time.Local)
+				if err != nil {
+					m.addLog("Invalid --from date; use YYYY-MM-DD.")
+					return nil
+				}
+				filter.From = date
+				globalScope = true
+			case "--to":
+				date, err := time.ParseInLocation("2006-01-02", value, time.Local)
+				if err != nil {
+					m.addLog("Invalid --to date; use YYYY-MM-DD.")
+					return nil
+				}
+				filter.Until = date.AddDate(0, 0, 1)
+				globalScope = true
+			case "--provider":
+				filter.Provider = value
+			case "--model":
+				filter.Model = value
+			case "--session":
+				filter.SessionID, sessionSpecified = value, true
+			case "--task":
+				filter.TaskID = value
+			default:
+				m.addLog("Unknown cost filter: " + name)
+				return nil
+			}
+		}
+	}
+	if !globalScope && !sessionSpecified {
+		filter.SessionID = m.sessionID
+	}
+	if !filter.From.IsZero() && !filter.Until.IsZero() && !filter.From.Before(filter.Until) {
+		m.addLog("The --from date must be on or before the --to date.")
+		return nil
+	}
+	m.costFilter = filter
+	m.costDimension = dimension
+
+	service := m.costService
+	ctx := m.appContext
+	if export {
+		exportDir := m.costExportDir
+		if exportDir == "" {
+			exportDir = filepath.Join(filepath.Dir(m.configPath), "exports")
+		}
+		filename := "usage-" + time.Now().Format("20060102-150405.000000000") + ".csv"
+		path := filepath.Join(exportDir, filename)
+		return func() tea.Msg {
+			if err := os.MkdirAll(exportDir, 0o700); err != nil {
+				return costExportMsg{err: err}
+			}
+			if err := os.Chmod(exportDir, 0o700); err != nil {
+				return costExportMsg{err: err}
+			}
+			file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if err != nil {
+				return costExportMsg{err: err}
+			}
+			exportErr := service.ExportCSV(ctx, filter, file)
+			closeErr := file.Close()
+			if exportErr != nil {
+				_ = os.Remove(path)
+				return costExportMsg{err: exportErr}
+			}
+			if closeErr != nil {
+				_ = os.Remove(path)
+				return costExportMsg{err: closeErr}
+			}
+			return costExportMsg{path: path}
+		}
+	}
+
+	m.costView = true
+	m.costReport = nil
+	m.conversation.SetContent(m.costExplorerView())
+	m.conversation.GotoTop()
+	return func() tea.Msg {
+		report, err := service.Report(ctx, filter)
+		return costReportMsg{report: report, dimension: dimension, err: err}
+	}
 }

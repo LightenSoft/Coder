@@ -16,8 +16,10 @@ import (
 	agentic "github.com/regularkevvv/agentic"
 	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/approval"
+	costexplorer "github.com/ubpat16/coder/internal/cost"
 	"github.com/ubpat16/coder/internal/notify"
 	"github.com/ubpat16/coder/internal/session"
+	"github.com/ubpat16/coder/internal/usage"
 )
 
 type ChatEngine interface {
@@ -55,31 +57,41 @@ type Options struct {
 	NotificationsEnabled bool
 	Notify               func(context.Context, string, string) error
 	Theme                string
+	CostService          *costexplorer.Service
+	CostExportDir        string
 }
 
 type Model struct {
-	appContext         context.Context
-	engine             ChatEngine
-	broker             *approval.Broker
-	activityBroker     *activityevents.Broker
-	planEvents         <-chan session.PlanEvent
-	plan               *session.Plan
-	planOpen           bool
-	planFocus          bool
-	planCursor         int
-	planSelectedTaskID string
-	planCursorTouched  bool
-	planDetails        bool
-	planClockRunning   bool
-	planViewport       viewport.Model
-	sessions           *session.Store
-	sessionID          string
-	workspace          string
-	provider           string
-	modelName          string
-	configPath         string
-	available          []string
-	switchModel        Switcher
+	appContext           context.Context
+	engine               ChatEngine
+	broker               *approval.Broker
+	activityBroker       *activityevents.Broker
+	planEvents           <-chan session.PlanEvent
+	plan                 *session.Plan
+	workflow             *session.PlanningWorkflow
+	planningFeedbackMode bool
+	planOpen             bool
+	planFocus            bool
+	planCursor           int
+	planSelectedTaskID   string
+	planCursorTouched    bool
+	planDetails          bool
+	planClockRunning     bool
+	planViewport         viewport.Model
+	sessions             *session.Store
+	sessionID            string
+	workspace            string
+	provider             string
+	modelName            string
+	configPath           string
+	available            []string
+	costService          *costexplorer.Service
+	costExportDir        string
+	costView             bool
+	costReport           *costexplorer.Report
+	costFilter           usage.Filter
+	costDimension        string
+	switchModel          Switcher
 
 	input                textarea.Model
 	conversation         viewport.Model
@@ -132,6 +144,17 @@ type planEventMsg struct {
 
 type planClockTickMsg struct{}
 
+type costReportMsg struct {
+	report    costexplorer.Report
+	dimension string
+	err       error
+}
+
+type costExportMsg struct {
+	path string
+	err  error
+}
+
 type (
 	notificationDoneMsg struct{}
 	approvalMsg         struct {
@@ -181,6 +204,7 @@ func New(opts Options) *Model {
 		sessionID: opts.SessionID, workspace: opts.Workspace,
 		provider: opts.Provider, modelName: opts.Model, configPath: opts.ConfigPath,
 		available: opts.Available, switchModel: opts.SwitchModel, input: input,
+		costService: opts.CostService, costExportDir: opts.CostExportDir,
 		conversation:     viewport.New(viewport.WithWidth(80), viewport.WithHeight(12)),
 		activityViewport: viewport.New(viewport.WithWidth(80), viewport.WithHeight(1)),
 		planViewport:     viewport.New(viewport.WithWidth(36), viewport.WithHeight(12)),
@@ -196,6 +220,8 @@ func New(opts Options) *Model {
 	m.planViewport.SoftWrap = true
 	m.planViewport.MouseWheelEnabled = true
 	m.conversation.FillHeight = true
+	m.planViewport.FillHeight = true
+	m.activityViewport.FillHeight = true
 	m.conversation.MouseWheelEnabled = true
 	m.activityViewport.SoftWrap = true
 	m.activityViewport.MouseWheelEnabled = true
@@ -258,9 +284,31 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case notificationDoneMsg:
 		return m, nil
 
+	case costReportMsg:
+		if msg.err != nil {
+			m.addLog(m.theme.warning.Render("Could not load cost report: ") + msg.err.Error())
+			m.costView = false
+			m.refreshConversation()
+			return m, nil
+		}
+		m.costReport = &msg.report
+		m.costDimension = msg.dimension
+		m.costView = true
+		m.conversation.SetContent(m.costExplorerView())
+		m.conversation.GotoTop()
+		return m, nil
+
+	case costExportMsg:
+		if msg.err != nil {
+			m.addLog(m.theme.warning.Render("Could not export usage: ") + msg.err.Error())
+		} else {
+			m.addLog("Usage exported to " + msg.path)
+		}
+		return m, nil
+
 	case activityEventMsg:
 		m.handleActivityEvent(msg.event)
-		if m.plan != nil && m.planOpen {
+		if m.hasPlanPanel() && m.planOpen {
 			m.refreshPlanViewport()
 		}
 		return m, waitActivity(m.activityBroker)
@@ -280,7 +328,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case planClockTickMsg:
-		if m.plan == nil || !m.planOpen || !m.busy {
+		if !m.hasPlanPanel() || !m.planOpen || !m.busy {
 			m.planClockRunning = false
 			return m, nil
 		}
@@ -355,7 +403,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.resizeConversation()
 			return m, nil
 		}
+		if m.costView && key == "esc" {
+			m.costView = false
+			m.refreshConversation()
+			return m, nil
+		}
 
+		if handled, cmd := m.handlePlanningApprovalKey(msg); handled {
+			return m, tea.Batch(cmd, m.ensurePlanClock())
+		}
 		if m.handlePlanKey(key) {
 			return m, m.ensurePlanClock()
 		}
@@ -458,16 +514,39 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) View() tea.View {
+	content := m.renderContent()
+	if m.width > 0 && m.height > 0 {
+		// Bubble Tea renders exactly the content supplied by the application; it
+		// does not stretch a short view to the terminal dimensions. Apply an
+		// explicit full-viewport frame so unused rows and columns are owned by
+		// Coder rather than appearing as a gap below or beside the UI.
+		content = lipgloss.NewStyle().Width(m.width).Height(m.height).Render(content)
+	}
+
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	v.WindowTitle = "Coder"
+
+	return v
+}
+
+// renderContent composes the visible TUI sections without applying the
+// terminal-sized outer frame. resizeConversation uses the same composition to
+// reconcile the viewport height against the actual rendered component sizes.
+func (m *Model) renderContent() string {
 	parts := []string{m.headerView()}
 
-	if m.plan != nil && m.planOpen && m.planNarrowMode() && m.planFocus {
+	if m.costView {
+		parts = append(parts, m.conversation.View())
+	} else if m.hasPlanPanel() && m.planOpen && m.planNarrowMode() && m.planFocus {
 		parts = append(parts, m.planViewport.View())
 	} else if m.planVisibleInSplit() {
 		separatorLines := strings.TrimSuffix(strings.Repeat("│\n", m.conversation.Height()), "\n")
 		separator := lipgloss.NewStyle().Foreground(lipgloss.Color("240")).Render(separatorLines)
 		parts = append(parts, lipgloss.JoinHorizontal(lipgloss.Top, m.conversation.View(), separator, m.planViewport.View()))
 	} else {
-		if m.plan != nil && m.planOpen && m.planNarrowMode() {
+		if m.hasPlanPanel() && m.planOpen && m.planNarrowMode() {
 			parts = append(parts, m.planSummaryView())
 		}
 		parts = append(parts, m.conversation.View())
@@ -476,18 +555,118 @@ func (m *Model) View() tea.View {
 	if approval := m.approvalView(); approval != "" {
 		parts = append(parts, approval)
 	}
+	if decision := m.planningDecisionView(); decision != "" {
+		parts = append(parts, decision)
+	}
 	if help := m.helpView(); help != "" {
 		parts = append(parts, help)
 	}
 
 	parts = append(parts, m.composerView(), m.statusView(), m.activityView())
+	return strings.Join(parts, "\n")
+}
 
-	v := tea.NewView(strings.Join(parts, "\n"))
-	v.AltScreen = true
-	v.MouseMode = tea.MouseModeCellMotion
-	v.WindowTitle = "Coder"
+func (m *Model) costExplorerView() string {
+	var b strings.Builder
+	b.WriteString(m.theme.title.Render("COST EXPLORER") + "\n")
+	if m.costReport == nil {
+		b.WriteString(m.theme.muted.Render("Loading usage records…"))
+		return b.String()
+	}
+	report := m.costReport
+	b.WriteString(fmt.Sprintf("Known estimated spend  $%.6f USD     Requests  %d     Tokens  %s\n",
+		report.EstimatedSpendUSD, report.Requests, formatTokenCount(report.TotalTokens)))
+	b.WriteString(fmt.Sprintf("Input  %s   Output  %s   Cached input  %s   Cache write  %s   Reasoning  %s\n",
+		formatTokenCount(report.InputTokens), formatTokenCount(report.OutputTokens),
+		formatTokenCount(report.CachedInputTokens), formatTokenCount(report.CacheWriteInputTokens),
+		formatTokenCount(report.ReasoningTokens)))
+	b.WriteString(fmt.Sprintf("Tracked tasks  %d   Average fully known task cost  $%.6f (%d tasks)\n", report.TrackedTasks, report.AverageTaskCostUSD, report.AverageCostTasks))
+	b.WriteString(fmt.Sprintf("Successful  %d   Failed  %d   Local/no-charge  %d\n",
+		report.SucceededRequests, report.FailedRequests, report.NoChargeRequests))
+	if report.UnknownPricingRequests > 0 {
+		pricingPath := "~/.coder/pricing.toml"
+		if m.configPath != "" {
+			pricingPath = filepath.Join(filepath.Dir(m.configPath), "pricing.toml")
+		}
+		b.WriteString(m.theme.warning.Render(fmt.Sprintf("Unknown pricing: %d request(s); excluded from known spend. Add exact provider/model rates to %s.\n", report.UnknownPricingRequests, pricingPath)))
+	}
+	if report.UnavailableUsageRequests > 0 {
+		b.WriteString(m.theme.warning.Render(fmt.Sprintf("Usage unavailable: %d request(s); cost cannot be estimated.\n", report.UnavailableUsageRequests)))
+	}
+	for _, model := range report.ByModel {
+		if model.KnownCostRequests > 0 {
+			b.WriteString(fmt.Sprintf("Highest known spend model  %s  ($%.6f)\n", model.Key, model.EstimatedSpendUSD))
+			break
+		}
+	}
+	b.WriteString("\n" + m.theme.title.Render("SPENDING TREND") + "\n")
+	trend := report.ByDay
+	if len(trend) > 7 {
+		trend = trend[len(trend)-7:]
+	}
+	if len(trend) == 0 {
+		b.WriteString(m.theme.muted.Render("No recorded requests in this period.\n"))
+	} else {
+		for _, day := range trend {
+			barLength := 0
+			if report.EstimatedSpendUSD > 0 {
+				barLength = int(day.EstimatedSpendUSD / report.EstimatedSpendUSD * 24)
+			}
+			barLength = min(24, max(0, barLength))
+			b.WriteString(fmt.Sprintf("%-10s %-24s $%.6f  (%d requests)\n", day.Key, strings.Repeat("▰", barLength), day.EstimatedSpendUSD, day.Requests))
+		}
+	}
+	b.WriteString("\n" + m.theme.title.Render("USAGE BY "+strings.ToUpper(m.costDimension)) + "\n")
+	var groups []costexplorer.Aggregate
+	switch m.costDimension {
+	case "provider":
+		groups = report.ByProvider
+	case "session":
+		groups = report.BySession
+	case "task":
+		groups = report.ByTask
+	default:
+		groups = report.ByModel
+	}
+	if len(groups) == 0 {
+		b.WriteString(m.theme.muted.Render("No usage records found.\n"))
+	} else {
+		for i, group := range groups {
+			if i >= 6 {
+				b.WriteString(m.theme.muted.Render(fmt.Sprintf("… and %d more\n", len(groups)-i)))
+				break
+			}
+			label := group.Key
+			if len(label) > 34 {
+				label = label[:31] + "…"
+			}
+			costLabel := "unknown"
+			if group.KnownCostRequests > 0 {
+				costLabel = fmt.Sprintf("known $%.6f", group.EstimatedSpendUSD)
+			}
+			b.WriteString(fmt.Sprintf("%-34s %7d req  %9s tokens  %s",
+				label, group.Requests, formatTokenCount(group.TotalTokens), costLabel))
+			if group.UnknownPricingRequests > 0 {
+				b.WriteString(m.theme.warning.Render(fmt.Sprintf("  %d unpriced", group.UnknownPricingRequests)))
+			}
+			if group.UnavailableUsageRequests > 0 {
+				b.WriteString(m.theme.warning.Render(fmt.Sprintf("  %d usage unavailable", group.UnavailableUsageRequests)))
+			}
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("\n" + m.theme.muted.Render("Filters: /cost --from YYYY-MM-DD --to YYYY-MM-DD --provider openai --model <id> --session <id> --task <id>"))
+	return b.String()
+}
 
-	return v
+func formatTokenCount(value int64) string {
+	if value >= 1_000_000 {
+		return fmt.Sprintf("%.2fM", float64(value)/1_000_000)
+	}
+	if value >= 1_000 {
+		return fmt.Sprintf("%.1fK", float64(value)/1_000)
+	}
+	return fmt.Sprintf("%d", value)
 }
 
 func (m *Model) headerView() string {
@@ -501,7 +680,10 @@ func (m *Model) composerView() string {
 
 func (m *Model) statusView() string {
 	statusText := fmt.Sprintf("session %s  ·  Ctrl+S send  ·  Ctrl+T activity  ·  F1 help", shortID(m.sessionID))
-	if m.plan != nil {
+	if m.costView {
+		statusText = "cost explorer  ·  Esc return  ·  /cost [today|month|providers|models|sessions|tasks|export]"
+	}
+	if m.plan != nil || m.workflow != nil {
 		switch {
 		case m.planFocus:
 			statusText += "  ·  ↑/↓ tasks  ·  Enter details  ·  Esc return"
@@ -513,6 +695,12 @@ func (m *Model) statusView() string {
 			statusText += "  ·  Ctrl+P show plan"
 		}
 	}
+	if m.hasPlanningDecision() && !m.planningFeedbackMode {
+		statusText += "  ·  A accept | R reject | S suggest changes"
+	}
+	if m.planningFeedbackMode {
+		statusText = "planning feedback  ·  Ctrl+S submit  ·  Esc cancel  ·  " + statusText
+	}
 	if m.recovering {
 		statusText = "recovering checkpoint…  ·  " + statusText
 	}
@@ -521,7 +709,7 @@ func (m *Model) statusView() string {
 		statusText += "  ·  Ctrl+O details  ·  Ctrl+J/K select"
 	}
 
-	if m.conversation.TotalLineCount() > m.conversation.Height() {
+	if !m.costView && m.conversation.TotalLineCount() > m.conversation.Height() {
 		statusText += fmt.Sprintf("  ·  %.0f%%", m.conversation.ScrollPercent()*100)
 	}
 
@@ -534,6 +722,7 @@ func (m *Model) helpView() string {
 	}
 	content := m.theme.assistant.Render("Keyboard shortcuts") + "\n" +
 		"Ctrl+S send  ·  Enter newline  ·  Esc stop/reject  ·  Ctrl+T activity  ·  Ctrl+P plan\n" +
+		m.theme.muted.Render("Planning decisions: A accept  ·  R reject  ·  S suggest changes") + "\n" +
 		m.theme.muted.Render("PgUp/PgDn conversation  ·  Tab focus plan  ·  F1 close help  ·  /help commands")
 	return m.theme.border.Width(max(1, m.width-4)).Render(content)
 }
@@ -575,7 +764,7 @@ func (m *Model) approvalView() string {
 	} else {
 		b.WriteString(m.theme.muted.Render("Press E to inspect arguments") + "\n")
 	}
-	b.WriteString(m.theme.warning.Render("[Y] Approve once") + "   " + m.theme.muted.Render("[N] Reject   [E] Details"))
+	b.WriteString(strings.Join([]string{m.theme.warning.Render("[Y] Approve once"), m.theme.muted.Render("[N] Reject"), m.theme.muted.Render("[E] Details")}, " | "))
 	return m.theme.approval.Width(max(1, m.width-4)).Render(b.String())
 }
 
@@ -596,11 +785,14 @@ func (m *Model) resizeConversation() {
 		lipgloss.Height(m.statusView()) +
 		lipgloss.Height(m.activityView())
 
-	if m.plan != nil && m.planOpen && m.planNarrowMode() && !m.planFocus {
+	if m.hasPlanPanel() && m.planOpen && m.planNarrowMode() && !m.planFocus {
 		reserved += lipgloss.Height(m.planSummaryView())
 	}
 	if approval := m.approvalView(); approval != "" {
 		reserved += lipgloss.Height(approval)
+	}
+	if decision := m.planningDecisionView(); decision != "" {
+		reserved += lipgloss.Height(decision)
 	}
 	if help := m.helpView(); help != "" {
 		reserved += lipgloss.Height(help)
@@ -609,10 +801,13 @@ func (m *Model) resizeConversation() {
 	// View joins its visible sections with newline separators. Reserve those
 	// rows too, otherwise the last section can spill below the terminal.
 	separators := 4 // header, main viewport, composer, status, activity
-	if m.plan != nil && m.planOpen && m.planNarrowMode() && !m.planFocus {
+	if m.hasPlanPanel() && m.planOpen && m.planNarrowMode() && !m.planFocus {
 		separators++ // compact plan summary is an additional section
 	}
 	if m.approvalView() != "" {
+		separators++
+	}
+	if m.planningDecisionView() != "" {
 		separators++
 	}
 	if m.helpView() != "" {
@@ -628,7 +823,7 @@ func (m *Model) resizeConversation() {
 		m.planViewport.SetHeight(conversationHeight)
 	} else {
 		m.conversation.SetWidth(max(1, m.width))
-		if m.plan != nil && m.planOpen && m.planFocus {
+		if m.hasPlanPanel() && m.planOpen && m.planFocus {
 			m.planViewport.SetWidth(max(1, m.width-2))
 			m.planViewport.SetHeight(conversationHeight)
 		} else {
@@ -636,9 +831,41 @@ func (m *Model) resizeConversation() {
 			m.planViewport.SetHeight(conversationHeight)
 		}
 	}
-	m.conversation.SetHeight(conversationHeight)
+	m.setMainViewportHeight(conversationHeight)
 	m.refreshPlanViewport()
 	m.syncConversation(wasAtBottom)
+	m.fitMainViewportToTerminal(wasAtBottom)
+}
+
+func (m *Model) setMainViewportHeight(height int) {
+	height = max(1, height)
+	m.conversation.SetHeight(height)
+	m.planViewport.SetHeight(height)
+}
+
+// fitMainViewportToTerminal corrects any one-row drift caused by wrapped
+// borders, terminal-width-dependent components, or optional panels. The main
+// viewport is the flexible region, so it absorbs the difference while the
+// composer and status/activity footer remain anchored to the bottom.
+func (m *Model) fitMainViewportToTerminal(followOutput bool) {
+	if m.width <= 0 || m.height <= 0 {
+		return
+	}
+	for attempt := 0; attempt < 4; attempt++ {
+		actualHeight := lipgloss.Height(m.renderContent())
+		delta := m.height - actualHeight
+		if delta == 0 {
+			break
+		}
+		current := m.conversation.Height()
+		updated := max(1, current+delta)
+		if updated == current {
+			break
+		}
+		m.setMainViewportHeight(updated)
+		m.refreshPlanViewport()
+		m.syncConversation(followOutput)
+	}
 }
 
 func (m *Model) conversationContent() string {
@@ -661,6 +888,12 @@ func (m *Model) conversationContent() string {
 }
 
 func (m *Model) syncConversation(followOutput bool) {
+	// The Cost Explorer temporarily owns the conversation viewport. Incoming
+	// stream/activity refreshes must not replace its report with chat content;
+	// refreshConversation restores the latest transcript when the view closes.
+	if m.costView {
+		return
+	}
 	m.conversation.SetContent(m.conversationContent())
 
 	if followOutput || m.conversation.TotalLineCount() <= m.conversation.Height() {
@@ -694,10 +927,19 @@ func (m *Model) submit(prompt string) tea.Cmd {
 	}
 
 	if m.planning && likelyComplex(prompt) {
-		prompt = "First inspect the relevant project context and call plan_get. If no active plan exists, present a concise implementation plan and persist it with plan_create before implementation. If a plan already exists, continue or update that plan rather than creating a duplicate. Do not modify workspace files until the user approves each required operation.\n\nUser request: " + prompt
+		prompt = "For this multi-step request, first inspect the relevant codebase using read-only tools. Then create or retrieve the durable recommendation workflow with planning_start. Present meaningful architecture and implementation recommendations one at a time with planning_propose_recommendation, waiting for my explicit decision after each. Do not create the final task plan until all recommendations have been reviewed and planning_finalize_recommendations succeeds. Then create the final implementation plan with plan_create and wait for my separate approval before implementation. Do not modify workspace files or execute commands during either planning approval stage.\n\nUser request: " + prompt
 	}
 
 	ctx, cancel := context.WithCancel(m.appContext)
+	ctx = usage.WithRunID(ctx, fmt.Sprintf("%s-%d", m.sessionID, m.started.UnixNano()))
+	if m.plan != nil {
+		for _, task := range m.plan.Tasks {
+			if task.Status == session.TaskInProgress {
+				ctx = usage.WithTaskID(ctx, task.ID)
+				break
+			}
+		}
+	}
 	m.turnCtx, m.cancelTurn = ctx, cancel
 	sessionID := m.sessionID
 	history := m.history()

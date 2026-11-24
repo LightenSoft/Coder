@@ -135,6 +135,7 @@ func newEngine(runner *agentic.Agent, llm agentic.Model, cfg config.Config, work
 // harness's typed observations through Coder's existing streaming interface.
 func (e *Engine) RunStream(ctx context.Context, sessionID, prompt string, legacyHistory []agentic.Message) (*agentic.StreamResult, []string, error) {
 	ctx = session.WithID(ctx, sessionID)
+	ctx, _ = withCompletionState(ctx)
 	preflightCtx, preflightSpan := e.telemetry.StartSpan(ctx, "coder.model.preflight")
 	preflightErr := model.Preflight(preflightCtx, e.modelConfig)
 	if preflightErr != nil {

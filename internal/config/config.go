@@ -30,10 +30,12 @@ type AgentConfig struct {
 }
 
 type ModelConfig struct {
-	Provider string `toml:"provider"`
-	BaseURL  string `toml:"base_url"`
-	Model    string `toml:"model"`
-	APIKey   string `toml:"api_key"`
+	Provider  string `toml:"provider"`
+	BaseURL   string `toml:"base_url"`
+	Model     string `toml:"model"`
+	APIKey    string `toml:"api_key"`
+	APIKeyEnv string `toml:"api_key_env"`
+	NoCharge  bool   `toml:"no_charge"`
 }
 
 type WorkspaceConfig struct {
@@ -80,8 +82,10 @@ func Default() Config {
 	return Config{
 		Agent: AgentConfig{Name: "coder", MaxIterations: 30, Planning: "automatic"},
 		Model: ModelConfig{
-			Provider: "lm_studio", BaseURL: "http://localhost:1234/v1",
-			APIKey: "lm-studio",
+			Provider:  "lm_studio",
+			BaseURL:   "http://localhost:1234/v1",
+			APIKey:    "",
+			APIKeyEnv: "OPENAI_API_KEY",
 		},
 		Workspace: WorkspaceConfig{Root: ".", ApprovalPolicy: "conservative"},
 		SSH:       SSHConfig{Enabled: true, Binary: "ssh"},
@@ -141,8 +145,11 @@ func (c Config) Validate() error {
 	if c.Model.Provider == "" {
 		return fmt.Errorf("model.provider is required")
 	}
+	if c.Model.APIKeyEnv != "" && !validEnvName(c.Model.APIKeyEnv) {
+		return fmt.Errorf("model.api_key_env must be a valid environment variable name")
+	}
 	switch c.Model.Provider {
-	case "lm_studio", "ollama", "openai_compatible":
+	case "lm_studio", "ollama", "openai", "openai_compatible":
 	default:
 		return fmt.Errorf("unsupported model.provider %q", c.Model.Provider)
 	}

@@ -43,6 +43,9 @@ func TestApprovalViewSummarizesOperationAndActions(t *testing.T) {
 			t.Fatalf("approval view does not contain %q:\n%s", want, view)
 		}
 	}
+	if strings.Contains(ansi.Strip(view), "  |  ") {
+		t.Fatalf("approval actions contain the unwanted extra button spacing:\n%s", view)
+	}
 }
 
 func TestHelpOverlayCanBeToggledFromTheKeyboard(t *testing.T) {

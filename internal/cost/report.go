@@ -1,0 +1,257 @@
+package cost
+
+import (
+	"context"
+	"encoding/csv"
+	"fmt"
+	"io"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/ubpat16/coder/internal/usage"
+)
+
+// Aggregate contains request and token totals for one reporting dimension.
+type Aggregate struct {
+	Key                      string
+	Provider                 string
+	Model                    string
+	Requests                 int
+	KnownCostRequests        int
+	InputTokens              int64
+	OutputTokens             int64
+	CachedInputTokens        int64
+	CacheWriteInputTokens    int64
+	ReasoningTokens          int64
+	TotalTokens              int64
+	EstimatedSpendUSD        float64
+	UnknownPricingRequests   int
+	UnavailableUsageRequests int
+	NoChargeRequests         int
+}
+
+// Report is an immutable snapshot of usage for a filter.
+type Report struct {
+	Filter                   usage.Filter
+	Requests                 int
+	SucceededRequests        int
+	FailedRequests           int
+	InputTokens              int64
+	OutputTokens             int64
+	CachedInputTokens        int64
+	CacheWriteInputTokens    int64
+	ReasoningTokens          int64
+	TotalTokens              int64
+	EstimatedSpendUSD        float64
+	UnknownPricingRequests   int
+	UnavailableUsageRequests int
+	NoChargeRequests         int
+	TrackedTasks             int
+	AverageCostTasks         int
+	AverageTaskCostUSD       float64
+	ByProvider               []Aggregate
+	ByModel                  []Aggregate
+	BySession                []Aggregate
+	ByTask                   []Aggregate
+	ByDay                    []Aggregate
+}
+
+// Service builds reports and exports request-level records.
+type FlushFunc func(context.Context) error
+
+type Service struct {
+	repository usage.Repository
+	flush      FlushFunc
+}
+
+func NewService(repository usage.Repository, flush ...FlushFunc) *Service {
+	service := &Service{repository: repository}
+	if len(flush) > 0 {
+		service.flush = flush[0]
+	}
+	return service
+}
+
+func (s *Service) flushPending(ctx context.Context) error {
+	if s.flush == nil {
+		return nil
+	}
+	if err := s.flush(ctx); err != nil {
+		return fmt.Errorf("flush pending usage records: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) Report(ctx context.Context, filter usage.Filter) (Report, error) {
+	if s == nil || s.repository == nil {
+		return Report{}, fmt.Errorf("usage storage is unavailable")
+	}
+	if err := s.flushPending(ctx); err != nil {
+		return Report{}, err
+	}
+	records, err := s.repository.Query(ctx, filter)
+	if err != nil {
+		return Report{}, err
+	}
+	report := Report{Filter: filter}
+	providers := make(map[string]*Aggregate)
+	models := make(map[string]*Aggregate)
+	sessions := make(map[string]*Aggregate)
+	tasks := make(map[string]*Aggregate)
+	days := make(map[string]*Aggregate)
+	for _, record := range records {
+		report.Requests++
+		if record.Succeeded {
+			report.SucceededRequests++
+		} else {
+			report.FailedRequests++
+		}
+		report.InputTokens += record.InputTokens
+		report.OutputTokens += record.OutputTokens
+		report.CachedInputTokens += record.CachedInputTokens
+		report.CacheWriteInputTokens += record.CacheWriteInputTokens
+		report.ReasoningTokens += record.ReasoningTokens
+		report.TotalTokens += record.TotalTokens
+		if record.EstimatedCostUSD != nil {
+			report.EstimatedSpendUSD += *record.EstimatedCostUSD
+		}
+		switch record.PricingStatus {
+		case usage.PricingUnknown:
+			report.UnknownPricingRequests++
+		case usage.PricingUsageUnavailable:
+			report.UnavailableUsageRequests++
+		case usage.PricingNoCharge:
+			report.NoChargeRequests++
+		}
+		addRecord(providers, record.Provider, record)
+		addRecord(models, record.Provider+"/"+record.Model, record)
+		addRecord(sessions, record.SessionID, record)
+		addRecord(tasks, record.TaskID, record)
+		day := record.CreatedAt.Local().Format("2006-01-02")
+		addRecord(days, day, record)
+	}
+	report.ByProvider = sortedAggregates(providers)
+	report.ByModel = sortedAggregates(models)
+	report.BySession = sortedAggregates(sessions)
+	report.ByTask = sortedAggregates(tasks)
+	for _, task := range report.ByTask {
+		if task.Key == "(unassigned)" {
+			continue
+		}
+		report.TrackedTasks++
+		// A task contributes to the average only when every recorded attempt
+		// has a known cost. Partial totals would understate tasks that include
+		// requests whose provider pricing or usage is unavailable.
+		if task.Requests > 0 && task.KnownCostRequests == task.Requests {
+			report.AverageCostTasks++
+			report.AverageTaskCostUSD += task.EstimatedSpendUSD
+		}
+	}
+	if report.AverageCostTasks > 0 {
+		report.AverageTaskCostUSD /= float64(report.AverageCostTasks)
+	}
+	report.ByDay = sortedAggregates(days)
+	sort.Slice(report.ByDay, func(i, j int) bool { return report.ByDay[i].Key < report.ByDay[j].Key })
+	return report, nil
+}
+
+func addRecord(groups map[string]*Aggregate, key string, record usage.Record) {
+	if key == "" {
+		key = "(unassigned)"
+	}
+	aggregate := groups[key]
+	if aggregate == nil {
+		aggregate = &Aggregate{Key: key, Provider: record.Provider, Model: record.Model}
+		groups[key] = aggregate
+	}
+	aggregate.Requests++
+	aggregate.InputTokens += record.InputTokens
+	aggregate.OutputTokens += record.OutputTokens
+	aggregate.CachedInputTokens += record.CachedInputTokens
+	aggregate.CacheWriteInputTokens += record.CacheWriteInputTokens
+	aggregate.ReasoningTokens += record.ReasoningTokens
+	aggregate.TotalTokens += record.TotalTokens
+	if record.EstimatedCostUSD != nil {
+		aggregate.EstimatedSpendUSD += *record.EstimatedCostUSD
+		aggregate.KnownCostRequests++
+	}
+	switch record.PricingStatus {
+	case usage.PricingUnknown:
+		aggregate.UnknownPricingRequests++
+	case usage.PricingUsageUnavailable:
+		aggregate.UnavailableUsageRequests++
+	case usage.PricingNoCharge:
+		aggregate.NoChargeRequests++
+	}
+}
+
+func sortedAggregates(groups map[string]*Aggregate) []Aggregate {
+	result := make([]Aggregate, 0, len(groups))
+	for _, aggregate := range groups {
+		result = append(result, *aggregate)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].EstimatedSpendUSD == result[j].EstimatedSpendUSD {
+			return result[i].Key < result[j].Key
+		}
+		return result[i].EstimatedSpendUSD > result[j].EstimatedSpendUSD
+	})
+	return result
+}
+
+// ExportCSV writes one row per provider request attempt. Prompt and response
+// contents are intentionally never exported.
+func (s *Service) ExportCSV(ctx context.Context, filter usage.Filter, writer io.Writer) error {
+	if s == nil || s.repository == nil {
+		return fmt.Errorf("usage storage is unavailable")
+	}
+	if err := s.flushPending(ctx); err != nil {
+		return err
+	}
+	records, err := s.repository.Query(ctx, filter)
+	if err != nil {
+		return err
+	}
+	csvWriter := csv.NewWriter(writer)
+	if err := csvWriter.Write([]string{
+		"created_at", "provider", "model", "session_id", "task_id", "run_id", "attempt",
+		"input_tokens", "output_tokens", "cached_input_tokens", "cache_write_input_tokens",
+		"reasoning_tokens", "total_tokens", "estimated_cost_usd", "currency", "pricing_status",
+		"pricing_version", "input_rate_per_million", "output_rate_per_million",
+		"cached_input_rate_per_million", "cache_write_rate_per_million",
+		"succeeded", "error_type", "duration_millis",
+	}); err != nil {
+		return err
+	}
+	for _, record := range records {
+		amount := ""
+		if record.EstimatedCostUSD != nil {
+			amount = strconv.FormatFloat(*record.EstimatedCostUSD, 'f', -1, 64)
+		}
+		rates := []string{"", "", "", ""}
+		if record.PricingStatus == usage.PricingPriced {
+			rates = []string{
+				strconv.FormatFloat(record.InputRatePerMillion, 'f', -1, 64),
+				strconv.FormatFloat(record.OutputRatePerMillion, 'f', -1, 64),
+				strconv.FormatFloat(record.CachedInputRatePerMillion, 'f', -1, 64),
+				strconv.FormatFloat(record.CacheWriteRatePerMillion, 'f', -1, 64),
+			}
+		}
+		row := []string{
+			record.CreatedAt.Format(time.RFC3339Nano), record.Provider, record.Model,
+			record.SessionID, record.TaskID, record.RunID, strconv.Itoa(record.Attempt),
+			strconv.FormatInt(record.InputTokens, 10), strconv.FormatInt(record.OutputTokens, 10),
+			strconv.FormatInt(record.CachedInputTokens, 10), strconv.FormatInt(record.CacheWriteInputTokens, 10),
+			strconv.FormatInt(record.ReasoningTokens, 10), strconv.FormatInt(record.TotalTokens, 10),
+			amount, record.Currency, record.PricingStatus, record.PricingVersion,
+			rates[0], rates[1], rates[2], rates[3],
+			strconv.FormatBool(record.Succeeded), record.ErrorType, strconv.FormatInt(record.DurationMillis, 10),
+		}
+		if err := csvWriter.Write(row); err != nil {
+			return err
+		}
+	}
+	csvWriter.Flush()
+	return csvWriter.Error()
+}

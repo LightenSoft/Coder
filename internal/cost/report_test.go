@@ -1,0 +1,115 @@
+package cost
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ubpat16/coder/internal/usage"
+)
+
+type memoryUsageRepository struct{ records []usage.Record }
+
+func (r memoryUsageRepository) Record(context.Context, usage.Record) error { return nil }
+func (r memoryUsageRepository) Query(_ context.Context, _ usage.Filter) ([]usage.Record, error) {
+	return append([]usage.Record(nil), r.records...), nil
+}
+
+func TestReportAggregatesRequestsAndKeepsUnknownCostsSeparate(t *testing.T) {
+	known := 0.0125
+	base := time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
+	repo := memoryUsageRepository{records: []usage.Record{
+		{Provider: "openai", Model: "gpt-a", SessionID: "session-a", TaskID: "task-a", ModelUsage: usage.ModelUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, EstimatedCostUSD: &known, PricingStatus: usage.PricingPriced, Succeeded: true, CreatedAt: base},
+		{Provider: "openai", Model: "gpt-b", SessionID: "session-a", TaskID: "task-b", ModelUsage: usage.ModelUsage{InputTokens: 30, TotalTokens: 30}, PricingStatus: usage.PricingUnknown, Succeeded: false, CreatedAt: base.Add(time.Hour)},
+	}}
+	report, err := NewService(repo).Report(context.Background(), usage.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Requests != 2 || report.SucceededRequests != 1 || report.FailedRequests != 1 {
+		t.Fatalf("request counts = %#v", report)
+	}
+	if report.InputTokens != 130 || report.TotalTokens != 180 {
+		t.Fatalf("token totals = input %d total %d", report.InputTokens, report.TotalTokens)
+	}
+	if report.EstimatedSpendUSD != known || report.UnknownPricingRequests != 1 {
+		t.Fatalf("cost totals = %#v", report)
+	}
+	if report.TrackedTasks != 2 || report.AverageCostTasks != 1 || report.AverageTaskCostUSD != known {
+		t.Fatalf("task cost summary = tracked %d priced %d average %.6f", report.TrackedTasks, report.AverageCostTasks, report.AverageTaskCostUSD)
+	}
+	if len(report.ByProvider) != 1 || report.ByProvider[0].Key != "openai" || report.ByProvider[0].Requests != 2 {
+		t.Fatalf("provider aggregation = %#v", report.ByProvider)
+	}
+	if len(report.ByModel) != 2 || report.ByModel[0].Key != "openai/gpt-a" {
+		t.Fatalf("model aggregation = %#v", report.ByModel)
+	}
+	if len(report.BySession) != 1 || report.BySession[0].Requests != 2 {
+		t.Fatalf("session aggregation = %#v", report.BySession)
+	}
+}
+
+func TestExportCSVContainsUsageMetadataButNotContent(t *testing.T) {
+	amount := 0.0001
+	repo := memoryUsageRepository{records: []usage.Record{{
+		ID: "record-1", Provider: "openai", Model: "gpt-a", SessionID: "session-a", TaskID: "task-a",
+		ModelUsage:       usage.ModelUsage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+		EstimatedCostUSD: &amount, Currency: "USD", PricingStatus: usage.PricingPriced,
+		InputRatePerMillion: 1.25, OutputRatePerMillion: 3.5,
+		CreatedAt: time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC),
+	}}}
+	var output bytes.Buffer
+	if err := NewService(repo).ExportCSV(context.Background(), usage.Filter{}, &output); err != nil {
+		t.Fatal(err)
+	}
+	text := output.String()
+	if !strings.Contains(text, "estimated_cost_usd") || !strings.Contains(text, "input_rate_per_million") || !strings.Contains(text, "gpt-a") || !strings.Contains(text, "0.0001") || !strings.Contains(text, "1.25") {
+		t.Fatalf("CSV missing usage fields: %s", text)
+	}
+	if strings.Contains(strings.ToLower(text), "prompt") || strings.Contains(strings.ToLower(text), "completion text") {
+		t.Fatalf("CSV must not contain request or response content: %s", text)
+	}
+}
+
+func TestAverageTaskCostExcludesTasksWithUnknownRequests(t *testing.T) {
+	known := 0.002
+	base := time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
+	repo := memoryUsageRepository{records: []usage.Record{
+		{Provider: "openai", Model: "gpt-known", TaskID: "task-known", EstimatedCostUSD: &known, PricingStatus: usage.PricingPriced, CreatedAt: base},
+		{Provider: "openai", Model: "gpt-unknown", TaskID: "task-mixed", PricingStatus: usage.PricingUnknown, CreatedAt: base.Add(time.Minute)},
+		{Provider: "openai", Model: "gpt-known", TaskID: "task-mixed", EstimatedCostUSD: &known, PricingStatus: usage.PricingPriced, CreatedAt: base.Add(2 * time.Minute)},
+	}}
+	report, err := NewService(repo).Report(context.Background(), usage.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.TrackedTasks != 2 || report.AverageCostTasks != 1 || report.AverageTaskCostUSD != known {
+		t.Fatalf("average task cost included a partially unknown task: %#v", report)
+	}
+}
+
+type orderedReportRepository struct {
+	events *[]string
+}
+
+func (r orderedReportRepository) Record(context.Context, usage.Record) error { return nil }
+func (r orderedReportRepository) Query(context.Context, usage.Filter) ([]usage.Record, error) {
+	*r.events = append(*r.events, "query")
+	return nil, nil
+}
+
+func TestReportFlushesPendingUsageBeforeQuery(t *testing.T) {
+	events := []string{}
+	service := NewService(orderedReportRepository{events: &events}, func(context.Context) error {
+		events = append(events, "flush")
+		return nil
+	})
+	if _, err := service.Report(context.Background(), usage.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0] != "flush" || events[1] != "query" {
+		t.Fatalf("report operation order = %#v, want flush then query", events)
+	}
+}

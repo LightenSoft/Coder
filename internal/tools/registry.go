@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -127,6 +128,9 @@ func (r *Registry) addReadTools(agent *agentic.Agent) error {
 
 func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error {
 	if err := addApproval(agent, r.approval, "run_command", "Execute a Bash command in the workspace. No execution time limit is applied by default; set timeout_seconds only when a bounded run is desired. This runs with the current user's operating-system permissions and requires approval every time.", func(ctx context.Context, in runCommandInput) (commandOutput, error) {
+		if err := r.requireApprovedPlan(ctx); err != nil {
+			return commandOutput{}, err
+		}
 		if err := r.acquire(ctx); err != nil {
 			return commandOutput{}, err
 		}
@@ -136,6 +140,9 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 		return err
 	}
 	if err := addApproval(agent, r.approval, "write_file", "Create or replace a file inside the workspace. Requires user approval.", func(ctx context.Context, in writeFileInput) (fileOutput, error) {
+		if err := r.requireApprovedPlan(ctx); err != nil {
+			return fileOutput{}, err
+		}
 		if err := r.acquire(ctx); err != nil {
 			return fileOutput{}, err
 		}
@@ -145,6 +152,9 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 		return err
 	}
 	if err := addApproval(agent, r.approval, "edit_file", "Replace an exact text fragment in a workspace file. Requires user approval.", func(ctx context.Context, in editFileInput) (fileOutput, error) {
+		if err := r.requireApprovedPlan(ctx); err != nil {
+			return fileOutput{}, err
+		}
 		if err := r.acquire(ctx); err != nil {
 			return fileOutput{}, err
 		}
@@ -154,6 +164,9 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 		return err
 	}
 	if err := addApproval(agent, r.approval, "apply_patch", "Apply a unified Git patch to files inside the workspace. Requires user approval.", func(ctx context.Context, in applyPatchInput) (commandOutput, error) {
+		if err := r.requireApprovedPlan(ctx); err != nil {
+			return commandOutput{}, err
+		}
 		if err := r.acquire(ctx); err != nil {
 			return commandOutput{}, err
 		}
@@ -164,6 +177,9 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 	}
 	if sshEnabled {
 		if err := addApproval(agent, r.approval, "ssh_exec", "Execute a remote command using the system OpenSSH client and the user's SSH configuration. No execution time limit is applied by default; set timeout_seconds only when a bounded run is desired. Requires user approval.", func(ctx context.Context, in sshExecInput) (commandOutput, error) {
+			if err := r.requireApprovedPlan(ctx); err != nil {
+				return commandOutput{}, err
+			}
 			if err := r.acquire(ctx); err != nil {
 				return commandOutput{}, err
 			}
@@ -193,6 +209,39 @@ func addApproval[I, O any](a *agentic.Agent, broker *approval.Broker, name, desc
 		return fmt.Errorf("register approval tool %s: %w", name, err)
 	}
 	a.AddTool(tool, handler)
+	return nil
+}
+
+// requireApprovedPlan prevents workspace-changing operations while the
+// recommendation or final-plan approval stages are in progress. Read-only
+// exploration tools remain available during planning.
+func (r *Registry) requireApprovedPlan(ctx context.Context) error {
+	if r.plans == nil {
+		return nil
+	}
+	id, ok := session.IDFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	workflow, err := r.plans.LoadPlanningWorkflow(id)
+	if errors.Is(err, session.ErrPlanningNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check planning approval before workspace mutation: %w", err)
+	}
+	if workflow.Stage != session.PlanningExecution && workflow.Stage != session.PlanningCompleted && workflow.Stage != session.PlanningCancelled {
+		return fmt.Errorf("workspace-changing tools are unavailable during planning stage %s; wait until the user approves the final implementation plan", workflow.Stage)
+	}
+	if workflow.Stage == session.PlanningExecution {
+		plan, planErr := r.plans.LoadPlan(id)
+		if planErr != nil {
+			return fmt.Errorf("check active implementation plan before workspace mutation: %w", planErr)
+		}
+		if plan.Status == session.PlanPaused {
+			return fmt.Errorf("workspace-changing tools are unavailable while the implementation plan is paused; wait for the user to resume it")
+		}
+	}
 	return nil
 }
 

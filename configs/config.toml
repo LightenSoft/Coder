@@ -7,7 +7,9 @@ planning = "automatic"
 provider = "lm_studio"
 base_url = "http://localhost:1234/v1"
 model = ""
-api_key = "lm-studio"
+api_key_env = "OPENAI_API_KEY"
+# Set true only for a custom self-hosted model endpoint with no per-token provider charge.
+no_charge = false
 
 [workspace]
 root = "."
