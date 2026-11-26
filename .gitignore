@@ -6,3 +6,4 @@
 .vscode/
 .env
 .envrc
+bin/*

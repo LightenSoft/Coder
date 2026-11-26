@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -186,5 +187,146 @@ func TestSuspendedToolActivityHasDistinctStatus(t *testing.T) {
 	})
 	if len(m.activities) != 1 || m.activities[0].Status != ToolActivitySuspended {
 		t.Fatalf("suspended activity = %#v", m.activities)
+	}
+}
+
+func TestApprovedCommandStreamsInTransientApprovalPane(t *testing.T) {
+	broker := approval.NewBroker()
+	m := New(Options{Workspace: "/workspace/project", Broker: broker})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+
+	request := approval.Request{
+		Call: agentic.ToolUse{
+			ID: "call-command", Name: "run_command",
+			Input: map[string]any{"command": "go test ./..."},
+		},
+		Reply: make(chan bool, 1),
+	}
+	m.pending = &request
+	beforeLog := len(m.log)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if approved := <-request.Reply; !approved {
+		t.Fatal("command approval reply = false, want true")
+	}
+	if m.pending != nil || m.execution == nil {
+		t.Fatalf("after command approval pending=%v execution=%#v; want execution viewer", m.pending, m.execution)
+	}
+	if view := m.executionView(); !plainContains(view, "Command running") || !plainContains(view, "go test ./...") {
+		t.Fatalf("execution viewer does not show running command:\n%s", view)
+	}
+
+	startedAt := m.execution.startedAt
+	m.handleActivityEvent(activityevents.Event{
+		Type: activityevents.EventStarted, CallID: "call-command", Name: "run_command", At: startedAt.Add(-time.Second),
+	})
+	if !m.execution.startedAt.Equal(startedAt) {
+		t.Fatal("late started event overwrote the approval-to-execution start time")
+	}
+	m.handleActivityEvent(activityevents.Event{
+		Type: activityevents.EventOutput, CallID: "call-command", Output: "ok  example/project  0.42s\n",
+	})
+	if view := m.executionView(); !plainContains(view, "0.42s") {
+		t.Fatalf("execution viewer did not show streamed output:\n%s", view)
+	}
+	m.handleActivityEvent(activityevents.Event{Type: activityevents.EventCompleted, CallID: "call-command", Name: "run_command", Result: `{"output":"ok  example/project  0.42s\n"}`})
+	if len(m.activities) != 1 || m.activities[0].Result != "" {
+		t.Fatalf("command output was retained in Activity details: %#v", m.activities)
+	}
+	if view := m.executionView(); !plainContains(view, "Command completed") || !plainContains(view, "Finished in") {
+		t.Fatalf("execution viewer did not show completion:\n%s", view)
+	}
+	if len(m.log) != beforeLog {
+		t.Fatalf("streamed execution output changed conversation log length from %d to %d", beforeLog, len(m.log))
+	}
+
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.execution != nil {
+		t.Fatal("completed execution viewer should dismiss with Esc")
+	}
+}
+
+func TestCommandExecutionFinishedEventClosesViewer(t *testing.T) {
+	m := New(Options{Workspace: "/workspace/project"})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+	m.execution = &executionSession{
+		callID: "call-finished", name: "run_command",
+		status: ToolActivityRunning, startedAt: time.Now(),
+	}
+
+	m.handleActivityEvent(activityevents.Event{
+		Type: activityevents.EventExecutionFinished, CallID: "call-finished",
+		Output: "command output from final capture\n", Succeeded: true,
+	})
+	if m.execution.status != ToolActivityCompleted {
+		t.Fatalf("execution status = %q, want completed", m.execution.status)
+	}
+	if view := m.executionView(); !plainContains(view, "Command completed") || !plainContains(view, "command output from final capture") {
+		t.Fatalf("execution viewer did not reconcile output and completion:\n%s", view)
+	}
+}
+
+func TestRunningExecutionDoesNotLockOtherTUIKeys(t *testing.T) {
+	m := New(Options{Workspace: "/workspace/project"})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+	m.execution = &executionSession{callID: "call-running", name: "run_command", status: ToolActivityRunning}
+	m.activities = []ToolActivity{{ID: "call-running", CallID: "call-running", Name: "run_command", Status: ToolActivityRunning}}
+	m.activityCursor = 0
+
+	m.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	if !m.activityOpen {
+		t.Fatal("Ctrl+T should still open Activity while a command is running")
+	}
+}
+
+func TestCommandExecutionPaneFallsBackToFinalToolResult(t *testing.T) {
+	m := New(Options{Workspace: "/workspace/project"})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+	m.execution = &executionSession{
+		callID: "call-final-result", name: "run_command",
+		status: ToolActivityRunning, startedAt: time.Now(),
+	}
+	result := activityevents.FormatPayload(agentic.ToolExecutionResult{
+		ToolUseID: "call-final-result", ToolName: "run_command",
+		Content: map[string]any{"output": "fallback command output\n", "truncated": false},
+	})
+	m.handleActivityEvent(activityevents.Event{
+		Type: activityevents.EventCompleted, CallID: "call-final-result",
+		Name: "run_command", Result: result,
+	})
+	if view := m.executionView(); !plainContains(view, "fallback command output") || !plainContains(view, "Command completed") {
+		t.Fatalf("execution viewer did not recover output from the final tool result:\n%s", view)
+	}
+}
+
+func TestCommandExecutionPaneRedactsSecretsAcrossOutputChunks(t *testing.T) {
+	m := New(Options{Workspace: "/workspace/project"})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+	m.execution = &executionSession{callID: "call-secret", name: "run_command", status: ToolActivityRunning, startedAt: time.Now()}
+	m.handleActivityEvent(activityevents.Event{Type: activityevents.EventOutput, CallID: "call-secret", Output: "password=hunter"})
+	m.handleActivityEvent(activityevents.Event{Type: activityevents.EventOutput, CallID: "call-secret", Output: "2\n"})
+	view := m.executionView()
+	if plainContains(view, "hunter2") || !plainContains(view, "[REDACTED]") {
+		t.Fatalf("streamed output did not redact a secret split across chunks:\n%s", view)
+	}
+}
+
+func TestCommandExecutionPaneDefersQueuedApprovalUntilDismissed(t *testing.T) {
+	m := New(Options{Workspace: "/workspace/project", Broker: approval.NewBroker()})
+	m.execution = &executionSession{callID: "running", name: "run_command", status: ToolActivityRunning}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+	queued := approval.Request{Call: agentic.ToolUse{ID: "next", Name: "write_file"}, Reply: make(chan bool, 1)}
+	_, _ = m.Update(approvalMsg{request: queued})
+	if m.pending != nil || len(m.approvalQueue) != 1 {
+		t.Fatalf("pending=%v queued=%d; approval should wait behind execution viewer", m.pending, len(m.approvalQueue))
+	}
+	if item := m.findToolActivity("next"); item == nil || item.Status != ToolActivityAwaitingApproval {
+		t.Fatalf("queued tool activity = %#v; want awaiting approval", item)
+	}
+
+	m.finishExecution("running", ToolActivityCompleted, "")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.pending == nil || m.pending.Call.ID != "next" || len(m.approvalQueue) != 0 {
+		t.Fatalf("after dismiss pending=%#v queued=%d; want next approval activated", m.pending, len(m.approvalQueue))
 	}
 }

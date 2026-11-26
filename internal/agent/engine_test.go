@@ -46,3 +46,22 @@ func TestBuildSystemPromptOmitsWebResearchWhenDisabled(t *testing.T) {
 		t.Fatal("web research instructions should be omitted when web tools are disabled")
 	}
 }
+
+func TestBuildSystemPromptReflectsFileMutationPermission(t *testing.T) {
+	cfg := config.Default()
+	conservativePrompt := buildSystemPrompt("/workspace", "", cfg)
+	if !strings.Contains(conservativePrompt, "file mutations (write_file, edit_file, apply_patch, and move_file), Bash commands, and SSH commands require individual user approval") {
+		t.Fatal("default system prompt should require approval for built-in file mutations")
+	}
+
+	cfg.Workspace.AutoApproveFileMutations = true
+	autoPrompt := buildSystemPrompt("/workspace", "", cfg)
+	for _, expected := range []string{
+		"write_file, edit_file, apply_patch, and move_file) are pre-authorized",
+		"Bash commands and SSH commands still require individual user approval",
+	} {
+		if !strings.Contains(autoPrompt, expected) {
+			t.Errorf("auto-approve system prompt is missing %q", expected)
+		}
+	}
+}

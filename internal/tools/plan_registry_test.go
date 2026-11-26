@@ -33,7 +33,7 @@ func TestRegistryRegistersDurablePlanTools(t *testing.T) {
 	cfg.SSH.Enabled = false
 
 	runner := agentic.NewAgent("plan tool registration test", planRegistrationModel{})
-	registry := NewRegistry(w, cfg, approval.NewBroker(), plans)
+	registry := NewRegistry(w, cfg, approval.NewBroker(), plans, nil)
 	if err := registry.Register(runner, false); err != nil {
 		t.Fatalf("register agent tools: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestWorkspaceMutationsRequireApprovedPlanAndRespectPause(t *testing.T) {
 	cfg := config.Default()
 	cfg.Web.Enabled = false
 	cfg.SSH.Enabled = false
-	registry := NewRegistry(w, cfg, approval.NewBroker(), plans)
+	registry := NewRegistry(w, cfg, approval.NewBroker(), plans, nil)
 	sessionID, err := plans.New("test-model")
 	if err != nil {
 		t.Fatal(err)

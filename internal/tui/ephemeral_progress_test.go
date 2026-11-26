@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -338,5 +339,23 @@ func TestThinkingAndNarrationBlocksPreserveStreamOrder(t *testing.T) {
 	}
 	if narrationIndex >= thinkingIndex {
 		t.Fatalf("transient blocks were reordered: narration index=%d thinking index=%d", narrationIndex, thinkingIndex)
+	}
+}
+
+func TestFinishTurnReleasesExecutionViewerWhenCompletionEventWasLost(t *testing.T) {
+	m := New(Options{Workspace: "/workspace/project"})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+	m.started = time.Now()
+	m.execution = &executionSession{
+		callID: "call-orphaned", name: "run_command",
+		status: ToolActivityRunning, startedAt: time.Now(),
+	}
+
+	m.finishTurn()
+	if m.execution == nil || m.execution.status != ToolActivityFinished {
+		t.Fatalf("execution after finishTurn = %#v, want finished with unconfirmed status", m.execution)
+	}
+	if view := m.executionView(); !plainContains(view, "status unconfirmed") || !plainContains(view, "completion event") {
+		t.Fatalf("orphaned execution viewer does not explain missing completion event:\n%s", view)
 	}
 }

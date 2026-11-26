@@ -15,17 +15,26 @@ type Result struct {
 // Run captures stdout and stderr into one bounded buffer. The command's exit
 // error is returned alongside any output captured before it failed.
 func Run(cmd *exec.Cmd, limit int) (Result, error) {
+	return RunStreaming(cmd, limit, nil)
+}
+
+// RunStreaming captures bounded output and forwards each captured chunk as it
+// arrives. The callback runs outside the buffer lock and must not retain the
+// supplied byte slice without copying it.
+func RunStreaming(cmd *exec.Cmd, limit int, onOutput func([]byte)) (Result, error) {
 	var output boundedBuffer
 	output.limit = limit
+	output.onOutput = onOutput
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 
 	err := cmd.Run()
 	captured := output.snapshot()
-	if output.truncated {
+	truncated := output.wasTruncated()
+	if truncated {
 		captured += "\n[output truncated by Coder]"
 	}
-	return Result{Output: captured, Truncated: output.truncated}, err
+	return Result{Output: captured, Truncated: truncated}, err
 }
 
 type boundedBuffer struct {
@@ -33,11 +42,11 @@ type boundedBuffer struct {
 	data      bytes.Buffer
 	limit     int
 	truncated bool
+	onOutput  func([]byte)
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	original := len(p)
 	if b.limit < 1 {
 		b.limit = 64 * 1024
@@ -49,6 +58,16 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	if original > remaining {
 		b.truncated = true
 	}
+	onOutput := b.onOutput
+	var chunk []byte
+	if onOutput != nil && remaining > 0 {
+		chunk = append([]byte(nil), p[:remaining]...)
+	}
+	b.mu.Unlock()
+
+	if len(chunk) > 0 && onOutput != nil {
+		onOutput(chunk)
+	}
 	return original, nil
 }
 
@@ -56,4 +75,10 @@ func (b *boundedBuffer) snapshot() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.data.String()
+}
+
+func (b *boundedBuffer) wasTruncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
 }

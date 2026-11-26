@@ -12,10 +12,10 @@
 - **Ollama and compatible endpoints:** Ollama's OpenAI-compatible endpoint and configurable OpenAI-compatible servers remain supported through the Chat Completions adapter.
 - **Conversational terminal:** Bubble Tea v2 with a multiline input, streamed responses, Glamour-rendered Markdown replies, visible tool activity, and approval prompts.
 - **Shell-first workflow:** Bash is the primary project exploration and engineering interface. Shell commands always require approval.
-- **File tools:** `list_files`, `search_files`, `read_file`, `write_file`, `edit_file`, and `apply_patch`.
+- **File tools:** `list_files`, `search_files`, `read_file`, `write_file`, `edit_file`, `apply_patch`, and `move_file`.
 - **Web research (optional):** provider-backed `web_search` and `web_fetch` tools using Tavily, independent of the selected LLM provider. Results appear in the Activity panel and include source URLs.
 - **SSH:** invokes the system `ssh` binary and reuses `~/.ssh/config`, SSH keys, and your SSH agent.
-- **Conservative approvals:** every shell command, SSH command, and file mutation requires an individual approval.
+- **Conservative approvals:** every shell command, SSH command, and file mutation requires an individual approval by default. Built-in file mutations can be auto-approved through an explicit workspace setting.
 - **Workspace-aware filesystem tools:** built-in file operations reject paths outside the selected workspace and reject symlinks that resolve outside it.
 - **Crash-recoverable sessions:** workspace-scoped JSONL transcripts plus Agentic's durable execution journal; launches retain the current session, `/continue` restores its latest checkpoint, and `/new` deliberately starts fresh.
 - **Durable implementation plans:** structured per-session plans survive conversation compaction and restarts. The active plan synopsis is refreshed into every model request, while dedicated tools manage tasks, dependencies, decisions, blockers, and verification evidence.
@@ -135,6 +135,7 @@ retention = "short" # short or long (provider support varies)
 [workspace]
 root = "."
 approval_policy = "conservative"
+auto_approve_file_mutations = false # true skips per-operation approval for built-in file mutations only
 
 [ssh]
 enabled = true
@@ -271,12 +272,15 @@ See [Web research setup and security](docs/WEB_RESEARCH.md) to enable internet s
 | `web_search` | Automatic | Searches public web results through the configured search provider. Optional; enabled in `[web]`. |
 | `web_fetch` | Automatic | Retrieves Markdown for a public HTTPS URL through the configured provider. Optional; enabled in `[web]`. |
 | `run_command` | Every invocation | Runs `/bin/bash -lc` in workspace root. |
-| `write_file` | Every invocation | Atomic file replacement within workspace. |
-| `edit_file` | Every invocation | Exact text replacement in a file within workspace. |
-| `apply_patch` | Every invocation | Validates then applies a Git unified patch. |
+| `write_file` | Every invocation by default; configurable | Atomic file replacement within workspace. |
+| `edit_file` | Every invocation by default; configurable | Exact text replacement in a file within workspace. |
+| `apply_patch` | Every invocation by default; configurable | Validates then applies a Git unified patch. |
+| `move_file` | Every invocation by default; configurable | Moves or renames a regular file within the workspace; refuses to overwrite an existing destination. |
 | `ssh_exec` | Every invocation | Runs the remote command through OpenSSH. |
 
-The agent is encouraged to use the shell for project work, while dedicated file tools provide explicit, reviewable file operations.
+Set `workspace.auto_approve_file_mutations = true` to skip individual approval prompts for `write_file`, `edit_file`, `apply_patch`, and `move_file`. This permission applies only to Coder's built-in file tools: Bash commands and SSH commands still require approval, and all file tools remain restricted to the workspace. The default is `false`.
+
+The agent is encouraged to use the shell for project work, while dedicated file tools provide workspace-scoped file operations. Per-operation file approval remains enabled by default and can be disabled only for these built-in file tools.
 
 ### Important security boundary
 
@@ -362,7 +366,7 @@ Before publishing, replace the placeholder module path `github.com/ubpat16/coder
 
 - SSH command execution is implemented through OpenSSH. SCP/SFTP file transfer is not included in this first cut.
 - `/model` changes the active engine for the current process; it does not rewrite the saved default model in TOML.
-- OS-level sandboxing for Bash is intentionally not claimed or implemented. The hybrid policy relies on scoped built-in filesystem tools and per-operation command approval.
+- OS-level sandboxing for Bash is intentionally not claimed or implemented. The hybrid policy relies on scoped built-in filesystem tools, per-operation approval for Bash and SSH, and optional per-operation approval for built-in file mutations.
 - Rich diff rendering and log scrolling are early TUI capabilities; inspect the full working tree diff with your Git tools as needed.
 
 ## Diagnostics and local model readiness

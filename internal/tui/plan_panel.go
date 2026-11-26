@@ -258,8 +258,12 @@ func (m *Model) refreshPlanViewport() {
 	// the selected task was rendered, which made the remaining plan impossible
 	// to reach by scrolling. The viewport now owns scrolling for the full plan.
 	m.planTaskLineOffsets = make([]int, 0, len(m.plan.Tasks))
+	// Compute the prefix height once. Rejoining and measuring every previously
+	// rendered line for each task made plan refresh O(n²), which was especially
+	// noticeable while moving the selection through large plans.
+	lineOffset := lipgloss.Height(strings.Join(lines, "\n"))
 	for index, task := range m.plan.Tasks {
-		m.planTaskLineOffsets = append(m.planTaskLineOffsets, lipgloss.Height(strings.Join(lines, "\n")))
+		m.planTaskLineOffsets = append(m.planTaskLineOffsets, lineOffset)
 		icon, style := planTaskMarker(task.Status, m.theme)
 		marker := "  "
 		if index == m.planCursor {
@@ -271,6 +275,7 @@ func (m *Model) refreshPlanViewport() {
 			line = m.theme.activityRun.Bold(true).Render(line)
 		}
 		lines = append(lines, line)
+		lineOffset += lipgloss.Height(line)
 	}
 
 	if m.planDetails && len(m.plan.Tasks) > 0 {

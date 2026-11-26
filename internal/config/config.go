@@ -48,8 +48,9 @@ type ModelCachingConfig struct {
 }
 
 type WorkspaceConfig struct {
-	Root           string `toml:"root"`
-	ApprovalPolicy string `toml:"approval_policy"`
+	Root                     string `toml:"root"`
+	ApprovalPolicy           string `toml:"approval_policy"`
+	AutoApproveFileMutations bool   `toml:"auto_approve_file_mutations"`
 }
 
 type SSHConfig struct {

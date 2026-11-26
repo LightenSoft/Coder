@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ubpat16/coder/internal/session"
 )
 
@@ -340,11 +341,79 @@ func TestPlanPanelMouseWheelScrollsSplitPaneWithoutKeyboardFocus(t *testing.T) {
 	}
 	mouseX := m.width - 2
 	mouseY := lipgloss.Height(m.headerView()) + 2
+	m.planViewport.SetWidth(31)
 	m.Update(tea.MouseWheelMsg{X: mouseX, Y: mouseY, Button: tea.MouseWheelDown})
 	if m.planViewport.YOffset() == 0 {
 		t.Fatal("mouse wheel over the visible split plan pane did not scroll it")
 	}
 	if m.conversation.YOffset() != 0 {
 		t.Fatal("mouse wheel over the plan pane should not scroll the conversation")
+	}
+	if got := m.planViewport.Width(); got != 31 {
+		t.Fatalf("plan viewport width after wheel scroll = %d, want unchanged width 31", got)
+	}
+}
+
+func TestPlanTaskLineOffsetsPointToRenderedTaskRows(t *testing.T) {
+	m, store, sessionID, _ := newPlanPanelModel(t)
+	_, err := store.UpdatePlan(sessionID, func(plan *session.Plan) error {
+		for index := 5; index < 85; index++ {
+			plan.Tasks = append(plan.Tasks, session.PlanTask{
+				ID:     fmt.Sprintf("task-%03d", index),
+				Title:  fmt.Sprintf("Implementation task %03d", index),
+				Status: session.TaskPending,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reloadPlanFromStore()
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	rows := strings.Split(ansi.Strip(m.planViewport.GetContent()), "\n")
+	if len(m.planTaskLineOffsets) != len(m.plan.Tasks) {
+		t.Fatalf("task line offsets = %d, tasks = %d", len(m.planTaskLineOffsets), len(m.plan.Tasks))
+	}
+	for index, task := range m.plan.Tasks {
+		line := m.planTaskLineOffsets[index]
+		if line < 0 || line >= len(rows) {
+			t.Fatalf("task %q offset %d is outside rendered content with %d rows", task.ID, line, len(rows))
+		}
+		if !strings.Contains(rows[line], task.ID) {
+			t.Fatalf("task %q offset %d points to %q", task.ID, line, rows[line])
+		}
+	}
+}
+
+func BenchmarkRefreshPlanViewport256Tasks(b *testing.B) {
+	store, err := session.NewStore(b.TempDir(), "/workspace/plan-benchmark")
+	if err != nil {
+		b.Fatal(err)
+	}
+	sessionID, err := store.New("benchmark/model")
+	if err != nil {
+		b.Fatal(err)
+	}
+	tasks := make([]session.PlanTask, 256)
+	for index := range tasks {
+		tasks[index] = session.PlanTask{
+			ID:     fmt.Sprintf("task-%04d", index),
+			Title:  fmt.Sprintf("Implementation task %04d", index),
+			Status: session.TaskPending,
+		}
+	}
+	if _, err := store.CreatePlan(sessionID, session.Plan{
+		Title: "Large plan benchmark", Objective: "Measure plan viewport refresh cost", Tasks: tasks,
+	}); err != nil {
+		b.Fatal(err)
+	}
+	m := New(Options{Workspace: "/workspace/plan-benchmark", Sessions: store, SessionID: sessionID})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	b.ResetTimer()
+	for range b.N {
+		m.refreshPlanViewport()
 	}
 }

@@ -220,6 +220,50 @@ func (r *Registry) editFile(in editFileInput) (fileOutput, error) {
 	return fileOutput{Path: filepath.ToSlash(in.Path), Message: "file edited"}, nil
 }
 
+func (r *Registry) moveFile(in moveFileInput) (fileOutput, error) {
+	source, err := r.workspace.Resolve(in.Source, false)
+	if err != nil {
+		return fileOutput{}, err
+	}
+	sourceInfo, err := os.Lstat(source)
+	if err != nil {
+		return fileOutput{}, err
+	}
+	if !sourceInfo.Mode().IsRegular() {
+		return fileOutput{}, fmt.Errorf("source %q is not a regular file", in.Source)
+	}
+
+	destination, err := r.workspace.Resolve(in.Destination, false)
+	if err != nil {
+		return fileOutput{}, err
+	}
+	if source == destination {
+		return fileOutput{}, fmt.Errorf("source and destination refer to the same path")
+	}
+	if _, err := os.Lstat(destination); err == nil {
+		return fileOutput{}, fmt.Errorf("destination %q already exists", in.Destination)
+	} else if !os.IsNotExist(err) {
+		return fileOutput{}, err
+	}
+	parentInfo, err := os.Stat(filepath.Dir(destination))
+	if err != nil {
+		return fileOutput{}, fmt.Errorf("destination directory: %w", err)
+	}
+	if !parentInfo.IsDir() {
+		return fileOutput{}, fmt.Errorf("destination parent for %q is not a directory", in.Destination)
+	}
+	if err := os.Rename(source, destination); err != nil {
+		return fileOutput{}, fmt.Errorf("move %q to %q: %w", in.Source, in.Destination, err)
+	}
+
+	sourceRel, _ := filepath.Rel(r.workspace.Root, source)
+	destinationRel, _ := filepath.Rel(r.workspace.Root, destination)
+	return fileOutput{
+		Path:    filepath.ToSlash(destinationRel),
+		Message: fmt.Sprintf("moved %s to %s", filepath.ToSlash(sourceRel), filepath.ToSlash(destinationRel)),
+	}, nil
+}
+
 // atomicWrite keeps existing permissions and avoids exposing partially written files.
 func atomicWrite(path string, data []byte) error {
 	mode := os.FileMode(0o600)

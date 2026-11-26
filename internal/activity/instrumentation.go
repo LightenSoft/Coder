@@ -13,6 +13,22 @@ type Instrumentation struct {
 	broker *Broker
 }
 
+type callIDContextKey struct{}
+
+// CallIDFromContext returns the current Agentic tool-call ID. Prefer the
+// framework-owned invocation metadata; the private value remains as a fallback
+// for direct instrumentation tests and non-driver callers.
+func CallIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if call, ok := agentic.CurrentToolCall(ctx); ok && call.ID != "" {
+		return call.ID
+	}
+	callID, _ := ctx.Value(callIDContextKey{}).(string)
+	return callID
+}
+
 func NewInstrumentation(broker *Broker) *Instrumentation {
 	return &Instrumentation{broker: broker}
 }
@@ -29,6 +45,9 @@ func (i *Instrumentation) StartTool(ctx context.Context, operation agentic.ToolO
 	if i == nil || i.broker == nil {
 		return ctx, nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	started := time.Now()
 	call := operation.Call
@@ -38,7 +57,8 @@ func (i *Instrumentation) StartTool(ctx context.Context, operation agentic.ToolO
 		Attempt: operation.Attempt, Arguments: arguments, At: started,
 	})
 
-	return ctx, &toolSpan{
+	toolCtx := context.WithValue(ctx, callIDContextKey{}, call.ID)
+	return toolCtx, &toolSpan{
 		broker: i.broker, ctx: ctx, callID: call.ID, name: call.Name,
 		attempt: operation.Attempt, arguments: arguments,
 	}

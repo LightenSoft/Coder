@@ -33,3 +33,37 @@ func TestRunReturnsOutputOnCommandFailure(t *testing.T) {
 		t.Fatalf("unexpected captured output: %q", result.Output)
 	}
 }
+
+func TestRunStreamingForwardsCapturedOutputAsItArrives(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "printf 'first'; sleep 0.02; printf ' second'")
+	var streamed strings.Builder
+	result, err := RunStreaming(cmd, 1024, func(chunk []byte) {
+		_, _ = streamed.Write(chunk)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Output != "first second" {
+		t.Fatalf("captured output = %q, want %q", result.Output, "first second")
+	}
+	if got := streamed.String(); got != result.Output {
+		t.Fatalf("streamed output = %q, want %q", got, result.Output)
+	}
+}
+
+func TestRunStreamingDoesNotEmitBytesBeyondCaptureLimit(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "printf 'abcdefghij'")
+	var streamed strings.Builder
+	result, err := RunStreaming(cmd, 5, func(chunk []byte) {
+		_, _ = streamed.Write(chunk)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Truncated {
+		t.Fatal("expected output to be marked truncated")
+	}
+	if got := streamed.String(); got != "abcde" {
+		t.Fatalf("streamed output = %q, want captured prefix %q", got, "abcde")
+	}
+}

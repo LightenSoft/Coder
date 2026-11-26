@@ -2,11 +2,13 @@
 
 ## Approval is not sandboxing
 
-Coder's conservative approval policy asks before each shell command, SSH command, and file mutation. Once approved, Bash runs as the current operating-system user. A command can therefore read or modify any resource that the user can access. Do not approve commands you do not understand.
+Coder's default conservative approval policy asks before each shell command, SSH command, and file mutation. Setting `workspace.auto_approve_file_mutations = true` disables individual approval prompts only for the built-in `write_file`, `edit_file`, `apply_patch`, and `move_file` tools. Bash and SSH continue to require approval. Enable this only for a workspace where you trust the agent to make file changes without reviewing each operation.
+
+Once approved, Bash runs as the current operating-system user. A command can therefore read or modify any resource that the user can access. Approval is not an operating-system sandbox; do not approve commands you do not understand.
 
 ## Built-in filesystem tools
 
-The dedicated read/write tools are rooted at the current workspace. They reject `..` traversal and symlinks that resolve outside the workspace. Writes use atomic replacement. This is a guardrail against accidental path mistakes, not a defence against arbitrary approved shell commands.
+The dedicated read/write/move tools are rooted at the current workspace. They reject `..` traversal and symlinks that resolve outside the workspace. Writes use atomic replacement. `move_file` is limited to regular files and refuses to overwrite an existing destination. These checks are guardrails against accidental path mistakes, not a defence against arbitrary approved shell commands.
 
 ## Model endpoint trust
 

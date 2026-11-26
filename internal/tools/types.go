@@ -60,6 +60,11 @@ type editFileInput struct {
 	ReplaceAll bool   `json:"replace_all,omitempty" description:"Replace every occurrence instead of the first."`
 }
 
+type moveFileInput struct {
+	Source      string `json:"source" description:"Existing regular file path relative to the workspace root."`
+	Destination string `json:"destination" description:"New file path relative to the workspace root. The destination must not already exist."`
+}
+
 type applyPatchInput struct {
 	Patch string `json:"patch" description:"Unified Git diff to apply. Paths must remain within the workspace."`
 }

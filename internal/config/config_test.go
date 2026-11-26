@@ -41,6 +41,23 @@ max_iterations = 20
 	}
 }
 
+func TestLoadAutoApproveFileMutationsPermission(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	contents := `[workspace]
+auto_approve_file_mutations = true
+`
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !cfg.Workspace.AutoApproveFileMutations {
+		t.Fatal("auto_approve_file_mutations was not loaded")
+	}
+}
+
 func TestValidateMaxToolCallBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

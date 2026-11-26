@@ -17,6 +17,10 @@ type Client struct {
 }
 
 func (c Client) Exec(ctx context.Context, host, command string, outputLimit int) (executil.Result, error) {
+	return c.ExecStreaming(ctx, host, command, outputLimit, nil)
+}
+
+func (c Client) ExecStreaming(ctx context.Context, host, command string, outputLimit int, onOutput func([]byte)) (executil.Result, error) {
 	host = strings.TrimSpace(host)
 	if host == "" || strings.HasPrefix(host, "-") || !hostPattern.MatchString(host) {
 		return executil.Result{}, fmt.Errorf("invalid SSH host or alias %q", host)
@@ -29,7 +33,7 @@ func (c Client) Exec(ctx context.Context, host, command string, outputLimit int)
 		binary = "ssh"
 	}
 	cmd := exec.CommandContext(ctx, binary, "-T", "-o", "BatchMode=yes", host, command)
-	result, err := executil.Run(cmd, outputLimit)
+	result, err := executil.RunStreaming(cmd, outputLimit, onOutput)
 	if err != nil {
 		return result, fmt.Errorf("command failed: %w", err)
 	}

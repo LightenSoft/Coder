@@ -27,7 +27,10 @@ func TestInstrumentationPublishesToolLifecycleWithoutMutatingCall(t *testing.T) 
 		Call: call, Attempt: 2,
 	})
 	if ctx == nil || span == nil {
-		t.Fatal("StartTool should return the original context and a lifecycle span")
+		t.Fatal("StartTool should return a call-scoped context and lifecycle span")
+	}
+	if got := CallIDFromContext(ctx); got != call.ID {
+		t.Fatalf("call ID in tool context = %q, want %q", got, call.ID)
 	}
 
 	started := <-broker.Events()
@@ -75,10 +78,22 @@ func TestInstrumentationPublishesFailureAndSuspension(t *testing.T) {
 	}
 }
 
+func TestCallIDFromContextUsesAgenticToolCallMetadata(t *testing.T) {
+	ctx := agentic.WithToolCallContext(context.Background(), agentic.ToolCallContext{
+		ID: "call-agentic", Name: "run_command", Attempt: 1,
+	})
+	if got := CallIDFromContext(ctx); got != "call-agentic" {
+		t.Fatalf("call ID = %q, want call-agentic", got)
+	}
+}
+
 func TestInstrumentationWithoutBrokerIsSafe(t *testing.T) {
 	instrumentation := NewInstrumentation(nil)
 	ctx, span := instrumentation.StartTool(context.Background(), agentic.ToolOperation{})
 	if ctx == nil || span != nil {
 		t.Fatalf("StartTool without broker returned context=%v span=%v", ctx, span)
+	}
+	if got := CallIDFromContext(ctx); got != "" {
+		t.Fatalf("call ID without broker = %q, want empty", got)
 	}
 }

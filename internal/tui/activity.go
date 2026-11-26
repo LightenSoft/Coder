@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ const (
 	ToolActivityRunning          ToolActivityStatus = "running"
 	ToolActivityCompleted        ToolActivityStatus = "completed"
 	ToolActivityFailed           ToolActivityStatus = "failed"
+	ToolActivityFinished         ToolActivityStatus = "finished (unconfirmed)"
 	ToolActivityRejected         ToolActivityStatus = "rejected"
 	ToolActivitySuspended        ToolActivityStatus = "suspended"
 )
@@ -60,6 +62,24 @@ func (m *Model) handleActivityEvent(event activityevents.Event) {
 	if event.Type == "" {
 		return
 	}
+	if event.Type == activityevents.EventOutput {
+		m.appendExecutionOutput(event.CallID, event.Output)
+		return
+	}
+	if event.Type == activityevents.EventExecutionFinished {
+		status := ToolActivityCompleted
+		if !event.Succeeded {
+			status = ToolActivityFailed
+		}
+		callID := event.CallID
+		if callID == "" && m.execution != nil && m.execution.name == event.Name {
+			callID = m.execution.callID
+		}
+		m.reconcileExecutionOutput(callID, event.Output)
+		m.finishExecution(callID, status, event.Error)
+		return
+	}
+
 	item := m.findToolActivity(event.CallID)
 	if item == nil && event.CallID == "" {
 		item = m.findPendingToolActivity(event.Name)
@@ -80,7 +100,15 @@ func (m *Model) handleActivityEvent(event activityevents.Event) {
 	switch event.Type {
 	case activityevents.EventStarted:
 		item.Status = ToolActivityRunning
-		item.StartedAt = event.At
+		if m.execution != nil && m.execution.callID == event.CallID {
+			m.execution.status = ToolActivityRunning
+			item.StartedAt = m.execution.startedAt
+		} else if m.isAwaitingApproval(event.CallID) {
+			item.Status = ToolActivityAwaitingApproval
+			item.StartedAt = event.At
+		} else {
+			item.StartedAt = event.At
+		}
 		if item.StartedAt.IsZero() {
 			item.StartedAt = time.Now()
 		}
@@ -88,7 +116,22 @@ func (m *Model) handleActivityEvent(event activityevents.Event) {
 		item.Result, item.Error = "", ""
 	case activityevents.EventCompleted:
 		item.Status = ToolActivityCompleted
-		item.Result = event.Result
+		if m.execution != nil && m.execution.callID == event.CallID {
+			if isCommandExecution(item.Name) {
+				// The final tool result is authoritative. Reconcile it with streamed
+				// chunks so the viewer still displays output if a presentation
+				// event was missed or could not be correlated.
+				m.reconcileExecutionOutput(event.CallID, commandOutputFromResult(event.Result))
+			}
+			m.finishExecution(event.CallID, ToolActivityCompleted, "")
+		}
+		if !isCommandExecution(item.Name) {
+			item.Result = event.Result
+		} else {
+			// Command output belongs to the transient execution pane, not the
+			// retained Activity summary shown after that pane is dismissed.
+			item.Result = ""
+		}
 		item.FinishedAt = event.At
 		if item.FinishedAt.IsZero() {
 			item.FinishedAt = time.Now()
@@ -102,17 +145,37 @@ func (m *Model) handleActivityEvent(event activityevents.Event) {
 		}
 	case activityevents.EventFailed:
 		item.Status = ToolActivityFailed
+		if m.execution != nil && m.execution.callID == event.CallID {
+			m.finishExecution(event.CallID, ToolActivityFailed, event.Error)
+		}
 		item.Error = event.Error
 		item.FinishedAt = event.At
 		if item.FinishedAt.IsZero() {
 			item.FinishedAt = time.Now()
 		}
-		m.activityOpen = true
-		m.activityExpanded[item.ID] = true
+		if m.execution == nil || m.execution.callID != event.CallID {
+			m.activityOpen = true
+			m.activityExpanded[item.ID] = true
+		}
 	}
 	m.activityCursor = m.activityIndex(item.ID)
 	m.refreshActivityViewport(event.Type == activityevents.EventFailed)
 	m.resizeConversation()
+}
+
+func (m *Model) isAwaitingApproval(callID string) bool {
+	if callID == "" {
+		return false
+	}
+	if m.pending != nil && m.pending.Call.ID == callID {
+		return true
+	}
+	for i := range m.approvalQueue {
+		if m.approvalQueue[i].Call.ID == callID {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Model) addToolPreview(call *agentic.ToolUse) {
@@ -269,7 +332,7 @@ func (m *Model) handleActivityKey(key string) bool {
 }
 
 func (m *Model) activityHeaderView() string {
-	completed, queued, running, failed, waiting, suspended, rejected := 0, 0, 0, 0, 0, 0, 0
+	completed, queued, running, failed, waiting, suspended, rejected, unconfirmed := 0, 0, 0, 0, 0, 0, 0, 0
 	for _, item := range m.activities {
 		switch item.Status {
 		case ToolActivityCompleted:
@@ -282,6 +345,8 @@ func (m *Model) activityHeaderView() string {
 			waiting++
 		case ToolActivityFailed:
 			failed++
+		case ToolActivityFinished:
+			unconfirmed++
 		case ToolActivitySuspended:
 			suspended++
 		case ToolActivityRejected:
@@ -309,6 +374,9 @@ func (m *Model) activityHeaderView() string {
 	}
 	if rejected > 0 {
 		parts = append(parts, fmt.Sprintf("%d rejected", rejected))
+	}
+	if unconfirmed > 0 {
+		parts = append(parts, fmt.Sprintf("%d unconfirmed", unconfirmed))
 	}
 
 	action := "Ctrl+T to expand"
@@ -369,7 +437,7 @@ func (m *Model) updateActivityViewportHeight() {
 	height := maxActivityViewportHeight
 	if m.height > 0 {
 		reserved := lipgloss.Height(m.headerView()) + lipgloss.Height(m.composerView()) + lipgloss.Height(m.statusView())
-		if approval := m.approvalView(); approval != "" {
+		if approval := m.approvalPaneView(); approval != "" {
 			reserved += lipgloss.Height(approval)
 		}
 		if help := m.helpView(); help != "" {
@@ -404,6 +472,8 @@ func (m *Model) activityContent() string {
 			icon, style = "✓", m.theme.activityOK
 		case ToolActivityFailed:
 			icon, style = "✗", m.theme.error
+		case ToolActivityFinished:
+			icon, style = "?", m.theme.warning
 		case ToolActivityRejected:
 			icon, style = "⊘", m.theme.muted
 		case ToolActivitySuspended:
@@ -463,4 +533,28 @@ func indentActivity(value, prefix string) []string {
 		lines = append(lines, prefix+line)
 	}
 	return lines
+}
+
+// commandOutputFromResult extracts the commandOutput payload embedded in
+// Agentic's ToolExecutionResult. It returns an empty string for unrelated or
+// malformed activity results.
+func commandOutputFromResult(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return ""
+	}
+	var direct struct {
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal([]byte(value), &direct); err == nil && direct.Output != "" {
+		return direct.Output
+	}
+	var wrapped struct {
+		Content struct {
+			Output string `json:"output"`
+		} `json:"Content"`
+	}
+	if err := json.Unmarshal([]byte(value), &wrapped); err != nil {
+		return ""
+	}
+	return wrapped.Content.Output
 }

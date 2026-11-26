@@ -15,10 +15,12 @@ import (
 type EventType string
 
 const (
-	EventStarted   EventType = "started"
-	EventCompleted EventType = "completed"
-	EventFailed    EventType = "failed"
-	EventSuspended EventType = "suspended"
+	EventStarted           EventType = "started"
+	EventOutput            EventType = "output"
+	EventExecutionFinished EventType = "execution_finished"
+	EventCompleted         EventType = "completed"
+	EventFailed            EventType = "failed"
+	EventSuspended         EventType = "suspended"
 )
 
 const maxPayloadRunes = 6000
@@ -32,7 +34,9 @@ type Event struct {
 	Attempt   int
 	Arguments string
 	Result    string
+	Output    string
 	Error     string
+	Succeeded bool
 	At        time.Time
 }
 
@@ -124,6 +128,12 @@ func isSensitiveKey(key string) bool {
 		}
 	}
 	return false
+}
+
+// FormatOutput redacts common credential patterns without trimming whitespace,
+// so terminal output retains its original line structure in the transient UI.
+func FormatOutput(value string) string {
+	return redactText(value)
 }
 
 // FormatText redacts common credential patterns and bounds raw activity text.

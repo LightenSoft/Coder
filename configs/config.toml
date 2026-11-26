@@ -20,6 +20,9 @@ retention = "short" # short or long (provider support varies)
 [workspace]
 root = "."
 approval_policy = "conservative"
+# Automatically approve the built-in write_file, edit_file, apply_patch and move_file tools.
+# Bash and SSH commands continue to require approval.
+auto_approve_file_mutations = false
 
 [ssh]
 enabled = true

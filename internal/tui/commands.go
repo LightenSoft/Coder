@@ -27,7 +27,11 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	case "status":
 		m.addLog(fmt.Sprintf("Workspace: %s | Model: %s/%s | Session: %s | Iterations: configured in TOML", m.workspace, m.provider, m.modelName, m.sessionID))
 	case "approvals":
-		m.addLog("Approval policy: conservative. Every Bash, SSH, write_file, edit_file and apply_patch operation requires an individual approval.")
+		if m.autoApproveFileMutations {
+			m.addLog("Approval policy: conservative. write_file, edit_file, apply_patch and move_file are automatically approved by workspace.auto_approve_file_mutations. Bash and SSH commands still require an individual approval.")
+		} else {
+			m.addLog("Approval policy: conservative. Every Bash, SSH, write_file, edit_file, apply_patch and move_file operation requires an individual approval.")
+		}
 	case "model":
 		if len(args) >= 2 {
 			if m.busy || m.recovering {

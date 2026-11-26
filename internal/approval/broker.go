@@ -21,6 +21,15 @@ func NewBroker() *Broker { return &Broker{requests: make(chan Request)} }
 func (b *Broker) Requests() <-chan Request { return b.requests }
 
 func (b *Broker) Ask(ctx context.Context, call agentic.ToolUse) (bool, error) {
+	// Agentic's ApprovalTool callback currently provides the tool name and
+	// input but may omit ToolUse.ID. Restore the ID from the public invocation
+	// metadata so the approval UI can correlate this request with lifecycle
+	// and streamed-output events.
+	if call.ID == "" && ctx != nil {
+		if current, ok := agentic.CurrentToolCall(ctx); ok && current.ID != "" && current.Name == call.Name {
+			call.ID = current.ID
+		}
+	}
 	req := Request{Call: call, Reply: make(chan bool, 1)}
 	select {
 	case b.requests <- req:

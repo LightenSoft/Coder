@@ -37,28 +37,29 @@ type SessionCloser interface {
 type Switcher func(provider, modelID string) (ChatEngine, error)
 
 type Options struct {
-	AppContext           context.Context
-	Engine               ChatEngine
-	Broker               *approval.Broker
-	Activity             *activityevents.Broker
-	PlanEvents           <-chan session.PlanEvent
-	Sessions             *session.Store
-	SessionID            string
-	ResumeAvailable      bool
-	Workspace            string
-	Provider             string
-	Model                string
-	ConfigPath           string
-	Available            []string
-	SwitchModel          Switcher
-	Planning             bool
-	Verbose              bool
-	CompactToolActivity  bool
-	NotificationsEnabled bool
-	Notify               func(context.Context, string, string) error
-	Theme                string
-	CostService          *costexplorer.Service
-	CostExportDir        string
+	AppContext               context.Context
+	Engine                   ChatEngine
+	Broker                   *approval.Broker
+	Activity                 *activityevents.Broker
+	PlanEvents               <-chan session.PlanEvent
+	Sessions                 *session.Store
+	SessionID                string
+	ResumeAvailable          bool
+	Workspace                string
+	Provider                 string
+	Model                    string
+	ConfigPath               string
+	Available                []string
+	SwitchModel              Switcher
+	Planning                 bool
+	AutoApproveFileMutations bool
+	Verbose                  bool
+	CompactToolActivity      bool
+	NotificationsEnabled     bool
+	Notify                   func(context.Context, string, string) error
+	Theme                    string
+	CostService              *costexplorer.Service
+	CostExportDir            string
 }
 
 type Model struct {
@@ -97,37 +98,43 @@ type Model struct {
 	costDimension  string
 	switchModel    Switcher
 
-	input                textarea.Model
-	conversation         viewport.Model
-	activityViewport     viewport.Model
-	activities           []ToolActivity
-	activityOpen         bool
-	activityCursor       int
-	activityExpanded     map[string]bool
-	width                int
-	height               int
-	log                  []string
-	streaming            strings.Builder
-	thinking             strings.Builder
-	stream               *agentic.StreamResult
-	turnCtx              context.Context
-	cancelTurn           context.CancelFunc
-	pending              *approval.Request
-	approvalQueue        []approval.Request
-	showDetails          bool
-	showHelp             bool
-	busy                 bool
-	recovering           bool
-	planning             bool
-	verbose              bool
-	compactToolActivity  bool
-	notificationsEnabled bool
-	notifier             func(context.Context, string, string) error
-	started              time.Time
-	turnFailed           bool
-	turnCancelled        bool
-	historyCache         []agentic.Message
-	theme                theme
+	input                    textarea.Model
+	conversation             viewport.Model
+	activityViewport         viewport.Model
+	executionViewport        viewport.Model
+	execution                *executionSession
+	activities               []ToolActivity
+	activityOpen             bool
+	activityCursor           int
+	activityExpanded         map[string]bool
+	width                    int
+	height                   int
+	log                      []string
+	streaming                strings.Builder
+	thinking                 strings.Builder
+	stream                   *agentic.StreamResult
+	deferUIUpdates           bool
+	conversationSyncPending  bool
+	layoutPending            bool
+	turnCtx                  context.Context
+	cancelTurn               context.CancelFunc
+	pending                  *approval.Request
+	approvalQueue            []approval.Request
+	showDetails              bool
+	showHelp                 bool
+	busy                     bool
+	recovering               bool
+	planning                 bool
+	autoApproveFileMutations bool
+	verbose                  bool
+	compactToolActivity      bool
+	notificationsEnabled     bool
+	notifier                 func(context.Context, string, string) error
+	started                  time.Time
+	turnFailed               bool
+	turnCancelled            bool
+	historyCache             []agentic.Message
+	theme                    theme
 }
 
 type streamReadyMsg struct {
@@ -136,9 +143,9 @@ type streamReadyMsg struct {
 	err           error
 }
 
-type streamEventMsg struct {
-	event agentic.StreamEvent
-	ok    bool
+type streamEventsMsg struct {
+	events []agentic.StreamEvent
+	open   bool
 }
 
 type planEventMsg struct {
@@ -216,12 +223,13 @@ func New(opts Options) *Model {
 		provider: opts.Provider, modelName: opts.Model, configPath: opts.ConfigPath,
 		available: opts.Available, switchModel: opts.SwitchModel, input: input,
 		costService: opts.CostService, costExportDir: opts.CostExportDir,
-		conversation:     viewport.New(viewport.WithWidth(80), viewport.WithHeight(12)),
-		activityViewport: viewport.New(viewport.WithWidth(80), viewport.WithHeight(1)),
-		planViewport:     viewport.New(viewport.WithWidth(36), viewport.WithHeight(12)),
-		planEvents:       opts.PlanEvents,
-		activityExpanded: make(map[string]bool), activityCursor: -1,
-		planning: opts.Planning, verbose: opts.Verbose,
+		conversation:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(12)),
+		activityViewport:  viewport.New(viewport.WithWidth(80), viewport.WithHeight(1)),
+		executionViewport: viewport.New(viewport.WithWidth(76), viewport.WithHeight(6)),
+		planViewport:      viewport.New(viewport.WithWidth(36), viewport.WithHeight(12)),
+		planEvents:        opts.PlanEvents,
+		activityExpanded:  make(map[string]bool), activityCursor: -1,
+		planning: opts.Planning, autoApproveFileMutations: opts.AutoApproveFileMutations, verbose: opts.Verbose,
 		compactToolActivity:  opts.CompactToolActivity,
 		notificationsEnabled: opts.NotificationsEnabled, notifier: sender,
 		theme: uiTheme,
@@ -233,6 +241,7 @@ func New(opts Options) *Model {
 	m.conversation.FillHeight = true
 	m.planViewport.FillHeight = true
 	m.activityViewport.FillHeight = true
+	m.executionViewport.FillHeight = true
 	m.conversation.MouseWheelEnabled = true
 	m.activityViewport.SoftWrap = true
 	m.activityViewport.MouseWheelEnabled = true
@@ -280,10 +289,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case approvalMsg:
-		if m.pending == nil {
+		if m.pending == nil && m.execution == nil {
 			m.activateApproval(msg.request)
 		} else {
 			m.approvalQueue = append(m.approvalQueue, msg.request)
+			m.markToolAwaitingApproval(msg.request.Call)
 		}
 		m.refreshPlanViewport()
 		cmds := []tea.Cmd{waitApproval(m.broker)}
@@ -319,7 +329,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case activityEventMsg:
 		m.handleActivityEvent(msg.event)
-		if m.hasPlanPanel() && m.planOpen {
+		if msg.event.Type != activityevents.EventOutput && msg.event.Type != activityevents.EventExecutionFinished && m.hasPlanPanel() && m.planOpen {
 			m.refreshPlanViewport()
 		}
 		return m, waitActivity(m.activityBroker)
@@ -358,11 +368,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.stream = msg.stream
 		return m, waitStream(msg.stream.Events)
 
-	case streamEventMsg:
-		if !msg.ok {
+	case streamEventsMsg:
+		if len(msg.events) > 0 {
+			m.handleStreamEvents(msg.events)
+		}
+		if !msg.open {
 			return m, m.finishTurn()
 		}
-		m.handleStreamEvent(msg.event)
 		if m.stream != nil {
 			return m, waitStream(m.stream.Events)
 		}
@@ -420,6 +432,35 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
+		if m.execution != nil {
+			switch key {
+			case "pgup", "ctrl+u":
+				m.executionViewport.PageUp()
+				return m, nil
+			case "pgdown", "ctrl+d":
+				m.executionViewport.PageDown()
+				return m, nil
+			case "ctrl+home":
+				m.executionViewport.GotoTop()
+				return m, nil
+			case "ctrl+end":
+				m.executionViewport.GotoBottom()
+				return m, nil
+			case "ctrl+c":
+				if m.cancelTurn != nil {
+					m.turnCancelled = true
+					m.cancelTurn()
+					m.cancelTurn = nil
+				}
+				return m, nil
+			case "enter", "esc":
+				m.dismissExecution()
+				return m, nil
+			}
+			// Do not lock the rest of the TUI while a command is running.
+			// Unhandled keys continue through the normal navigation/composer path.
+		}
+
 		if handled, cmd := m.handlePlanningApprovalKey(msg); handled {
 			return m, tea.Batch(cmd, m.ensurePlanClock())
 		}
@@ -445,8 +486,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.conversation.GotoBottom()
 				return m, nil
 			case "y", "Y", "enter":
-				_ = m.broker.Resolve(*m.pending, true)
-				// The handler publishes Running once execution actually begins.
+				request := *m.pending
+				if err := m.broker.Resolve(request, true); err != nil {
+					m.addLog(m.theme.warning.Render("Could not approve tool: ") + err.Error())
+					return m, nil
+				}
+				if isCommandExecution(request.Call.Name) {
+					m.pending = nil
+					m.beginExecution(request.Call)
+					return m, nil
+				}
 				m.advanceApprovalQueue()
 				return m, nil
 			case "n", "N", "esc":
@@ -509,22 +558,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var inputCmd, viewportCmd tea.Cmd
 
-	// Mouse-wheel events are routed by their position rather than keyboard
-	// focus. This lets the visible split plan pane scroll independently while
-	// the conversation remains focused.
+	// Route mouse input before the generic component update path. In
+	// particular, scrolling must not call resizeConversation: that path
+	// rebuilds the plan, transcript and full layout, which makes every wheel
+	// tick disproportionately expensive on long sessions.
 	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
-		mouse := wheel.Mouse()
-		if m.planViewportContains(mouse.X, mouse.Y) {
-			m.planViewport, viewportCmd = m.planViewport.Update(msg)
-			return m, viewportCmd
-		}
-		// In split mode the left side remains the conversation, even while the
-		// plan has keyboard focus. Let the pointer choose which pane to scroll.
-		mainTop := lipgloss.Height(m.headerView())
-		if m.planVisibleInSplit() && mouse.Y >= mainTop && mouse.Y < mainTop+m.conversation.Height() {
-			m.conversation, viewportCmd = m.conversation.Update(msg)
-			return m, viewportCmd
-		}
+		return m, m.handleMouseWheel(wheel)
+	}
+	switch msg.(type) {
+	case tea.MouseMotionMsg, tea.MouseClickMsg, tea.MouseReleaseMsg:
+		// Coder currently has no click/drag interactions. Ignore these events
+		// rather than sending them through textarea and layout recalculation.
+		return m, nil
 	}
 
 	if _, isKey := msg.(tea.KeyPressMsg); !isKey {
@@ -541,6 +586,53 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.resizeConversation()
 
 	return m, tea.Batch(inputCmd, viewportCmd)
+}
+
+func (m *Model) handleMouseWheel(msg tea.MouseWheelMsg) tea.Cmd {
+	if m.execution != nil {
+		var cmd tea.Cmd
+		m.executionViewport, cmd = m.executionViewport.Update(msg)
+		return cmd
+	}
+	mouse := msg.Mouse()
+	if m.planViewportContains(mouse.X, mouse.Y) {
+		var cmd tea.Cmd
+		m.planViewport, cmd = m.planViewport.Update(msg)
+		return cmd
+	}
+
+	// Activity is the final section in the layout. Route wheel events only to
+	// its scrollable body; the header and footer remain inert.
+	if m.activityOpen && m.height > 0 {
+		activityTop := m.height - lipgloss.Height(m.activityView())
+		activityBodyTop := activityTop + lipgloss.Height(m.activityHeaderView())
+		if mouse.Y >= activityBodyTop && mouse.Y < activityBodyTop+m.activityViewport.Height() {
+			var cmd tea.Cmd
+			m.activityViewport, cmd = m.activityViewport.Update(msg)
+			return cmd
+		}
+	}
+
+	conversationTop := lipgloss.Height(m.headerView())
+	if m.hasPlanPanel() && m.planOpen && m.planNarrowMode() && !m.planFocus {
+		conversationTop += lipgloss.Height(m.planSummaryView())
+	}
+	if mouse.Y < conversationTop || mouse.Y >= conversationTop+m.conversation.Height() {
+		return nil
+	}
+	if m.planVisibleInSplit() && mouse.X >= m.conversation.Width() {
+		// The separator and plan pane do not belong to the conversation.
+		return nil
+	}
+	if m.hasPlanPanel() && m.planOpen && m.planNarrowMode() && m.planFocus {
+		// The dedicated narrow plan view owns the entire main viewport. Its
+		// actual area was handled by planViewportContains above.
+		return nil
+	}
+
+	var cmd tea.Cmd
+	m.conversation, cmd = m.conversation.Update(msg)
+	return cmd
 }
 
 func (m *Model) View() tea.View {
@@ -582,7 +674,7 @@ func (m *Model) renderContent() string {
 		parts = append(parts, m.conversation.View())
 	}
 
-	if approval := m.approvalView(); approval != "" {
+	if approval := m.approvalPaneView(); approval != "" {
 		parts = append(parts, approval)
 	}
 	if decision := m.planningDecisionView(); decision != "" {
@@ -809,6 +901,7 @@ func operationLabel(name string) string {
 		"write_file":  "Write file",
 		"edit_file":   "Edit file",
 		"apply_patch": "Apply patch",
+		"move_file":   "Move file",
 	}
 	if label, ok := labels[name]; ok {
 		return label
@@ -842,9 +935,14 @@ func (m *Model) resizeConversation() {
 	if m.width <= 0 || m.height <= 0 {
 		return
 	}
+	if m.deferUIUpdates {
+		m.layoutPending = true
+		return
+	}
 
 	wasAtBottom := m.conversation.AtBottom()
 	m.input.SetWidth(max(1, m.width-4))
+	m.updateExecutionViewport()
 	m.updateActivityViewportHeight()
 
 	reserved := lipgloss.Height(m.headerView()) +
@@ -855,7 +953,7 @@ func (m *Model) resizeConversation() {
 	if m.hasPlanPanel() && m.planOpen && m.planNarrowMode() && !m.planFocus {
 		reserved += lipgloss.Height(m.planSummaryView())
 	}
-	if approval := m.approvalView(); approval != "" {
+	if approval := m.approvalPaneView(); approval != "" {
 		reserved += lipgloss.Height(approval)
 	}
 	if decision := m.planningDecisionView(); decision != "" {
@@ -871,7 +969,7 @@ func (m *Model) resizeConversation() {
 	if m.hasPlanPanel() && m.planOpen && m.planNarrowMode() && !m.planFocus {
 		separators++ // compact plan summary is an additional section
 	}
-	if m.approvalView() != "" {
+	if m.approvalPaneView() != "" {
 		separators++
 	}
 	if m.planningDecisionView() != "" {
@@ -959,6 +1057,10 @@ func (m *Model) syncConversation(followOutput bool) {
 	// stream/activity refreshes must not replace its report with chat content;
 	// refreshConversation restores the latest transcript when the view closes.
 	if m.costView {
+		return
+	}
+	if m.deferUIUpdates {
+		m.conversationSyncPending = true
 		return
 	}
 	m.conversation.SetContent(m.conversationContent())
@@ -1053,15 +1155,54 @@ func (m *Model) history() []agentic.Message {
 }
 
 func (m *Model) handleStreamEvent(event agentic.StreamEvent) {
+	followOutput := m.conversation.AtBottom()
+	m.applyStreamEvent(event)
+	if event.Type == agentic.StreamEventTextDelta || event.Type == agentic.StreamEventThinkingDelta {
+		m.syncConversation(followOutput)
+	}
+}
+
+// handleStreamEvents applies a short burst of provider events as one UI update.
+// Stream transports commonly emit many tiny text deltas; rebuilding and
+// re-wrapping the entire transcript for every delta makes rendering quadratic
+// in response length. Deferring viewport/layout updates keeps the stream
+// responsive while preserving event order and the user's scroll position.
+func (m *Model) handleStreamEvents(events []agentic.StreamEvent) {
+	if len(events) == 0 {
+		return
+	}
+	followOutput := m.conversation.AtBottom()
+	m.deferUIUpdates = true
+	m.conversationSyncPending = false
+	m.layoutPending = false
+	for _, event := range events {
+		if event.Type == agentic.StreamEventTextDelta || event.Type == agentic.StreamEventThinkingDelta {
+			m.conversationSyncPending = true
+		}
+		m.applyStreamEvent(event)
+	}
+	m.deferUIUpdates = false
+
+	if m.layoutPending {
+		m.layoutPending = false
+		m.conversationSyncPending = false
+		m.resizeConversation()
+		return
+	}
+	if m.conversationSyncPending {
+		m.conversationSyncPending = false
+		m.syncConversation(followOutput)
+	}
+}
+
+func (m *Model) applyStreamEvent(event agentic.StreamEvent) {
 	switch event.Type {
 	case agentic.StreamEventTextDelta:
 		// Keep text and thinking segments in stream order. When text resumes
 		// after a thinking block, commit the thinking block to the transient
 		// display log before rendering the new text segment.
 		m.flushThinking()
-		followOutput := m.conversation.AtBottom()
 		m.streaming.WriteString(event.Delta)
-		m.syncConversation(followOutput)
 
 	case agentic.StreamEventToolCallStart:
 		// Text emitted immediately before a tool call is progress narration,
@@ -1087,7 +1228,6 @@ func (m *Model) handleStreamEvent(event agentic.StreamEvent) {
 		// so the visible blocks retain the order emitted by the provider.
 		m.flushProgressNarration()
 		m.thinking.WriteString(event.Delta)
-		m.syncConversation(m.conversation.AtBottom())
 
 	case agentic.StreamEventError:
 		m.turnFailed = true
@@ -1106,6 +1246,19 @@ func (m *Model) finishTurn() tea.Cmd {
 	wasFailed := m.turnFailed
 	wasCancelled := m.turnCancelled
 	wasActive := !m.started.IsZero()
+	// A command handler completes before Agentic can close the turn. If the
+	// command-specific or generic lifecycle event was lost, do not leave the
+	// execution pane permanently in its running state. Preserve uncertainty
+	// rather than claiming that the process succeeded.
+	if m.execution != nil && (m.execution.status == ToolActivityRunning || m.execution.status == ToolActivityQueued) {
+		message := "The agent turn ended before Coder received the command completion event."
+		if wasCancelled {
+			message = "The agent turn was interrupted before command completion could be confirmed."
+		} else if wasFailed {
+			message = "The agent turn failed before command completion could be confirmed."
+		}
+		m.finishExecution(m.execution.callID, ToolActivityFinished, message)
+	}
 	// Thinking deltas are retained in the current UI session only. They are
 	// intentionally not appended to the session transcript or restored later.
 	m.flushThinking()
@@ -1213,7 +1366,6 @@ func (m *Model) appendEphemeralBlock(label, content string, style lipgloss.Style
 		m.log = append(m.log, "")
 	}
 	m.log = append(m.log, block)
-	m.syncConversation(m.conversation.AtBottom())
 }
 
 func (m *Model) successfulHistorySnapshot() ([]agentic.Message, bool) {
@@ -1341,11 +1493,54 @@ func waitApproval(broker *approval.Broker) tea.Cmd {
 	}
 }
 
+const (
+	streamEventBatchWindow = 33 * time.Millisecond
+	maxStreamBatchEvents   = 128
+)
+
 func waitStream(events <-chan agentic.StreamEvent) tea.Cmd {
 	return func() tea.Msg {
-		event, ok := <-events
-		return streamEventMsg{event: event, ok: ok}
+		return collectStreamEvents(events, streamEventBatchWindow, maxStreamBatchEvents)
 	}
+}
+
+// collectStreamEvents waits for the first event, then drains a bounded burst
+// for at most one frame interval. It returns immediately when the channel is
+// closed or the batch cap is reached, so shutdown and high-volume streams do
+// not get stuck behind the coalescing timer.
+func collectStreamEvents(events <-chan agentic.StreamEvent, window time.Duration, maxEvents int) streamEventsMsg {
+	if events == nil {
+		return streamEventsMsg{}
+	}
+	if maxEvents <= 0 {
+		maxEvents = 1
+	}
+	first, open := <-events
+	if !open {
+		return streamEventsMsg{}
+	}
+	batch := make([]agentic.StreamEvent, 1, min(maxEvents, 16))
+	batch[0] = first
+	if maxEvents <= 1 {
+		return streamEventsMsg{events: batch, open: true}
+	}
+	if window <= 0 {
+		window = streamEventBatchWindow
+	}
+	timer := time.NewTimer(window)
+	defer timer.Stop()
+	for len(batch) < maxEvents {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				return streamEventsMsg{events: batch, open: false}
+			}
+			batch = append(batch, event)
+		case <-timer.C:
+			return streamEventsMsg{events: batch, open: true}
+		}
+	}
+	return streamEventsMsg{events: batch, open: true}
 }
 
 func shortID(id string) string {

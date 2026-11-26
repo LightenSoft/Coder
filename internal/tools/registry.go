@@ -11,8 +11,10 @@ import (
 	"time"
 
 	agentic "github.com/regularkevvv/agentic"
+	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
+	"github.com/ubpat16/coder/internal/executil"
 	"github.com/ubpat16/coder/internal/session"
 	sshclient "github.com/ubpat16/coder/internal/ssh"
 	"github.com/ubpat16/coder/internal/websearch"
@@ -20,20 +22,27 @@ import (
 )
 
 type Registry struct {
-	workspace *workspace.Workspace
-	limits    config.LimitsConfig
-	ssh       sshclient.Client
-	approval  *approval.Broker
-	webConfig config.WebConfig
-	web       websearch.Provider
-	plans     *session.Store
-	semaphore chan struct{}
+	workspace                *workspace.Workspace
+	limits                   config.LimitsConfig
+	ssh                      sshclient.Client
+	approval                 *approval.Broker
+	activity                 *activityevents.Broker
+	webConfig                config.WebConfig
+	web                      websearch.Provider
+	plans                    *session.Store
+	autoApproveFileMutations bool
+	semaphore                chan struct{}
 }
 
-func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Broker, plans *session.Store) *Registry {
+func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Broker, plans *session.Store, activityBrokers ...*activityevents.Broker) *Registry {
+	var activityBroker *activityevents.Broker
+	if len(activityBrokers) > 0 {
+		activityBroker = activityBrokers[0]
+	}
 	return &Registry{
 		workspace: w, limits: cfg.Limits, webConfig: cfg.Web, plans: plans,
-		ssh: sshclient.Client{Binary: cfg.SSH.Binary}, approval: broker,
+		autoApproveFileMutations: cfg.Workspace.AutoApproveFileMutations,
+		ssh:                      sshclient.Client{Binary: cfg.SSH.Binary}, approval: broker, activity: activityBroker,
 		semaphore: make(chan struct{}, max(1, cfg.Limits.MaxConcurrentTools)),
 	}
 }
@@ -139,7 +148,7 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 	}); err != nil {
 		return err
 	}
-	if err := addApproval(agent, r.approval, "write_file", "Create or replace a file inside the workspace. Requires user approval.", func(ctx context.Context, in writeFileInput) (fileOutput, error) {
+	if err := addFileMutation(agent, r.approval, r.autoApproveFileMutations, "write_file", "Create or replace a file inside the workspace. Uses automatic approval only when workspace.auto_approve_file_mutations is enabled; otherwise requires user approval.", func(ctx context.Context, in writeFileInput) (fileOutput, error) {
 		if err := r.requireApprovedPlan(ctx); err != nil {
 			return fileOutput{}, err
 		}
@@ -151,7 +160,7 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 	}); err != nil {
 		return err
 	}
-	if err := addApproval(agent, r.approval, "edit_file", "Replace an exact text fragment in a workspace file. Requires user approval.", func(ctx context.Context, in editFileInput) (fileOutput, error) {
+	if err := addFileMutation(agent, r.approval, r.autoApproveFileMutations, "edit_file", "Replace an exact text fragment in a workspace file. Uses automatic approval only when workspace.auto_approve_file_mutations is enabled; otherwise requires user approval.", func(ctx context.Context, in editFileInput) (fileOutput, error) {
 		if err := r.requireApprovedPlan(ctx); err != nil {
 			return fileOutput{}, err
 		}
@@ -163,7 +172,7 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 	}); err != nil {
 		return err
 	}
-	if err := addApproval(agent, r.approval, "apply_patch", "Apply a unified Git patch to files inside the workspace. Requires user approval.", func(ctx context.Context, in applyPatchInput) (commandOutput, error) {
+	if err := addFileMutation(agent, r.approval, r.autoApproveFileMutations, "apply_patch", "Apply a unified Git patch to files inside the workspace. Uses automatic approval only when workspace.auto_approve_file_mutations is enabled; otherwise requires user approval.", func(ctx context.Context, in applyPatchInput) (commandOutput, error) {
 		if err := r.requireApprovedPlan(ctx); err != nil {
 			return commandOutput{}, err
 		}
@@ -172,6 +181,18 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 		}
 		defer r.release()
 		return r.applyPatch(ctx, in)
+	}); err != nil {
+		return err
+	}
+	if err := addFileMutation(agent, r.approval, r.autoApproveFileMutations, "move_file", "Move or rename a regular file to another path inside the workspace. The destination must not already exist, and its parent directory must exist. Uses automatic approval only when workspace.auto_approve_file_mutations is enabled; otherwise requires user approval.", func(ctx context.Context, in moveFileInput) (fileOutput, error) {
+		if err := r.requireApprovedPlan(ctx); err != nil {
+			return fileOutput{}, err
+		}
+		if err := r.acquire(ctx); err != nil {
+			return fileOutput{}, err
+		}
+		defer r.release()
+		return r.moveFile(in)
 	}); err != nil {
 		return err
 	}
@@ -210,6 +231,16 @@ func addApproval[I, O any](a *agentic.Agent, broker *approval.Broker, name, desc
 	}
 	a.AddTool(tool, withToolBudget(handler))
 	return nil
+}
+
+// addFileMutation keeps the normal per-operation approval gate unless the user
+// explicitly grants the narrower workspace permission for built-in file tools.
+// Shell and SSH commands always continue to use addApproval.
+func addFileMutation[I, O any](a *agentic.Agent, broker *approval.Broker, autoApprove bool, name, description string, fn func(context.Context, I) (O, error)) error {
+	if autoApprove {
+		return addAuto(a, name, description, fn)
+	}
+	return addApproval(a, broker, name, description, fn)
 }
 
 // requireApprovedPlan prevents workspace-changing operations while the
@@ -268,7 +299,7 @@ func (r *Registry) runCommand(ctx context.Context, in runCommandInput) (commandO
 
 	cmd := exec.CommandContext(commandCtx, "/bin/bash", "-lc", in.Command)
 	cmd.Dir = r.workspace.Root
-	return runProcess(cmd, r.limits.MaxOutputBytes)
+	return r.runStreamingProcess(ctx, cmd)
 }
 
 func (r *Registry) sshExec(ctx context.Context, in sshExecInput) (commandOutput, error) {
@@ -278,8 +309,80 @@ func (r *Registry) sshExec(ctx context.Context, in sshExecInput) (commandOutput,
 	}
 	defer cancel()
 
-	result, err := r.ssh.Exec(commandCtx, in.Host, in.Command, r.limits.MaxOutputBytes)
+	result, err := r.ssh.ExecStreaming(commandCtx, in.Host, in.Command, r.limits.MaxOutputBytes, func(output []byte) {
+		r.publishCommandOutput(ctx, output)
+	})
+	if result.Truncated {
+		r.publishCommandOutput(ctx, []byte("\n[output truncated by Coder]\n"))
+	}
+	r.publishCommandFinished(ctx, result.Output, err)
 	return commandOutput{Output: result.Output, Truncated: result.Truncated}, err
+}
+
+func (r *Registry) runStreamingProcess(ctx context.Context, cmd *exec.Cmd) (commandOutput, error) {
+	result, err := executil.RunStreaming(cmd, r.limits.MaxOutputBytes, func(output []byte) {
+		r.publishCommandOutput(ctx, output)
+	})
+	if result.Truncated {
+		r.publishCommandOutput(ctx, []byte("\n[output truncated by Coder]\n"))
+	}
+	r.publishCommandFinished(ctx, result.Output, err)
+	if err != nil {
+		return commandOutput{Output: result.Output, Truncated: result.Truncated}, fmt.Errorf("%s: %w", cmd.Path, err)
+	}
+	return commandOutput{Output: result.Output, Truncated: result.Truncated}, nil
+}
+
+func (r *Registry) publishCommandOutput(ctx context.Context, output []byte) {
+	if r.activity == nil || len(output) == 0 {
+		return
+	}
+	// Agentic installs the active tool-call metadata on the handler context.
+	// Prefer that public metadata because it remains available even when an
+	// instrumentation wrapper's derived context value is not propagated.
+	callID := ""
+	if call, ok := agentic.CurrentToolCall(ctx); ok {
+		callID = call.ID
+	}
+	if callID == "" {
+		callID = activityevents.CallIDFromContext(ctx)
+	}
+	if callID == "" {
+		return
+	}
+	r.activity.Publish(ctx, activityevents.Event{
+		Type: activityevents.EventOutput, CallID: callID, Output: string(output), At: time.Now(),
+	})
+}
+
+// publishCommandFinished reports process completion independently of the
+// Agentic tool-lifecycle span. The execution viewer uses this event to leave
+// its running state even if a generic telemetry event is delayed or dropped.
+func (r *Registry) publishCommandFinished(ctx context.Context, output string, err error) {
+	if r.activity == nil {
+		return
+	}
+	callID := activityevents.CallIDFromContext(ctx)
+	if callID == "" {
+		return
+	}
+	name := ""
+	if call, ok := agentic.CurrentToolCall(ctx); ok {
+		name = call.Name
+	}
+	event := activityevents.Event{
+		Type: activityevents.EventExecutionFinished, CallID: callID, Name: name,
+		Output: output, Succeeded: err == nil, At: time.Now(),
+	}
+	if err != nil {
+		event.Error = activityevents.FormatText(err.Error())
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	} else {
+		ctx = context.WithoutCancel(ctx)
+	}
+	r.activity.Publish(ctx, event)
 }
 
 // optionalTimeoutContext adds a deadline only when a tool call explicitly asks
