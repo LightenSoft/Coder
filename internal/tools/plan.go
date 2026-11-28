@@ -52,6 +52,25 @@ type planAddTaskInput struct {
 	DependsOn          []string `json:"depends_on,omitempty" description:"Task IDs that must be completed first."`
 }
 
+type planAmendTaskInput struct {
+	TaskID             string    `json:"task_id" description:"Existing task ID to revise."`
+	Title              *string   `json:"title,omitempty" description:"Replacement task title."`
+	Description        *string   `json:"description,omitempty" description:"Replacement implementation description."`
+	AcceptanceCriteria *[]string `json:"acceptance_criteria,omitempty" description:"Replacement acceptance criteria."`
+	DependsOn          *[]string `json:"depends_on,omitempty" description:"Replacement dependency IDs."`
+	CheckpointNotes    string    `json:"checkpoint_notes,omitempty" description:"Required when structurally changing an in-progress task. State what is complete, what remains, and how partial work is preserved."`
+}
+
+type planAmendInput struct {
+	Reason        string               `json:"reason" description:"The user's explicit reason for changing the approved plan."`
+	Summary       string               `json:"summary" description:"Concise description of the combined plan changes."`
+	Title         *string              `json:"title,omitempty" description:"Optional revised plan title."`
+	Objective     *string              `json:"objective,omitempty" description:"Optional revised plan objective."`
+	AddTasks      []planTaskInput      `json:"add_tasks,omitempty" description:"New tasks to append to the plan."`
+	UpdateTasks   []planAmendTaskInput `json:"update_tasks,omitempty" description:"Structural changes to existing pending/blocked tasks. In-progress tasks require checkpoint_notes."`
+	RemoveTaskIDs []string             `json:"remove_task_ids,omitempty" description:"Pending or blocked tasks to remove. Completed and in-progress tasks cannot be removed."`
+}
+
 type planUnblockTaskInput struct {
 	TaskID string `json:"task_id" description:"ID of the blocked task."`
 	Notes  string `json:"notes,omitempty" description:"What changed to resolve the blocker."`
@@ -109,7 +128,7 @@ func (r *Registry) addPlanTools(agent *agentic.Agent) error {
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "planning_propose_recommendation", "Present ONE meaningful design or technical recommendation for explicit user review. The next model request is blocked until the user accepts, rejects, or requests changes. Never approve a recommendation yourself. If the user requested changes, the previous proposal is closed: immediately submit its revised replacement with replaces_id set to the previous recommendation ID, incorporate the user's feedback explicitly, and do not say you are waiting for confirmation of the old proposal.", func(ctx context.Context, in planningRecommendationInput) (session.PlanningWorkflow, error) {
+	if err := addAuto(agent, "planning_propose_recommendation", "Present ONE meaningful design or technical recommendation for explicit user review. The next model request waits while this recommendation is actually pending. Never approve a recommendation yourself. Once the user decision is persisted, continue automatically: inspect planning_get, assess whether another material recommendation is needed, and otherwise finalize reviewed recommendations and create the final plan. Never ask the user to repeat or confirm a recorded decision. If the user requested changes, the previous proposal is closed: immediately submit its revised replacement with replaces_id set to the previous recommendation ID, incorporate the user's feedback explicitly, and do not say you are waiting for confirmation of the old proposal.", func(ctx context.Context, in planningRecommendationInput) (session.PlanningWorkflow, error) {
 		id, err := sessionID(ctx)
 		if err != nil {
 			return session.PlanningWorkflow{}, err
@@ -121,7 +140,7 @@ func (r *Registry) addPlanTools(agent *agentic.Agent) error {
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "planning_finalize_recommendations", "Finish the recommendation stage after the user has explicitly reviewed every recommendation. This unlocks construction of the final implementation plan; it does not approve that plan.", func(ctx context.Context, _ emptyInput) (session.PlanningWorkflow, error) {
+	if err := addAuto(agent, "planning_finalize_recommendations", "Finish the recommendation stage once no further material recommendation remains, all current recommendations have explicit user decisions, and at least one recommendation was accepted. This unlocks construction of the final implementation plan; it does not approve that plan.", func(ctx context.Context, _ emptyInput) (session.PlanningWorkflow, error) {
 		id, err := sessionID(ctx)
 		if err != nil {
 			return session.PlanningWorkflow{}, err
@@ -162,32 +181,56 @@ func (r *Registry) addPlanTools(agent *agentic.Agent) error {
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "plan_update", "The approved plan objective and title are immutable. Do not use this tool to change approved scope; request a user-approved plan amendment instead.", func(ctx context.Context, in planUpdateInput) (session.Plan, error) {
+	if err := addAuto(agent, "plan_amend", "Apply an explicit user-requested amendment to an approved active or paused plan. Use this whenever the user changes scope, architecture, objectives, task definitions, dependencies, or requests additional/removal of pending work. Approval of the original plan does not prevent amendments. Preserve completed tasks exactly. Pending and blocked tasks may be updated or removed. Structural changes to an in-progress task require checkpoint_notes describing completed partial work; the task is safely returned to pending. Keep dependencies valid. Provide a clear reason and summary. Record the complete amendment history and continue implementation using the new plan revision; do not ask for another approval when the user explicitly requested the amendment.", func(ctx context.Context, in planAmendInput) (session.Plan, error) {
 		id, err := sessionID(ctx)
 		if err != nil {
 			return session.Plan{}, err
 		}
-		if in.Title != nil || in.Objective != nil {
-			return session.Plan{}, fmt.Errorf("the approved plan objective and title are immutable; request user approval for a plan amendment")
+		added := make([]session.PlanTask, 0, len(in.AddTasks))
+		for _, task := range in.AddTasks {
+			added = append(added, session.PlanTask{
+				ID: task.ID, Title: task.Title, Description: task.Description,
+				AcceptanceCriteria: task.AcceptanceCriteria, DependsOn: task.DependsOn,
+			})
 		}
-		return r.plans.UpdatePlan(id, func(plan *session.Plan) error {
-			return ensurePlanMutable(plan)
+		updated := make([]session.PlanTaskAmendment, 0, len(in.UpdateTasks))
+		for _, task := range in.UpdateTasks {
+			updated = append(updated, session.PlanTaskAmendment{
+				TaskID: task.TaskID, Title: task.Title, Description: task.Description,
+				AcceptanceCriteria: task.AcceptanceCriteria, DependsOn: task.DependsOn,
+				CheckpointNotes: task.CheckpointNotes,
+			})
+		}
+		return r.plans.AmendPlan(id, session.PlanAmendmentInput{
+			Reason: in.Reason, Summary: in.Summary, Title: in.Title, Objective: in.Objective,
+			AddTasks: added, UpdateTasks: updated, RemoveTaskIDs: in.RemoveTaskIDs,
 		})
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "plan_add_task", "Do not add tasks to an approved implementation plan. The task breakdown is the user's approved baseline; a new task requires a separately approved plan amendment.", func(ctx context.Context, in planAddTaskInput) (session.Plan, error) {
-		return session.Plan{}, fmt.Errorf("the approved task breakdown is immutable; request user approval for a plan amendment before adding tasks")
+	if err := addAuto(agent, "plan_update", "Legacy plan metadata update. For explicit user-requested title or objective changes, use plan_amend with a reason and summary; ordinary implementation progress belongs in task notes.", func(ctx context.Context, in planUpdateInput) (session.Plan, error) {
+		if _, err := sessionID(ctx); err != nil {
+			return session.Plan{}, err
+		}
+		if in.Title != nil || in.Objective != nil {
+			return session.Plan{}, fmt.Errorf("use plan_amend with a reason and summary for user-requested plan title or objective changes")
+		}
+		return session.Plan{}, fmt.Errorf("no plan metadata changes supplied; use plan_amend for explicit user-requested scope changes")
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "plan_update_task", "Update only implementation progress notes on an approved task. Titles, descriptions, dependencies, and acceptance criteria are part of the approved baseline and cannot be changed silently.", func(ctx context.Context, in planUpdateTaskInput) (session.Plan, error) {
+	if err := addAuto(agent, "plan_add_task", "Legacy task-addition tool. Use plan_amend to add tasks to an approved plan when the user explicitly requests the change; no second plan approval is required for that user-directed amendment.", func(ctx context.Context, in planAddTaskInput) (session.Plan, error) {
+		return session.Plan{}, fmt.Errorf("use plan_amend to add a task and record the user-requested amendment")
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "plan_update_task", "Update implementation progress notes only. For user-requested changes to title, description, acceptance criteria, or dependencies, use plan_amend so the scope change is revisioned and audited.", func(ctx context.Context, in planUpdateTaskInput) (session.Plan, error) {
 		id, err := sessionID(ctx)
 		if err != nil {
 			return session.Plan{}, err
 		}
 		if in.Title != nil || in.Description != nil || in.AcceptanceCriteria != nil || in.DependsOn != nil {
-			return session.Plan{}, fmt.Errorf("approved task structure and acceptance criteria are immutable; request user approval for a plan amendment")
+			return session.Plan{}, fmt.Errorf("use plan_amend for user-requested task scope changes so the change is recorded in amendment history")
 		}
 		return r.plans.UpdatePlan(id, func(plan *session.Plan) error {
 			if err := ensurePlanMutable(plan); err != nil {

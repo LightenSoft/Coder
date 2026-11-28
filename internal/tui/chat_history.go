@@ -32,6 +32,7 @@ func (m *Model) restoreSession(id string) error {
 	if err := m.sessions.MarkActive(id); err != nil {
 		return fmt.Errorf("make session current: %w", err)
 	}
+	m.sessionChoices = nil
 
 	var historyMessages []agentic.Message
 	historyData, historyErr := m.sessions.LoadHistory(id)
@@ -51,6 +52,7 @@ func (m *Model) restoreSession(id string) error {
 	}
 	m.plan = nil
 	m.workflow = nil
+	m.pendingPlanningContinuation = nil
 	m.planOpen = false
 	m.planFocus = false
 	m.planDetails = false
@@ -104,9 +106,9 @@ func (m *Model) continuationPrompt() string {
 	if workflow, err := m.sessions.LoadPlanningWorkflow(m.sessionID); err == nil {
 		switch workflow.Stage {
 		case session.PlanningRecommendations:
-			prompt += "\nA durable recommendation-first planning workflow is active. Call planning_get. If a recommendation is pending, wait for the user's persisted decision; otherwise continue preparing one recommendation at a time. Do not create the final plan or implement anything before the recommendation stage is finalized."
+			prompt += "\nA durable recommendation-first planning workflow is active. Call planning_get. If a recommendation is actually pending, wait for that decision. Otherwise continue immediately from persisted decisions: submit any required replacement, propose the next material alternative if none was accepted, or, when no further material recommendation remains and at least one was accepted, call planning_finalize_recommendations and plan_create. Never ask the user to repeat or confirm a recorded decision. Do not implement anything before the final plan is separately approved."
 		case session.PlanningReadyForPlan:
-			prompt += "\nAll design recommendations have been reviewed. Call planning_get and construct the final implementation plan from accepted recommendations and feedback. The final plan must receive separate user approval before implementation."
+			prompt += "\nAll design recommendations have been reviewed. Call planning_get and create the final implementation plan immediately from accepted recommendations and feedback; do not wait for another instruction to create it. The final plan must receive separate user approval before implementation."
 		case session.PlanningAwaitingPlanApproval:
 			prompt += "\nThe final implementation plan is awaiting user approval. Call planning_get and plan_get for context, then wait. Do not execute or modify files."
 		case session.PlanningExecution:

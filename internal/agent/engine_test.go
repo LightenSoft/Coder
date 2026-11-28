@@ -28,6 +28,29 @@ func TestBuildSystemPromptDefinesEngineeringWorkflow(t *testing.T) {
 	}
 }
 
+func TestBuildSystemPromptAllowsNecessaryRereads(t *testing.T) {
+	prompt := buildSystemPrompt("/workspace", "", config.Config{})
+	for _, expected := range []string{
+		"A reference is a navigation hint, not a cached snapshot",
+		"Re-read whenever current contents matter",
+		"Never refuse a read or re-read",
+		"Do not treat an earlier read as authoritative",
+	} {
+		if !strings.Contains(prompt, expected) {
+			t.Errorf("system prompt is missing reread guidance %q", expected)
+		}
+	}
+	for _, forbidden := range []string{
+		"so you never re-read what you already saw",
+		"do not re-read them",
+		"stop and re-anchor on the specific question",
+	} {
+		if strings.Contains(prompt, forbidden) {
+			t.Errorf("system prompt still contains restrictive reread guidance %q", forbidden)
+		}
+	}
+}
+
 func TestBuildSystemPromptIncludesWebResearchRulesWhenEnabled(t *testing.T) {
 	cfg := config.Default()
 	cfg.Web.Enabled = true
@@ -50,18 +73,74 @@ func TestBuildSystemPromptOmitsWebResearchWhenDisabled(t *testing.T) {
 func TestBuildSystemPromptReflectsFileMutationPermission(t *testing.T) {
 	cfg := config.Default()
 	conservativePrompt := buildSystemPrompt("/workspace", "", cfg)
-	if !strings.Contains(conservativePrompt, "file mutations (write_file, edit_file, apply_patch, and move_file), Bash commands, and SSH commands require individual user approval") {
+	if !strings.Contains(conservativePrompt, "Built-in file mutations (write_file, edit_file, apply_patch, and move_file) require individual user approval") {
 		t.Fatal("default system prompt should require approval for built-in file mutations")
+	}
+	if !strings.Contains(conservativePrompt, "Bash commands follow the configured local command-safety policy; SSH commands always require individual user approval.") {
+		t.Fatal("default system prompt should describe command safety and retain SSH approval")
 	}
 
 	cfg.Workspace.AutoApproveFileMutations = true
 	autoPrompt := buildSystemPrompt("/workspace", "", cfg)
 	for _, expected := range []string{
 		"write_file, edit_file, apply_patch, and move_file) are pre-authorized",
-		"Bash commands and SSH commands still require individual user approval",
+		"Bash commands follow the configured local command-safety policy.",
+		"SSH commands always require individual user approval.",
 	} {
 		if !strings.Contains(autoPrompt, expected) {
 			t.Errorf("auto-approve system prompt is missing %q", expected)
 		}
+	}
+}
+
+func TestCommandApprovalInstructionsReflectNamedPolicies(t *testing.T) {
+	for _, tc := range []struct {
+		policy string
+		want   []string
+		avoid  []string
+	}{
+		{
+			policy: config.ApprovalPolicyStrict,
+			want: []string{
+				"Policy: strict.",
+				"Every Bash command requires explicit user approval",
+				"exact allowlist",
+				"blocked rather than offered for approval",
+			},
+			avoid: []string{"auto-approves"},
+		},
+		{
+			policy: config.ApprovalPolicyBalanced,
+			want: []string{
+				"Policy: balanced.",
+				"recognized low-risk, read-only command set",
+				"auto_approve_command_allowlist",
+			},
+		},
+		{
+			policy: config.ApprovalPolicyTrusted,
+			want: []string{
+				"Policy: trusted.",
+				"including normal build and test commands",
+				"package managers, remote commands, infrastructure/cloud tools",
+				"compound shell syntax",
+			},
+		},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Workspace.ApprovalPolicy = tc.policy
+			prompt := buildSystemPrompt("/workspace", "", cfg)
+			for _, expected := range tc.want {
+				if !strings.Contains(prompt, expected) {
+					t.Errorf("%s prompt is missing %q", tc.policy, expected)
+				}
+			}
+			for _, unwanted := range tc.avoid {
+				if strings.Contains(prompt, unwanted) {
+					t.Errorf("%s prompt unexpectedly contains %q", tc.policy, unwanted)
+				}
+			}
+		})
 	}
 }

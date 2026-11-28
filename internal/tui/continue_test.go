@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	agentic "github.com/regularkevvv/agentic"
 	"github.com/ubpat16/coder/internal/session"
@@ -235,7 +236,7 @@ func TestContinueDoesNotDuplicateTaskAlreadyPresentInRecoveredHistory(t *testing
 	}
 }
 
-func TestSessionsCommandMarksCurrentSession(t *testing.T) {
+func TestSessionsCommandShowsNumberedTitlesAndCurrentState(t *testing.T) {
 	store, err := session.NewStore(t.TempDir(), "/workspace/project")
 	if err != nil {
 		t.Fatal(err)
@@ -244,19 +245,94 @@ func TestSessionsCommandMarksCurrentSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Append(savedID, session.Record{Type: "user", Content: "Repair the command output viewer"}); err != nil {
+		t.Fatal(err)
+	}
 	currentID, err := store.New("second-model")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(currentID, session.Record{Type: "user", Content: "Add numbered session restoration"}); err != nil {
 		t.Fatal(err)
 	}
 
 	m := New(Options{Workspace: "/workspace/project", Sessions: store, SessionID: currentID})
 	m.handleCommand("/sessions")
 	output := ansi.Strip(strings.Join(m.log, "\n"))
-	if !strings.Contains(output, savedID) || !strings.Contains(output, "[saved]") {
-		t.Fatalf("session list did not identify the retired session: %s", output)
+	if !strings.Contains(output, "1. Add numbered session restoration") || !strings.Contains(output, "current") {
+		t.Fatalf("newest/current session was not listed with its title: %s", output)
 	}
-	if !strings.Contains(output, currentID) || !strings.Contains(output, "[current]") {
-		t.Fatalf("session list did not identify the current session: %s", output)
+	if !strings.Contains(output, "2. Repair the command output viewer") || !strings.Contains(output, "saved") {
+		t.Fatalf("older/saved session was not listed with its title: %s", output)
+	}
+	if len(m.sessionChoices) != 2 || m.sessionChoices[0] != currentID || m.sessionChoices[1] != savedID {
+		t.Fatalf("session choices = %#v, want newest-first IDs [%q %q]", m.sessionChoices, currentID, savedID)
+	}
+}
+
+func TestBareSessionNumberRestoresTheDisplayedSession(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	olderID, err := store.New("older-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(olderID, session.Record{Type: "user", Content: "Older saved conversation"}); err != nil {
+		t.Fatal(err)
+	}
+	currentID, err := store.New("current-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(currentID, session.Record{Type: "user", Content: "Current conversation"}); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := &continueTestEngine{}
+	m := New(Options{Workspace: "/workspace/project", Sessions: store, SessionID: currentID, Engine: engine})
+	m.handleCommand("/sessions")
+	m.input.SetValue("2")
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	if updated != m {
+		t.Fatal("numeric session selection unexpectedly replaced the TUI model")
+	}
+	if m.sessionID != olderID {
+		t.Fatalf("selected session = %q, want older session %q", m.sessionID, olderID)
+	}
+	if cmd == nil || !m.recovering {
+		t.Fatal("numeric session selection did not start session recovery")
+	}
+	if len(m.sessionChoices) != 0 {
+		t.Fatalf("session picker was not cleared after selection: %#v", m.sessionChoices)
+	}
+}
+
+func TestResumeAcceptsNumericSessionSelectorWithoutOpeningPicker(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	olderID, err := store.New("older-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(olderID, session.Record{Type: "user", Content: "Older saved conversation"}); err != nil {
+		t.Fatal(err)
+	}
+	currentID, err := store.New("current-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(Options{Workspace: "/workspace/project", Sessions: store, SessionID: currentID, Engine: &continueTestEngine{}})
+	cmd := m.handleCommand("/resume 2")
+	if cmd == nil {
+		t.Fatal("/resume 2 did not start recovery")
+	}
+	if m.sessionID != olderID {
+		t.Fatalf("resumed session = %q, want older session %q", m.sessionID, olderID)
 	}
 }
 

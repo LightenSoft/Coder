@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,9 +27,12 @@ func TestRunCommandPublishesFailedExecutionStatus(t *testing.T) {
 		ID: "call-failed-command", Name: "run_command", Attempt: 1,
 	})
 
-	_, err = registry.runCommand(ctx, runCommandInput{Command: "printf 'failure'; exit 7"})
-	if err == nil {
-		t.Fatal("runCommand() error = nil, want non-zero exit error")
+	result, err := registry.runCommand(ctx, runCommandInput{Command: "printf 'failure'; exit 7"})
+	if err != nil {
+		t.Fatalf("runCommand() returned a tool error for a completed process: %v", err)
+	}
+	if result.Output != "failure" || result.Succeeded || result.ExitCode == nil || *result.ExitCode != 7 || result.Error == "" {
+		t.Fatalf("runCommand() outcome = %#v, want captured failed execution with exit code 7", result)
 	}
 	output := <-activityBroker.Events()
 	if output.Type != activityevents.EventOutput || output.Output != "failure" {
@@ -37,6 +41,120 @@ func TestRunCommandPublishesFailedExecutionStatus(t *testing.T) {
 	finished := <-activityBroker.Events()
 	if finished.Type != activityevents.EventExecutionFinished || finished.CallID != "call-failed-command" || finished.Succeeded || finished.Error == "" {
 		t.Fatalf("command completion event = %#v, want failed completion", finished)
+	}
+}
+
+func TestReadFileReadsCurrentContentsOnEveryCall(t *testing.T) {
+	root := t.TempDir()
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(root, "changing.txt")
+	if err := os.WriteFile(filePath, []byte("old contents\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(w, config.Default(), approval.NewBroker(), nil, nil)
+
+	first, err := registry.readFile(readFileInput{Path: "changing.txt"})
+	if err != nil {
+		t.Fatalf("first readFile() error = %v", err)
+	}
+	if first.Content != "old contents\n" {
+		t.Fatalf("first read content = %q", first.Content)
+	}
+	if err := os.WriteFile(filePath, []byte("fresh contents\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := registry.readFile(readFileInput{Path: "changing.txt"})
+	if err != nil {
+		t.Fatalf("second readFile() error = %v", err)
+	}
+	if second.Content != "fresh contents\n" {
+		t.Fatalf("second read content = %q, want the current file contents", second.Content)
+	}
+}
+
+func TestReadFileSupportsLineOffsetAndLimit(t *testing.T) {
+	root := t.TempDir()
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "one\ntwo\nthree\nfour\n"
+	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(w, config.Default(), approval.NewBroker(), nil, nil)
+
+	result, err := registry.readFile(readFileInput{Path: "sample.txt", Offset: 2, Limit: 2})
+	if err != nil {
+		t.Fatalf("readFile() error = %v", err)
+	}
+	if result.Content != "two\nthree\n" {
+		t.Fatalf("readFile() content = %q, want %q", result.Content, "two\nthree\n")
+	}
+	if !result.Truncated {
+		t.Fatal("readFile() truncated = false, want true because another line remains")
+	}
+}
+
+func TestReadFileLineLimitDoesNotMarkExactEOFAsTruncated(t *testing.T) {
+	root := t.TempDir()
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte("one\ntwo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(w, config.Default(), approval.NewBroker(), nil, nil)
+
+	result, err := registry.readFile(readFileInput{Path: "sample.txt", Offset: 1, Limit: 2})
+	if err != nil {
+		t.Fatalf("readFile() error = %v", err)
+	}
+	if result.Content != "one\ntwo" || result.Truncated {
+		t.Fatalf("readFile() = %#v, want full exact-EOF range without truncation", result)
+	}
+}
+
+func TestReadFileRejectsInvalidLineRange(t *testing.T) {
+	root := t.TempDir()
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(w, config.Default(), approval.NewBroker(), nil, nil)
+	for _, input := range []readFileInput{
+		{Path: "sample.txt", Offset: -1},
+		{Path: "sample.txt", Limit: -1},
+	} {
+		if _, err := registry.readFile(input); err == nil {
+			t.Fatalf("readFile(%#v) error = nil, want invalid range error", input)
+		}
+	}
+}
+
+func TestReadFileOffsetBeyondEOFReturnsEmptyContent(t *testing.T) {
+	root := t.TempDir()
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(w, config.Default(), approval.NewBroker(), nil, nil)
+	result, err := registry.readFile(readFileInput{Path: "sample.txt", Offset: 10})
+	if err != nil {
+		t.Fatalf("readFile() error = %v", err)
+	}
+	if result.Content != "" || result.Truncated {
+		t.Fatalf("readFile() = %#v, want empty untruncated result", result)
 	}
 }
 
@@ -135,6 +253,14 @@ func TestRunCommandPublishesOutputUsingAgenticToolCallMetadata(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for output event from Agentic tool-call metadata")
 	}
+	select {
+	case finished := <-activityBroker.Events():
+		if finished.Type != activityevents.EventExecutionFinished || finished.CallID != "call-agentic-context" || !finished.Succeeded {
+			t.Fatalf("execution-finished event = %#v, want success correlated from Agentic metadata", finished)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for execution-finished event from Agentic tool-call metadata")
+	}
 }
 
 func TestRunCommandPublishesOutputForCurrentToolCall(t *testing.T) {
@@ -179,5 +305,243 @@ func TestRunCommandPublishesOutputForCurrentToolCall(t *testing.T) {
 	completed := <-activityBroker.Events()
 	if completed.Type != activityevents.EventCompleted || completed.CallID != "call-stream" {
 		t.Fatalf("completion event = %#v", completed)
+	}
+}
+
+func TestRunStreamingProcessPreservesOutputOnNonZeroExit(t *testing.T) {
+	w, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(w, config.Default(), approval.NewBroker(), nil)
+	cmd := exec.Command("/bin/sh", "-c", "printf 'compiler diagnostic'; exit 23")
+	result, err := registry.runStreamingProcess(context.Background(), cmd)
+	if err != nil {
+		t.Fatalf("completed non-zero process returned a tool error: %v", err)
+	}
+	if result.Output != "compiler diagnostic" || result.Succeeded || result.ExitCode == nil || *result.ExitCode != 23 || result.Error == "" {
+		t.Fatalf("command outcome = %#v, want captured failure with exit code 23", result)
+	}
+}
+
+func TestRunStreamingProcessReturnsErrorWhenProcessCannotStart(t *testing.T) {
+	w, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(w, config.Default(), approval.NewBroker(), nil)
+	cmd := exec.Command(filepath.Join(t.TempDir(), "does-not-exist"))
+	result, err := registry.runStreamingProcess(context.Background(), cmd)
+	if err == nil {
+		t.Fatal("expected process startup error")
+	}
+	if result.Output != "" || result.Succeeded {
+		t.Fatalf("startup failure outcome = %#v, want empty result and error", result)
+	}
+}
+
+func TestHighRiskCommandIsBlockedWithoutExecuting(t *testing.T) {
+	root := t.TempDir()
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protectedPath := filepath.Join(root, "protected.txt")
+	if err := os.WriteFile(protectedPath, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broker := approval.NewBroker()
+	registry := NewRegistry(w, config.Default(), broker, nil, nil)
+
+	result, err := registry.executeAssessedCommand(context.Background(), runCommandInput{Command: "rm protected.txt"})
+	if err != nil {
+		t.Fatalf("executeAssessedCommand() error = %v", err)
+	}
+	if !result.Blocked || result.Approval != "blocked" || result.SafetyLevel != "high" {
+		t.Fatalf("blocked command result = %+v", result)
+	}
+	if _, err := os.Stat(protectedPath); err != nil {
+		t.Fatalf("blocked command changed the file: %v", err)
+	}
+	select {
+	case request := <-broker.Requests():
+		t.Fatalf("high-risk command unexpectedly requested approval: %+v", request.Call)
+	default:
+	}
+}
+
+func TestLowRiskCommandRunsWithoutApprovalWhenEnabled(t *testing.T) {
+	w, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(w, config.Default(), approval.NewBroker(), nil, nil)
+
+	result, err := registry.executeAssessedCommand(context.Background(), runCommandInput{Command: "pwd"})
+	if err != nil {
+		t.Fatalf("executeAssessedCommand() error = %v", err)
+	}
+	if result.SafetyLevel != "low" || result.Approval != "automatic" || result.Blocked {
+		t.Fatalf("low-risk command result = %+v", result)
+	}
+}
+
+func TestMediumRiskCommandCarriesRiskAssessmentThroughApproval(t *testing.T) {
+	w, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := approval.NewBroker()
+	registry := NewRegistry(w, config.Default(), broker, nil, nil)
+	resultCh := make(chan commandOutput, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		result, err := registry.executeAssessedCommand(context.Background(), runCommandInput{Command: "printf medium && pwd"})
+		resultCh <- result
+		errCh <- err
+	}()
+
+	select {
+	case request := <-broker.Requests():
+		if request.RiskLevel != "medium" || request.RiskReason == "" {
+			t.Fatalf("approval risk assessment = level %q, reason %q", request.RiskLevel, request.RiskReason)
+		}
+		if err := broker.Resolve(request, true); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for medium-risk command approval")
+	}
+	select {
+	case result := <-resultCh:
+		if err := <-errCh; err != nil {
+			t.Fatalf("executeAssessedCommand() error = %v", err)
+		}
+		if result.Approval != "user" || result.SafetyLevel != "medium" || !strings.Contains(result.Output, "medium") {
+			t.Fatalf("approved medium-risk command result = %+v", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for approved medium-risk command result")
+	}
+}
+
+func TestExactAllowlistedCommandRunsWhenSafeCommandAutoApprovalIsDisabled(t *testing.T) {
+	w, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Workspace.AutoApproveSafeCommands = false
+	cfg.Workspace.AutoApproveCommandAllowlist = []string{"echo explicitly trusted"}
+	registry := NewRegistry(w, cfg, approval.NewBroker(), nil, nil)
+
+	result, err := registry.executeAssessedCommand(context.Background(), runCommandInput{Command: "echo explicitly trusted"})
+	if err != nil {
+		t.Fatalf("executeAssessedCommand() error = %v", err)
+	}
+	if result.Output != "explicitly trusted\n" || result.Approval != "automatic" {
+		t.Fatalf("explicitly allowlisted result = %+v", result)
+	}
+}
+
+func TestStrictPolicyRequiresApprovalForKnownSafeCommands(t *testing.T) {
+	w, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Workspace.ApprovalPolicy = config.ApprovalPolicyStrict
+	cfg.Workspace.AutoApproveCommandAllowlist = []string{"pwd"}
+	broker := approval.NewBroker()
+	registry := NewRegistry(w, cfg, broker, nil)
+	resultCh := make(chan commandOutput, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		result, runErr := registry.executeAssessedCommand(context.Background(), runCommandInput{Command: "pwd"})
+		resultCh <- result
+		errCh <- runErr
+	}()
+
+	select {
+	case request := <-broker.Requests():
+		if request.Call.Name != "run_command" {
+			t.Fatalf("approval request tool = %q, want run_command", request.Call.Name)
+		}
+		if err := broker.Resolve(request, true); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("strict policy auto-approved a read-only command")
+	}
+	select {
+	case result := <-resultCh:
+		if err := <-errCh; err != nil {
+			t.Fatalf("executeAssessedCommand() error = %v", err)
+		}
+		if result.Approval != "user" {
+			t.Fatalf("strict command approval = %q, want user", result.Approval)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for strict-policy command result")
+	}
+}
+
+func TestTrustedPolicyAutoApprovesSimpleWorkspaceCommands(t *testing.T) {
+	w, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Root, "README.md"), []byte("trusted local read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Workspace.ApprovalPolicy = config.ApprovalPolicyTrusted
+	cfg.Workspace.AutoApproveSafeCommands = false // ignored outside balanced mode
+	registry := NewRegistry(w, cfg, approval.NewBroker(), nil)
+
+	result, err := registry.executeAssessedCommand(context.Background(), runCommandInput{Command: "cat README.md"})
+	if err != nil {
+		t.Fatalf("executeAssessedCommand() error = %v", err)
+	}
+	if result.Output != "trusted local read" || result.SafetyLevel != "medium" || result.Approval != "automatic" {
+		t.Fatalf("trusted command result = %+v", result)
+	}
+}
+
+func TestTrustedPolicyStillRequiresApprovalForNetworkCommands(t *testing.T) {
+	w, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Workspace.ApprovalPolicy = config.ApprovalPolicyTrusted
+	broker := approval.NewBroker()
+	registry := NewRegistry(w, cfg, broker, nil)
+	resultCh := make(chan commandOutput, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		result, runErr := registry.executeAssessedCommand(context.Background(), runCommandInput{Command: "curl https://example.com"})
+		resultCh <- result
+		errCh <- runErr
+	}()
+
+	select {
+	case request := <-broker.Requests():
+		if request.RiskLevel != "medium" {
+			t.Fatalf("network command risk = %q, want medium", request.RiskLevel)
+		}
+		if err := broker.Resolve(request, false); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("trusted policy did not require approval for a network command")
+	}
+	select {
+	case <-resultCh:
+		if err := <-errCh; err == nil {
+			t.Fatal("rejected network command unexpectedly succeeded")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for network-command rejection")
 	}
 }

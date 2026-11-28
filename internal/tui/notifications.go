@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -27,10 +28,11 @@ func (m *Model) notificationCmd(title, message string) tea.Cmd {
 func (m *Model) approvalNotification(request approval.Request) tea.Cmd {
 	switch request.Call.Name {
 	case "run_command":
-		return m.notificationCmd(
-			"Command review required",
-			"Coder wants to run a command. Open Coder to review and approve or reject it.",
-		)
+		message := "Coder wants to run a command. Open Coder to review and approve or reject it."
+		if request.RiskLevel != "" {
+			message = strings.ToUpper(request.RiskLevel) + " RISK: " + request.RiskReason + " Open Coder to review the command."
+		}
+		return m.notificationCmd("Command review required", message)
 	case "ssh_exec":
 		return m.notificationCmd(
 			"Remote command review required",

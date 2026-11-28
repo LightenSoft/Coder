@@ -9,6 +9,24 @@ import (
 	"github.com/ubpat16/coder/internal/session"
 )
 
+type planningDecisionContinuation struct {
+	sessionID string
+}
+
+const planningDecisionContinuationPrompt = `APPLICATION-TRIGGERED PLANNING CONTINUATION
+A user decision has just been durably recorded in Coder's planning workflow. This is not a new user request. Continue from the durable workflow state; do not ask the user to repeat or confirm a decision that is already recorded.
+
+First call planning_get and inspect the current stage and all recommendation decisions. Then take the next required workflow action immediately:
+- If a recommendation is still pending, do not propose another one or claim it was accepted.
+- If changes were requested, immediately submit the revised recommendation with replaces_id and incorporate the recorded feedback.
+- If another material, independent design decision still needs review, propose that recommendation next. Do not repeat an accepted or rejected recommendation.
+- Once no further material recommendation remains and at least one recommendation was accepted, call planning_finalize_recommendations, then create the final implementation plan with plan_create.
+- If no recommendation was accepted, propose the next materially useful alternative; do not finalize an empty accepted design. If no useful alternative remains, explain the blocker and ask for the specific direction needed.
+- If the workflow is ready_for_plan, create the final implementation plan now. Do not ask the user to instruct you to create it.
+- If the final plan is approved and the workflow is in execution, retrieve the plan and begin the next eligible task.
+
+The final implementation plan remains a separate approval gate. Do not modify workspace files or execute implementation commands before that final plan is accepted.`
+
 const defaultComposerPlaceholder = "Ask Coder to inspect, debug, or change your project…"
 
 func (m *Model) pendingPlanningRecommendation() *session.PlanningRecommendation {
@@ -144,8 +162,9 @@ func (m *Model) handlePlanningApprovalKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 				m.addLog(m.theme.warning.Render("Describe the changes before submitting feedback."))
 				return true, nil
 			}
-			m.persistPlanningFeedback(feedback)
-			return true, nil
+			cmd := m.persistPlanningFeedback(feedback)
+			m.endPlanningFeedback()
+			return true, cmd
 		default:
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(msg)
@@ -158,11 +177,9 @@ func (m *Model) handlePlanningApprovalKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	}
 	switch strings.ToLower(key) {
 	case "a":
-		m.applyPlanningDecision(session.PlanningAccept, "")
-		return true, nil
+		return true, m.applyPlanningDecision(session.PlanningAccept, "")
 	case "r":
-		m.applyPlanningDecision(session.PlanningReject, "")
-		return true, nil
+		return true, m.applyPlanningDecision(session.PlanningReject, "")
 	case "s":
 		m.beginPlanningFeedback()
 		return true, nil
@@ -189,26 +206,25 @@ func (m *Model) endPlanningFeedback() {
 	m.refreshConversation()
 }
 
-func (m *Model) persistPlanningFeedback(feedback string) {
+func (m *Model) persistPlanningFeedback(feedback string) tea.Cmd {
 	if m.sessions == nil {
 		m.addLog(m.theme.warning.Render("Planning storage is unavailable; feedback was not saved."))
-		m.endPlanningFeedback()
-		return
+		return nil
 	}
-	m.applyPlanningDecision(session.PlanningSuggestChanges, feedback)
-	m.endPlanningFeedback()
+	return m.applyPlanningDecision(session.PlanningSuggestChanges, feedback)
 }
 
-func (m *Model) applyPlanningDecision(action session.PlanningDecisionAction, feedback string) {
+func (m *Model) applyPlanningDecision(action session.PlanningDecisionAction, feedback string) tea.Cmd {
 	if m.sessions == nil {
 		m.addLog(m.theme.warning.Render("Planning storage is unavailable; decision was not saved."))
-		return
+		return nil
 	}
+	continuation := &planningDecisionContinuation{sessionID: m.sessionID}
 	if recommendation := m.pendingPlanningRecommendation(); recommendation != nil {
 		workflow, err := m.sessions.DecideRecommendation(m.sessionID, recommendation.ID, action, feedback)
 		if err != nil {
 			m.addLog(m.theme.warning.Render("Could not save recommendation decision: ") + err.Error())
-			return
+			return nil
 		}
 		m.workflow = &workflow
 		m.addLog(fmt.Sprintf("Recommendation %s: %s.", recommendation.ID, action))
@@ -216,12 +232,110 @@ func (m *Model) applyPlanningDecision(action session.PlanningDecisionAction, fee
 		plan, workflow, err := m.sessions.DecidePlanApproval(m.sessionID, action, feedback)
 		if err != nil {
 			m.addLog(m.theme.warning.Render("Could not save final-plan decision: ") + err.Error())
-			return
+			return nil
 		}
 		m.plan, m.workflow = &plan, &workflow
 		m.addLog(fmt.Sprintf("Final plan %s: %s.", plan.ID, action))
+	} else {
+		return nil
 	}
 	m.reloadPlanFromStore()
 	m.refreshConversation()
 	m.resizeConversation()
+
+	// A live model request may already be blocked at planAwareModel's durable
+	// approval gate. Let that run continue; finishTurn will detect the race
+	// where it ends without taking the next workflow action. If the agent had
+	// already finished, start a hidden application continuation immediately.
+	if m.busy || m.recovering {
+		m.pendingPlanningContinuation = continuation
+		return nil
+	}
+	m.pendingPlanningContinuation = nil
+	return m.startPlanningContinuation()
+}
+
+func (m *Model) startPlanningContinuation() tea.Cmd {
+	if m.sessions == nil || m.engine == nil || m.sessionID == "" || m.busy || m.recovering {
+		return nil
+	}
+	workflow, err := m.sessions.LoadPlanningWorkflow(m.sessionID)
+	if err != nil {
+		m.addLog(m.theme.warning.Render("Could not reload planning workflow after decision: ") + err.Error())
+		return nil
+	}
+	plan, planErr := m.sessions.LoadPlan(m.sessionID)
+	if planErr != nil && planErr != session.ErrPlanNotFound {
+		m.addLog(m.theme.warning.Render("Could not reload implementation plan after decision: ") + planErr.Error())
+		return nil
+	}
+	if !planningWorkflowNeedsContinuation(workflow, plan) {
+		return nil
+	}
+	m.addLog(m.theme.muted.Render("Continuing the planning workflow from your recorded decision…"))
+	return m.submitPlanningContinuation(planningDecisionContinuationPrompt)
+}
+
+func (m *Model) resumePendingPlanningDecision(failedOrCancelled bool) tea.Cmd {
+	pending := m.pendingPlanningContinuation
+	if pending == nil {
+		return nil
+	}
+	m.pendingPlanningContinuation = nil
+	if failedOrCancelled || pending.sessionID != m.sessionID || m.sessions == nil {
+		return nil
+	}
+	workflow, err := m.sessions.LoadPlanningWorkflow(m.sessionID)
+	if err != nil {
+		m.addLog(m.theme.warning.Render("Could not reload planning workflow after the agent turn: ") + err.Error())
+		return nil
+	}
+	plan, planErr := m.sessions.LoadPlan(m.sessionID)
+	if planErr != nil && planErr != session.ErrPlanNotFound {
+		m.addLog(m.theme.warning.Render("Could not reload implementation plan after the agent turn: ") + planErr.Error())
+		return nil
+	}
+	if !planningWorkflowNeedsContinuation(workflow, plan) {
+		return nil
+	}
+	if workflow.Stage == session.PlanningExecution && planHasInProgressTask(plan) {
+		// The unblocked run already started an implementation task. A second
+		// run would compete with the existing task execution.
+		return nil
+	}
+	m.addLog(m.theme.muted.Render("The agent turn ended before advancing the planning workflow; continuing automatically…"))
+	return m.submitPlanningContinuation(planningDecisionContinuationPrompt)
+}
+
+func planHasInProgressTask(plan *session.Plan) bool {
+	if plan == nil {
+		return false
+	}
+	for _, task := range plan.Tasks {
+		if task.Status == session.TaskInProgress {
+			return true
+		}
+	}
+	return false
+}
+
+func planningWorkflowNeedsContinuation(workflow *session.PlanningWorkflow, plan *session.Plan) bool {
+	if workflow == nil {
+		return false
+	}
+	switch workflow.Stage {
+	case session.PlanningRecommendations:
+		for _, recommendation := range workflow.Recommendations {
+			if recommendation.Status == session.RecommendationPending {
+				return false
+			}
+		}
+		return true
+	case session.PlanningReadyForPlan:
+		return true
+	case session.PlanningExecution:
+		return plan != nil && plan.Status == session.PlanActive
+	default:
+		return false
+	}
 }

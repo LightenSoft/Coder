@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newPlanTestStore(t *testing.T) (*Store, string) {
@@ -213,5 +214,239 @@ func TestPlanContextMarksTerminalPlanAsNonExecutable(t *testing.T) {
 		if !strings.Contains(got, "Do not execute") && !strings.Contains(got, "Do not reopen") {
 			t.Fatalf("terminal plan %s lacks a non-execution instruction: %s", status, got)
 		}
+	}
+}
+
+func TestAmendPlanPreservesCompletedWorkAndRecordsRevision(t *testing.T) {
+	store, id := newPlanTestStore(t)
+	plan, err := store.CreatePlan(id, Plan{
+		Title: "Original delivery", Objective: "Deliver the original scope",
+		Tasks: []PlanTask{
+			{ID: "task-001", Title: "Completed foundation"},
+			{ID: "task-002", Title: "Pending API", DependsOn: []string{"task-001"}},
+			{ID: "task-003", Title: "Obsolete follow-up"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err = store.UpdatePlan(id, func(plan *Plan) error {
+		plan.Tasks[0].Status = TaskCompleted
+		plan.Tasks[0].Verification = "go test ./internal/session passed"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newTitle := "Revised API delivery"
+	newObjective := "Deliver the service-based API"
+	updatedTitle := "Implement API through services"
+	updatedDescription := "Keep handlers thin and move business logic into services."
+	updatedCriteria := []string{"Business logic is in service types", "Handlers delegate to services"}
+	updatedDeps := []string{"task-001"}
+	amended, err := store.AmendPlan(id, PlanAmendmentInput{
+		Reason:    "The user requested a service-based API architecture before pending API work begins.",
+		Summary:   "Rework the pending API task around services, add validation, and remove the obsolete follow-up.",
+		Title:     &newTitle,
+		Objective: &newObjective,
+		UpdateTasks: []PlanTaskAmendment{{
+			TaskID: "task-002", Title: &updatedTitle, Description: &updatedDescription,
+			AcceptanceCriteria: &updatedCriteria, DependsOn: &updatedDeps,
+		}},
+		AddTasks: []PlanTask{{
+			Title: "Introduce request validation", Description: "Add a dedicated validation layer.",
+			AcceptanceCriteria: []string{"Invalid requests are rejected before service execution"}, DependsOn: []string{"task-002"},
+		}},
+		RemoveTaskIDs: []string{"task-003"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if amended.Revision != plan.Revision+1 || amended.Status != PlanActive {
+		t.Fatalf("amended plan revision/status = %d/%s, want %d/active", amended.Revision, amended.Status, plan.Revision+1)
+	}
+	if amended.Title != newTitle || amended.Objective != newObjective || len(amended.Tasks) != 3 || len(amended.Amendments) != 1 {
+		t.Fatalf("amended plan did not persist requested changes: %#v", amended)
+	}
+	if amended.Tasks[0].Status != TaskCompleted || amended.Tasks[0].Verification != "go test ./internal/session passed" {
+		t.Fatalf("completed task was not preserved: %#v", amended.Tasks[0])
+	}
+	if amended.Tasks[1].Title != updatedTitle || amended.Tasks[1].Status != TaskPending {
+		t.Fatalf("pending task was not updated: %#v", amended.Tasks[1])
+	}
+	if amended.Tasks[2].ID == "task-003" || amended.Tasks[2].Title != "Introduce request validation" {
+		t.Fatalf("added/removed tasks incorrect: %#v", amended.Tasks)
+	}
+	entry := amended.Amendments[0]
+	if entry.Revision != amended.Revision || entry.Reason == "" || entry.Summary == "" || len(entry.AddedTasks) != 1 || len(entry.UpdatedTasks) != 1 || len(entry.RemovedTasks) != 1 {
+		t.Fatalf("amendment history is incomplete: %#v", entry)
+	}
+	if entry.UpdatedTasks[0].Before.Title != "Pending API" || entry.UpdatedTasks[0].After.Title != updatedTitle {
+		t.Fatalf("amendment before/after snapshots are incorrect: %#v", entry.UpdatedTasks[0])
+	}
+
+	restored, err := store.LoadPlan(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Revision != amended.Revision || len(restored.Amendments) != 1 || restored.Amendments[0].UpdatedTasks[0].Before.Title != "Pending API" {
+		t.Fatalf("amendment did not survive store reload: %#v", restored)
+	}
+	markdown := PlanMarkdown(*restored)
+	if !strings.Contains(markdown, "Amendment history") || !strings.Contains(markdown, entry.Summary) {
+		t.Fatalf("Markdown export omitted amendment history: %s", markdown)
+	}
+}
+
+func TestAmendPlanRequiresCheckpointForInProgressTaskAndReturnsItToPending(t *testing.T) {
+	store, id := newPlanTestStore(t)
+	plan, err := store.CreatePlan(id, Plan{Title: "Checkpoint", Objective: "Safely change active work", Tasks: []PlanTask{{ID: "task-001", Title: "Implement active task", Notes: "Already completed initial investigation"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC().Add(-time.Minute)
+	plan, err = store.UpdatePlan(id, func(plan *Plan) error {
+		plan.Tasks[0].Status = TaskInProgress
+		plan.Tasks[0].StartedAt = &startedAt
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedDescription := "Revised implementation direction"
+	request := PlanAmendmentInput{
+		Reason:      "The user changed the implementation direction.",
+		Summary:     "Revise the currently active task after recording a checkpoint.",
+		UpdateTasks: []PlanTaskAmendment{{TaskID: "task-001", Description: &updatedDescription}},
+	}
+	if _, err := store.AmendPlan(id, request); err == nil || !strings.Contains(err.Error(), "checkpoint_notes") {
+		t.Fatalf("amending active work without checkpoint error = %v", err)
+	}
+	unchanged, err := store.LoadPlan(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.Revision != plan.Revision || unchanged.Tasks[0].Status != TaskInProgress {
+		t.Fatalf("failed amendment changed active task: %#v", unchanged)
+	}
+
+	request.UpdateTasks[0].CheckpointNotes = "Interface and data model are complete; service wiring and tests remain unfinished."
+	amended, err := store.AmendPlan(id, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := amended.Tasks[0]
+	if task.Status != TaskPending || task.StartedAt != nil || task.Description != updatedDescription {
+		t.Fatalf("in-progress task was not safely checkpointed: %#v", task)
+	}
+	if !strings.Contains(task.Notes, "Already completed initial investigation") || !strings.Contains(task.Notes, "Interface and data model are complete") {
+		t.Fatalf("checkpoint did not preserve partial work: %q", task.Notes)
+	}
+}
+
+func TestAmendPlanCannotChangeOrRemoveCompletedTasks(t *testing.T) {
+	store, id := newPlanTestStore(t)
+	_, err := store.CreatePlan(id, Plan{Title: "Immutable completed work", Objective: "Keep verified output", Tasks: []PlanTask{{ID: "task-001", Title: "Verified task"}, {ID: "task-002", Title: "Pending task"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.UpdatePlan(id, func(plan *Plan) error {
+		plan.Tasks[0].Status = TaskCompleted
+		plan.Tasks[0].Verification = "verified"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTitle := "Changed completed task"
+	for _, input := range []PlanAmendmentInput{
+		{Reason: "user request", Summary: "attempt to edit completed task", UpdateTasks: []PlanTaskAmendment{{TaskID: "task-001", Title: &newTitle}}},
+		{Reason: "user request", Summary: "attempt to remove completed task", RemoveTaskIDs: []string{"task-001"}},
+	} {
+		if _, err := store.AmendPlan(id, input); err == nil || !strings.Contains(err.Error(), "completed task") {
+			t.Fatalf("completed task mutation error = %v", err)
+		}
+	}
+	got, err := store.LoadPlan(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Revision != 2 || got.Tasks[0].Title != "Verified task" || got.Tasks[0].Status != TaskCompleted || len(got.Amendments) != 0 {
+		t.Fatalf("rejected amendment changed completed work: %#v", got)
+	}
+}
+
+func TestAmendPlanRejectsBrokenDependenciesAtomically(t *testing.T) {
+	store, id := newPlanTestStore(t)
+	created, err := store.CreatePlan(id, Plan{
+		Title: "Dependency safe", Objective: "Keep dependency graph valid",
+		Tasks: []PlanTask{{ID: "task-001", Title: "Prerequisite"}, {ID: "task-002", Title: "Dependent", DependsOn: []string{"task-001"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.AmendPlan(id, PlanAmendmentInput{
+		Reason: "Remove obsolete prerequisite", Summary: "Remove task without updating its dependent",
+		RemoveTaskIDs: []string{"task-001"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "unknown task") {
+		t.Fatalf("broken dependency amendment error = %v", err)
+	}
+	got, err := store.LoadPlan(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Revision != created.Revision || len(got.Tasks) != 2 || len(got.Amendments) != 0 {
+		t.Fatalf("invalid amendment was not atomic: %#v", got)
+	}
+}
+
+func TestAmendPlanAllowsPausedPlanAndRejectsUnapprovedPlan(t *testing.T) {
+	store, id := newPlanTestStore(t)
+	created, err := store.CreatePlan(id, Plan{Title: "Pause and amend", Objective: "Check plan lifecycle", Tasks: []PlanTask{{ID: "task-001", Title: "One"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetPlanStatus(id, PlanPaused); err != nil {
+		t.Fatal(err)
+	}
+	newTitle := "Paused but revised"
+	amended, err := store.AmendPlan(id, PlanAmendmentInput{
+		Reason: "User requested a title change while work is paused.", Summary: "Clarify delivery title.", Title: &newTitle,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if amended.Status != PlanPaused || amended.Title != newTitle || amended.Revision != created.Revision+2 {
+		t.Fatalf("paused plan amendment = %#v", amended)
+	}
+}
+
+func TestAmendPlanKeepsHistoricalDecisionReferencesWhenRemovingTask(t *testing.T) {
+	store, id := newPlanTestStore(t)
+	_, err := store.CreatePlan(id, Plan{
+		Title: "Decision history", Objective: "Keep old decisions auditable",
+		Tasks:     []PlanTask{{ID: "task-001", Title: "Old pending task"}, {ID: "task-002", Title: "Retained task"}},
+		Decisions: []PlanDecision{{ID: "decision-1", Decision: "Use the old integration", Rationale: "It matched the original scope.", AffectedTaskIDs: []string{"task-001"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	amended, err := store.AmendPlan(id, PlanAmendmentInput{
+		Reason: "The user replaced the integration task.", Summary: "Remove the obsolete integration task.",
+		RemoveTaskIDs: []string{"task-001"}, AddTasks: []PlanTask{{ID: "task-003", Title: "New integration"}},
+	})
+	if err != nil {
+		t.Fatalf("removing task referenced by historical decision: %v", err)
+	}
+	if len(amended.Tasks) != 2 || len(amended.Decisions) != 1 || amended.Decisions[0].AffectedTaskIDs[0] != "task-001" {
+		t.Fatalf("historical decision reference was lost: %#v", amended)
+	}
+	if _, err := store.AmendPlan(id, PlanAmendmentInput{
+		Reason: "The user requests a different task.", Summary: "Try to reuse a removed task ID.",
+		AddTasks: []PlanTask{{ID: "task-001", Title: "Reused identity"}},
+	}); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("reusing a removed task ID error = %v", err)
 	}
 }

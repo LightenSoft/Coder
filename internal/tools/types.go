@@ -24,7 +24,9 @@ type searchFilesOutput struct {
 }
 
 type readFileInput struct {
-	Path string `json:"path" description:"File path relative to the workspace root."`
+	Path   string `json:"path" description:"File path relative to the workspace root."`
+	Offset int    `json:"offset,omitempty" description:"1-based starting line number. Defaults to 1. Use to reread a specific current section of the file."`
+	Limit  int    `json:"limit,omitempty" description:"Maximum number of lines to return from offset. Omit or set to 0 to read until the configured output-byte limit."`
 }
 
 type readFileOutput struct {
@@ -39,8 +41,15 @@ type gitDiffInput struct {
 }
 
 type commandOutput struct {
-	Output    string `json:"output"`
-	Truncated bool   `json:"truncated,omitempty"`
+	Output       string `json:"output"`
+	Succeeded    bool   `json:"succeeded"`
+	ExitCode     *int   `json:"exit_code,omitempty"`
+	Error        string `json:"error,omitempty"`
+	Truncated    bool   `json:"truncated,omitempty"`
+	SafetyLevel  string `json:"safety_level,omitempty"`
+	SafetyReason string `json:"safety_reason,omitempty"`
+	Approval     string `json:"approval,omitempty"`
+	Blocked      bool   `json:"blocked,omitempty"`
 }
 
 type runCommandInput struct {

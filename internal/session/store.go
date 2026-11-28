@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // CurrentTranscriptVersion identifies sessions that persist a complete, explicit
@@ -41,6 +42,7 @@ type Transcript struct {
 
 type Summary struct {
 	ID        string
+	Title     string
 	CreatedAt time.Time
 	Workspace string
 	Model     string
@@ -359,6 +361,16 @@ func (s *Store) List() ([]Summary, error) {
 					// implicitly the current one. Keep that behavior on upgrade.
 					summary = Summary{ID: id, CreatedAt: record.CreatedAt, Workspace: record.Workspace, Model: record.Model, Active: true, activeAt: record.CreatedAt}
 				}
+			case "conversation_reset":
+				// The session title follows the visible conversation generation,
+				// just like LoadTranscript, so a reset does not keep a stale title.
+				if summary.ID != "" {
+					summary.Title = ""
+				}
+			case "user":
+				if summary.ID != "" && summary.Title == "" {
+					summary.Title = sessionTitle(record.Content)
+				}
 			case "session_state":
 				if summary.ID != "" {
 					summary.Active = record.Status == "active"
@@ -389,4 +401,26 @@ func validID(id string) bool {
 	}
 	_, err := hex.DecodeString(id)
 	return err == nil
+}
+
+// sessionTitle derives a concise, display-only title from the first user
+// request in the current conversation generation. It intentionally avoids an
+// LLM call and therefore adds no latency or token cost to session listing.
+func sessionTitle(prompt string) string {
+	clean := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			if unicode.IsSpace(r) {
+				return ' '
+			}
+			return -1
+		}
+		return r
+	}, prompt)
+	title := strings.Join(strings.Fields(clean), " ")
+	const maxRunes = 88
+	runes := []rune(title)
+	if len(runes) > maxRunes {
+		title = strings.TrimRight(string(runes[:maxRunes-1]), " ,;:-") + "…"
+	}
+	return title
 }

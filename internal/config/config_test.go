@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,58 @@ max_iterations = 20
 	}
 	if cfg.Agent.MaxToolCalls != 30 {
 		t.Fatalf("loaded max tool calls = %d, want default 30", cfg.Agent.MaxToolCalls)
+	}
+}
+
+func TestDefaultCommandSafetyPolicy(t *testing.T) {
+	cfg := Default()
+	if cfg.Workspace.EffectiveApprovalPolicy() != ApprovalPolicyBalanced {
+		t.Fatalf("default approval policy = %q, want balanced", cfg.Workspace.EffectiveApprovalPolicy())
+	}
+	if !cfg.Workspace.AutoApproveSafeCommands {
+		t.Fatal("low-risk read-only command auto-approval should be enabled by default")
+	}
+	if len(cfg.Workspace.AutoApproveCommandAllowlist) != 0 {
+		t.Fatalf("default command allowlist = %#v, want empty", cfg.Workspace.AutoApproveCommandAllowlist)
+	}
+}
+
+func TestLoadCommandSafetyPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	contents := `[workspace]
+auto_approve_safe_commands = false
+auto_approve_command_allowlist = ["go test ./...", "go vet ./..."]
+`
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Workspace.AutoApproveSafeCommands {
+		t.Fatal("auto_approve_safe_commands = true, want false")
+	}
+	want := []string{"go test ./...", "go vet ./..."}
+	if len(cfg.Workspace.AutoApproveCommandAllowlist) != len(want) {
+		t.Fatalf("command allowlist = %#v, want %#v", cfg.Workspace.AutoApproveCommandAllowlist, want)
+	}
+	for index := range want {
+		if cfg.Workspace.AutoApproveCommandAllowlist[index] != want[index] {
+			t.Fatalf("command allowlist = %#v, want %#v", cfg.Workspace.AutoApproveCommandAllowlist, want)
+		}
+	}
+}
+
+func TestValidateCommandAllowlistRejectsInvalidEntries(t *testing.T) {
+	for index, command := range []string{"", "  ", "echo ok\nrm -rf /", strings.Repeat("x", 4097)} {
+		t.Run(fmt.Sprintf("case-%d", index), func(t *testing.T) {
+			cfg := Default()
+			cfg.Workspace.AutoApproveCommandAllowlist = []string{command}
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("Validate() accepted invalid command allowlist entry %q", command)
+			}
+		})
 	}
 }
 
@@ -132,8 +185,17 @@ func TestValidatePromptCachingPolicy(t *testing.T) {
 
 func TestDefaultHistoryCompactionPolicy(t *testing.T) {
 	cfg := Default()
-	if cfg.Limits.HistoryTokenBudget != 32768 {
-		t.Fatalf("default history token budget = %d, want 32768", cfg.Limits.HistoryTokenBudget)
+	if cfg.Model.ContextWindowTokens != 1_050_000 {
+		t.Fatalf("default model context window = %d, want 1050000", cfg.Model.ContextWindowTokens)
+	}
+	if cfg.Model.MaxOutputTokens != 128_000 {
+		t.Fatalf("default model output limit = %d, want 128000", cfg.Model.MaxOutputTokens)
+	}
+	if got := cfg.Model.InputTokenBudget(); got != 922_000 {
+		t.Fatalf("default model input budget = %d, want 922000", got)
+	}
+	if cfg.Limits.HistoryTokenBudget != 922000 {
+		t.Fatalf("default history token budget = %d, want 922000", cfg.Limits.HistoryTokenBudget)
 	}
 	if cfg.Limits.HistoryCompactionTriggerPercent != 85 {
 		t.Fatalf("default compaction trigger = %d, want 85", cfg.Limits.HistoryCompactionTriggerPercent)
@@ -143,6 +205,60 @@ func TestDefaultHistoryCompactionPolicy(t *testing.T) {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Default() config should validate: %v", err)
+	}
+}
+
+func TestValidateModelContextAndOutputBudgets(t *testing.T) {
+	tests := []struct {
+		name          string
+		contextWindow int
+		maxOutput     int
+		history       int
+		wantErr       bool
+	}{
+		{name: "valid Luna budget", contextWindow: 1_050_000, maxOutput: 128_000, history: 922_000},
+		{name: "history below input budget", contextWindow: 128_000, maxOutput: 8_000, history: 100_000},
+		{name: "history exceeds input budget", contextWindow: 128_000, maxOutput: 8_000, history: 120_001, wantErr: true},
+		{name: "output equals context window", contextWindow: 128_000, maxOutput: 128_000, history: 1_000, wantErr: true},
+		{name: "zero output limit", contextWindow: 128_000, maxOutput: 0, history: 100_000, wantErr: true},
+		{name: "context window too small", contextWindow: 1_999, maxOutput: 999, history: 1_000, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Model.ContextWindowTokens = tc.contextWindow
+			cfg.Model.MaxOutputTokens = tc.maxOutput
+			cfg.Limits.HistoryTokenBudget = tc.history
+			if err := cfg.Validate(); (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %t", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadModelContextSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	contents := `[model]
+context_window_tokens = 200000
+max_output_tokens = 16000
+
+[limits]
+history_token_budget = 184000
+`
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Model.ContextWindowTokens != 200_000 || cfg.Model.MaxOutputTokens != 16_000 {
+		t.Fatalf("loaded model limits = context %d/output %d, want 200000/16000",
+			cfg.Model.ContextWindowTokens, cfg.Model.MaxOutputTokens)
+	}
+	if cfg.Model.InputTokenBudget() != 184_000 || cfg.Limits.HistoryTokenBudget != 184_000 {
+		t.Fatalf("loaded input/history budgets = %d/%d, want 184000/184000",
+			cfg.Model.InputTokenBudget(), cfg.Limits.HistoryTokenBudget)
 	}
 }
 
@@ -324,5 +440,48 @@ func TestPromptCacheDefaultsAndValidation(t *testing.T) {
 	cfg.Model.Caching.Retention = "forever"
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "model.caching.retention") {
 		t.Fatalf("invalid caching retention error = %v", err)
+	}
+}
+
+func TestValidateApprovalPolicyProfilesAndLegacyAlias(t *testing.T) {
+	for _, policy := range []string{ApprovalPolicyStrict, ApprovalPolicyBalanced, ApprovalPolicyTrusted, "conservative", ""} {
+		t.Run(policy, func(t *testing.T) {
+			cfg := Default()
+			cfg.Workspace.ApprovalPolicy = policy
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("Validate() rejected approval policy %q: %v", policy, err)
+			}
+			if policy == "conservative" && cfg.Workspace.EffectiveApprovalPolicy() != ApprovalPolicyBalanced {
+				t.Fatalf("legacy conservative policy normalized to %q, want balanced", cfg.Workspace.EffectiveApprovalPolicy())
+			}
+		})
+	}
+	cfg := Default()
+	cfg.Workspace.ApprovalPolicy = "permissive"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate() accepted unknown approval policy")
+	}
+}
+
+func TestLoadApprovalPolicyProfiles(t *testing.T) {
+	for _, policy := range []string{ApprovalPolicyStrict, ApprovalPolicyBalanced, ApprovalPolicyTrusted, "conservative"} {
+		t.Run(policy, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			contents := "[workspace]\napproval_policy = \"" + policy + "\"\n"
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			want := policy
+			if want == "conservative" {
+				want = ApprovalPolicyBalanced
+			}
+			if got := cfg.Workspace.EffectiveApprovalPolicy(); got != want {
+				t.Fatalf("effective policy = %q, want %q", got, want)
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	agentic "github.com/regularkevvv/agentic"
 	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/approval"
+	"github.com/ubpat16/coder/internal/commandsafety"
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/executil"
 	"github.com/ubpat16/coder/internal/session"
@@ -22,16 +23,19 @@ import (
 )
 
 type Registry struct {
-	workspace                *workspace.Workspace
-	limits                   config.LimitsConfig
-	ssh                      sshclient.Client
-	approval                 *approval.Broker
-	activity                 *activityevents.Broker
-	webConfig                config.WebConfig
-	web                      websearch.Provider
-	plans                    *session.Store
-	autoApproveFileMutations bool
-	semaphore                chan struct{}
+	workspace                   *workspace.Workspace
+	limits                      config.LimitsConfig
+	ssh                         sshclient.Client
+	approval                    *approval.Broker
+	activity                    *activityevents.Broker
+	webConfig                   config.WebConfig
+	web                         websearch.Provider
+	plans                       *session.Store
+	autoApproveFileMutations    bool
+	approvalPolicy              string
+	autoApproveSafeCommands     bool
+	autoApproveCommandAllowlist []string
+	semaphore                   chan struct{}
 }
 
 func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Broker, plans *session.Store, activityBrokers ...*activityevents.Broker) *Registry {
@@ -41,8 +45,11 @@ func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Bro
 	}
 	return &Registry{
 		workspace: w, limits: cfg.Limits, webConfig: cfg.Web, plans: plans,
-		autoApproveFileMutations: cfg.Workspace.AutoApproveFileMutations,
-		ssh:                      sshclient.Client{Binary: cfg.SSH.Binary}, approval: broker, activity: activityBroker,
+		autoApproveFileMutations:    cfg.Workspace.AutoApproveFileMutations,
+		approvalPolicy:              cfg.Workspace.EffectiveApprovalPolicy(),
+		autoApproveSafeCommands:     cfg.Workspace.AutoApproveSafeCommands,
+		autoApproveCommandAllowlist: append([]string(nil), cfg.Workspace.AutoApproveCommandAllowlist...),
+		ssh:                         sshclient.Client{Binary: cfg.SSH.Binary}, approval: broker, activity: activityBroker,
 		semaphore: make(chan struct{}, max(1, cfg.Limits.MaxConcurrentTools)),
 	}
 }
@@ -93,7 +100,7 @@ func (r *Registry) addReadTools(agent *agentic.Agent) error {
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "read_file", "Read a UTF-8 text file within the workspace. Large files are truncated at the configured output limit.", func(ctx context.Context, in readFileInput) (readFileOutput, error) {
+	if err := addAuto(agent, "read_file", "Read the current contents of a UTF-8 text file within the workspace. Use offset (1-based line number) and limit (line count) to inspect or reread a specific section. Files are read from disk on every call; previous reads are not cached. Large results are truncated at the configured output-byte limit.", func(ctx context.Context, in readFileInput) (readFileOutput, error) {
 		if err := r.acquire(ctx); err != nil {
 			return readFileOutput{}, err
 		}
@@ -136,16 +143,7 @@ func (r *Registry) addReadTools(agent *agentic.Agent) error {
 }
 
 func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error {
-	if err := addApproval(agent, r.approval, "run_command", "Execute a Bash command in the workspace. No execution time limit is applied by default; set timeout_seconds only when a bounded run is desired. This runs with the current user's operating-system permissions and requires approval every time.", func(ctx context.Context, in runCommandInput) (commandOutput, error) {
-		if err := r.requireApprovedPlan(ctx); err != nil {
-			return commandOutput{}, err
-		}
-		if err := r.acquire(ctx); err != nil {
-			return commandOutput{}, err
-		}
-		defer r.release()
-		return r.runCommand(ctx, in)
-	}); err != nil {
+	if err := r.addSafetyAssessedCommand(agent); err != nil {
 		return err
 	}
 	if err := addFileMutation(agent, r.approval, r.autoApproveFileMutations, "write_file", "Create or replace a file inside the workspace. Uses automatic approval only when workspace.auto_approve_file_mutations is enabled; otherwise requires user approval.", func(ctx context.Context, in writeFileInput) (fileOutput, error) {
@@ -213,6 +211,67 @@ func (r *Registry) addApprovalTools(agent *agentic.Agent, sshEnabled bool) error
 	return nil
 }
 
+// addSafetyAssessedCommand applies the configured strict, balanced, or trusted
+// profile to the Bash evaluator's syntax assessment. High-risk commands are
+// blocked before they can reach the shell under every profile.
+func (r *Registry) addSafetyAssessedCommand(agent *agentic.Agent) error {
+	const name = "run_command"
+	description := "Execute a Bash command in the workspace. Approval behavior follows workspace.approval_policy: strict requires approval for every non-blocked command; balanced auto-approves recognized low-risk read-only commands (including workspace-scoped grep/find/ls and non-writing gofmt forms) and exact allowlist entries; trusted auto-approves simple literal workspace commands, including builds and tests, while shell interpreters, network, package-management, remote, and infrastructure commands still require approval. Clearly destructive or privilege-escalating commands are blocked under every policy. Exact command allowlist entries apply only in balanced and trusted modes. Commands run with the current user's operating-system permissions."
+	tool, handler, err := agentic.ToolWithContext[runCommandInput, commandOutput](name, description, r.executeAssessedCommand)
+	if err != nil {
+		return fmt.Errorf("register tool %s: %w", name, err)
+	}
+	agent.AddTool(tool, withToolBudget(handler))
+	return nil
+}
+
+func (r *Registry) executeAssessedCommand(ctx context.Context, in runCommandInput) (commandOutput, error) {
+	if err := r.requireApprovedPlan(ctx); err != nil {
+		return commandOutput{}, err
+	}
+
+	assessment := commandsafety.Evaluate(in.Command, r.autoApproveCommandAllowlist)
+	if assessment.Level == commandsafety.High {
+		return commandOutput{
+			Output:       "Command blocked by Coder's local safety policy. " + assessment.Reason + " Use workspace-scoped file tools for supported file changes, or choose a safer operation.",
+			SafetyLevel:  string(assessment.Level),
+			SafetyReason: assessment.Reason,
+			Approval:     "blocked",
+			Blocked:      true,
+		}, nil
+	}
+
+	approvalMode := "automatic"
+	if !commandsafety.ShouldAutoApprove(r.approvalPolicy, assessment, r.autoApproveSafeCommands) {
+		if r.approval == nil {
+			return commandOutput{}, errors.New("command requires approval but the approval broker is unavailable")
+		}
+		input := map[string]any{"command": in.Command}
+		if in.TimeoutSeconds > 0 {
+			input["timeout_seconds"] = in.TimeoutSeconds
+		}
+		call := agentic.ToolUse{Name: "run_command", Input: input}
+		approved, approvalErr := r.approval.AskWithRisk(ctx, call, string(assessment.Level), assessment.Reason)
+		if approvalErr != nil {
+			return commandOutput{}, approvalErr
+		}
+		if !approved {
+			return commandOutput{}, errors.New("command execution was rejected by the user")
+		}
+		approvalMode = "user"
+	}
+
+	if err := r.acquire(ctx); err != nil {
+		return commandOutput{}, err
+	}
+	defer r.release()
+	result, runErr := r.runCommand(ctx, in)
+	result.SafetyLevel = string(assessment.Level)
+	result.SafetyReason = assessment.Reason
+	result.Approval = approvalMode
+	return result, runErr
+}
+
 func addAuto[I, O any](a *agentic.Agent, name, description string, fn func(context.Context, I) (O, error)) error {
 	tool, registeredHandler, err := agentic.ToolWithContext[I, O](name, description, fn)
 	if err != nil {
@@ -235,7 +294,8 @@ func addApproval[I, O any](a *agentic.Agent, broker *approval.Broker, name, desc
 
 // addFileMutation keeps the normal per-operation approval gate unless the user
 // explicitly grants the narrower workspace permission for built-in file tools.
-// Shell and SSH commands always continue to use addApproval.
+// SSH commands continue to use addApproval; local Bash commands use the
+// deterministic command-safety evaluator.
 func addFileMutation[I, O any](a *agentic.Agent, broker *approval.Broker, autoApprove bool, name, description string, fn func(context.Context, I) (O, error)) error {
 	if autoApprove {
 		return addAuto(a, name, description, fn)
@@ -316,7 +376,7 @@ func (r *Registry) sshExec(ctx context.Context, in sshExecInput) (commandOutput,
 		r.publishCommandOutput(ctx, []byte("\n[output truncated by Coder]\n"))
 	}
 	r.publishCommandFinished(ctx, result.Output, err)
-	return commandOutput{Output: result.Output, Truncated: result.Truncated}, err
+	return commandOutcome(result, err, "ssh command")
 }
 
 func (r *Registry) runStreamingProcess(ctx context.Context, cmd *exec.Cmd) (commandOutput, error) {
@@ -327,10 +387,34 @@ func (r *Registry) runStreamingProcess(ctx context.Context, cmd *exec.Cmd) (comm
 		r.publishCommandOutput(ctx, []byte("\n[output truncated by Coder]\n"))
 	}
 	r.publishCommandFinished(ctx, result.Output, err)
-	if err != nil {
-		return commandOutput{Output: result.Output, Truncated: result.Truncated}, fmt.Errorf("%s: %w", cmd.Path, err)
+	return commandOutcome(result, err, cmd.Path)
+}
+
+// commandOutcome preserves output from every process that successfully started.
+// Agentic treats a non-nil handler error as the entire tool result, discarding
+// the handler's returned value. Therefore non-zero process exits must be encoded
+// in commandOutput; only failures to start the process remain Go tool errors.
+func commandOutcome(result executil.Result, processErr error, operation string) (commandOutput, error) {
+	out := commandOutput{
+		Output:    result.Output,
+		Succeeded: processErr == nil,
+		Truncated: result.Truncated,
 	}
-	return commandOutput{Output: result.Output, Truncated: result.Truncated}, nil
+	if result.ExitCodeKnown {
+		exitCode := result.ExitCode
+		out.ExitCode = &exitCode
+	}
+	if processErr == nil {
+		return out, nil
+	}
+	out.Error = processErr.Error()
+	if result.Started {
+		return out, nil
+	}
+	if operation != "" {
+		return commandOutput{}, fmt.Errorf("%s: %w", operation, processErr)
+	}
+	return commandOutput{}, processErr
 }
 
 func (r *Registry) publishCommandOutput(ctx context.Context, output []byte) {
@@ -363,12 +447,15 @@ func (r *Registry) publishCommandFinished(ctx context.Context, output string, er
 		return
 	}
 	callID := activityevents.CallIDFromContext(ctx)
-	if callID == "" {
-		return
-	}
 	name := ""
 	if call, ok := agentic.CurrentToolCall(ctx); ok {
+		if callID == "" {
+			callID = call.ID
+		}
 		name = call.Name
+	}
+	if callID == "" {
+		return
 	}
 	event := activityevents.Event{
 		Type: activityevents.EventExecutionFinished, CallID: callID, Name: name,

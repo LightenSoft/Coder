@@ -417,3 +417,41 @@ func BenchmarkRefreshPlanViewport256Tasks(b *testing.B) {
 		m.refreshPlanViewport()
 	}
 }
+
+func TestPlanPanelDisplaysAmendmentHistory(t *testing.T) {
+	m, store, sessionID, _ := newPlanPanelModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 48})
+	_, err := store.AmendPlan(sessionID, session.PlanAmendmentInput{
+		Reason:   "The user requested a new validation step.",
+		Summary:  "Added a dedicated request validation task.",
+		AddTasks: []session.PlanTask{{Title: "Add request validation"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reloadPlanFromStore()
+	if m.plan == nil || len(m.plan.Amendments) != 1 {
+		t.Fatalf("reloaded plan amendment state = %#v", m.plan)
+	}
+	amendment := m.plan.Amendments[0]
+	if amendment.Revision != 2 || amendment.Summary != "Added a dedicated request validation task." || amendment.Reason != "The user requested a new validation step." {
+		t.Fatalf("persisted amendment = %#v", amendment)
+	}
+
+	// Assert against the plan viewport's source content rather than the outer
+	// terminal view. The outer view adds split-pane framing and terminal sizing;
+	// both can insert ANSI controls or clipping that make text assertions brittle.
+	content := m.planViewport.GetContent()
+	for _, fragment := range []string{
+		"PLAN AMENDMENT HISTORY",
+		"r2",
+		"Added a dedicated request",
+		"validation task.",
+		"Reason: The user requested a new",
+		"validation step.",
+	} {
+		if !strings.Contains(content, fragment) {
+			t.Fatalf("plan viewport omitted amendment fragment %q:\n%s", fragment, ansi.Strip(content))
+		}
+	}
+}

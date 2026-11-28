@@ -8,8 +8,10 @@ import (
 )
 
 type Request struct {
-	Call  agentic.ToolUse
-	Reply chan bool
+	Call       agentic.ToolUse
+	RiskLevel  string
+	RiskReason string
+	Reply      chan bool
 }
 
 type Broker struct {
@@ -21,6 +23,12 @@ func NewBroker() *Broker { return &Broker{requests: make(chan Request)} }
 func (b *Broker) Requests() <-chan Request { return b.requests }
 
 func (b *Broker) Ask(ctx context.Context, call agentic.ToolUse) (bool, error) {
+	return b.AskWithRisk(ctx, call, "", "")
+}
+
+// AskWithRisk requests explicit approval and includes the deterministic
+// command-risk assessment in the UI request.
+func (b *Broker) AskWithRisk(ctx context.Context, call agentic.ToolUse, riskLevel, riskReason string) (bool, error) {
 	// Agentic's ApprovalTool callback currently provides the tool name and
 	// input but may omit ToolUse.ID. Restore the ID from the public invocation
 	// metadata so the approval UI can correlate this request with lifecycle
@@ -30,7 +38,7 @@ func (b *Broker) Ask(ctx context.Context, call agentic.ToolUse) (bool, error) {
 			call.ID = current.ID
 		}
 	}
-	req := Request{Call: call, Reply: make(chan bool, 1)}
+	req := Request{Call: call, RiskLevel: riskLevel, RiskReason: riskReason, Reply: make(chan bool, 1)}
 	select {
 	case b.requests <- req:
 	case <-ctx.Done():

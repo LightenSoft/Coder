@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,9 +19,10 @@ func TestCommandApprovalTriggersDesktopNotification(t *testing.T) {
 			return nil
 		},
 	})
-	cmd := m.approvalNotification(approval.Request{Call: agentic.ToolUse{
-		ID: "call-1", Name: "run_command", Input: map[string]any{"command": "go test ./..."},
-	}})
+	cmd := m.approvalNotification(approval.Request{
+		Call:      agentic.ToolUse{ID: "call-1", Name: "run_command", Input: map[string]any{"command": "go test ./..."}},
+		RiskLevel: "medium", RiskReason: "Build and test commands can execute project code.",
+	})
 	if cmd == nil {
 		t.Fatal("approval notification command is nil")
 	}
@@ -32,6 +34,9 @@ func TestCommandApprovalTriggersDesktopNotification(t *testing.T) {
 	}
 	if gotBody == "" || gotBody == "go test ./..." {
 		t.Fatalf("notification body should be informative without exposing command text: %q", gotBody)
+	}
+	if !strings.Contains(gotBody, "MEDIUM RISK") || !strings.Contains(gotBody, "Build and test commands") {
+		t.Fatalf("notification body omitted command risk assessment: %q", gotBody)
 	}
 }
 

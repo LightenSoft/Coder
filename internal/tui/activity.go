@@ -115,15 +115,25 @@ func (m *Model) handleActivityEvent(event activityevents.Event) {
 		item.FinishedAt = time.Time{}
 		item.Result, item.Error = "", ""
 	case activityevents.EventCompleted:
-		item.Status = ToolActivityCompleted
-		if m.execution != nil && m.execution.callID == event.CallID {
-			if isCommandExecution(item.Name) {
-				// The final tool result is authoritative. Reconcile it with streamed
-				// chunks so the viewer still displays output if a presentation
-				// event was missed or could not be correlated.
-				m.reconcileExecutionOutput(event.CallID, commandOutputFromResult(event.Result))
+		if isCommandExecution(item.Name) && item.Status == ToolActivityFailed {
+			// The process runner's execution_finished event is authoritative for
+			// the shell exit status. Agentic reports the structured outcome as a
+			// successfully executed tool handler, so its generic completed event
+			// must not turn a failed process into a successful one.
+			if m.execution != nil && m.execution.callID == event.CallID {
+				item.Error = m.execution.err
 			}
-			m.finishExecution(event.CallID, ToolActivityCompleted, "")
+		} else {
+			item.Status = ToolActivityCompleted
+			if m.execution != nil && m.execution.callID == event.CallID {
+				if isCommandExecution(item.Name) {
+					// The final tool result is authoritative. Reconcile it with streamed
+					// chunks so the viewer still displays output if a presentation
+					// event was missed or could not be correlated.
+					m.reconcileExecutionOutput(event.CallID, commandOutputFromResult(event.Result))
+				}
+				m.finishExecution(event.CallID, ToolActivityCompleted, "")
+			}
 		}
 		if !isCommandExecution(item.Name) {
 			item.Result = event.Result

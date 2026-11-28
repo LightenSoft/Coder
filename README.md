@@ -11,11 +11,11 @@
 - **OpenAI Responses API:** first-class native Responses support for current OpenAI reasoning models, streaming, and function/tool calling.
 - **Ollama and compatible endpoints:** Ollama's OpenAI-compatible endpoint and configurable OpenAI-compatible servers remain supported through the Chat Completions adapter.
 - **Conversational terminal:** Bubble Tea v2 with a multiline input, streamed responses, Glamour-rendered Markdown replies, visible tool activity, and approval prompts.
-- **Shell-first workflow:** Bash is the primary project exploration and engineering interface. Shell commands always require approval.
+- **Shell-first workflow:** Bash is the primary project exploration and engineering interface. Configurable `strict`, `balanced`, and `trusted` approval profiles control which commands require confirmation; clearly dangerous commands are always blocked.
 - **File tools:** `list_files`, `search_files`, `read_file`, `write_file`, `edit_file`, `apply_patch`, and `move_file`.
 - **Web research (optional):** provider-backed `web_search` and `web_fetch` tools using Tavily, independent of the selected LLM provider. Results appear in the Activity panel and include source URLs.
 - **SSH:** invokes the system `ssh` binary and reuses `~/.ssh/config`, SSH keys, and your SSH agent.
-- **Conservative approvals:** every shell command, SSH command, and file mutation requires an individual approval by default. Built-in file mutations can be auto-approved through an explicit workspace setting.
+- **Risk-based approvals:** known low-risk read-only Bash commands can be auto-approved locally; medium-risk commands require individual approval; clearly destructive or privilege-escalating commands are blocked. SSH always requires approval. Built-in file mutations have a separate workspace permission.
 - **Workspace-aware filesystem tools:** built-in file operations reject paths outside the selected workspace and reject symlinks that resolve outside it.
 - **Crash-recoverable sessions:** workspace-scoped JSONL transcripts plus Agentic's durable execution journal; launches retain the current session, `/continue` restores its latest checkpoint, and `/new` deliberately starts fresh.
 - **Durable implementation plans:** structured per-session plans survive conversation compaction and restarts. The active plan synopsis is refreshed into every model request, while dedicated tools manage tasks, dependencies, decisions, blockers, and verification evidence.
@@ -127,6 +127,8 @@ provider = "lm_studio"
 base_url = "http://localhost:1234/v1"
 model = "your-loaded-model-id"
 api_key = "lm-studio"
+context_window_tokens = 1050000 # GPT-6 Luna default; model's total capacity, including output.
+max_output_tokens = 128000      # Reserved generation budget; sent with every model request.
 
 [model.caching]
 mode = "auto"       # auto, enabled, disabled
@@ -134,8 +136,10 @@ retention = "short" # short or long (provider support varies)
 
 [workspace]
 root = "."
-approval_policy = "conservative"
+approval_policy = "balanced" # strict, balanced, or trusted
 auto_approve_file_mutations = false # true skips per-operation approval for built-in file mutations only
+auto_approve_safe_commands = true # legacy balanced-mode toggle; prefer approval_policy
+auto_approve_command_allowlist = [] # exact additional commands trusted by this workspace
 
 [ssh]
 enabled = true
@@ -147,7 +151,7 @@ directory = "~/.coder/sessions"
 [limits]
 max_output_bytes = 65536
 max_concurrent_tools = 1
-history_token_budget = 32768 # Match the context configured for your loaded model.
+history_token_budget = 922000 # Coder's independent working-history cap; cannot exceed model input budget.
 history_compaction_trigger_percent = 85
 history_compaction_target_percent = 70
 summary_after_messages = 30
@@ -168,12 +172,22 @@ request_timeout_seconds = 30 # 1-120
 max_content_bytes = 32768 # 1 KiB-256 KiB
 ```
 
-`history_token_budget` controls the history context budget passed to Agentic. Set
-it to the context capacity configured for the loaded model, leaving room for
-the system prompt, tool schemas, and generated output. Compaction starts at
-`history_compaction_trigger_percent` and aims to reduce history to
-`history_compaction_target_percent` of that budget. The defaults are 32K,
-85%, and 70%, respectively.
+`model.context_window_tokens` is Coder's declared value for the model's
+advertised total context capacity. It does not change the model server's own
+context setting; configure that separately when using a local model runtime.
+`model.max_output_tokens` reserves the maximum generation budget; Coder sends
+this limit on both streaming and non-streaming requests. The remaining input
+capacity is `context_window_tokens - max_output_tokens`.
+
+`limits.history_token_budget` is a separate, application-level cap for the
+conversation context that Coder manages. It must fit inside the model's
+available input capacity, but it can be set lower to compact earlier. Compaction
+starts at `history_compaction_trigger_percent` and aims to reduce the managed
+context to `history_compaction_target_percent` of the history budget. For the
+GPT-6 Luna defaults, the model context is 1,050,000 tokens, output is capped at
+128,000 tokens, and the history budget is 922,000 tokens. Set the model values
+to the capacities advertised by your actual provider/model, and lower the
+history budget when you want more conservative context usage.
 
 Agent and model execution have no fixed duration deadline: local models may spend a long time reasoning before producing their first token. Shell and SSH commands also run until they finish or the session is cancelled. Set the optional `timeout_seconds` argument on an individual `run_command` or `ssh_exec` call when a bounded command is desirable. User interrupts and application shutdown still cancel active work. Captured command output is capped at 64 KiB, the agent may perform up to 30 iterations per turn, and tool concurrency is one. The web research provider retains its own bounded request timeout.
 Legacy `model.request_timeout_seconds` and `limits.command_timeout_seconds` entries in existing config files are ignored and can be removed.
@@ -214,7 +228,7 @@ Coder uses a multiline text area. The current key bindings are:
 | `/model openai_compatible <model-id>` | Switch to a model at the configured compatible endpoint |
 | `/new` | Retire the current logical session and start a new one |
 | `/continue` | Recover durable session state and continue the previous task or active plan |
-| `/resume <session-id>` | Switch to and restore another saved conversation |
+| `/resume <number|session-id>` | Switch to and restore another saved conversation by its `/sessions` number or legacy session ID |
 | `/sessions` | List saved conversations |
 | `/status` | Show workspace, model, and session |
 | `/approvals` | Explain the current approval policy |
@@ -240,7 +254,7 @@ Coder uses a multiline text area. The current key bindings are:
 | `/clear-context` | Start a fresh model conversation in the same logical session while preserving its plan, planning decisions, task progress, and cost attribution |
 | `/exit` | Exit Coder |
 
-Launching Coder reopens the most recent active session for the current workspace. After an interrupted run or process crash, use `/continue` to restore its latest durable checkpoint and ask Coder to continue the unfinished work. If the latest prompt was persisted to the display transcript but had not yet reached the Agentic journal, `/continue` carries that request forward as context. After `/clear-context`, `/continue` uses the approved plan, persisted task progress, and inspected workspace as the source of truth because the previous conversation is intentionally no longer part of the active model context. Use `/clear-context` when a long-running task needs a fresh model conversation: it starts a new Agentic conversation generation but keeps the same logical Coder session, including its implementation plan, planning workflow, decisions, task progress, and cost attribution. Previous conversation records and Agentic journals remain on disk; only the active transcript/history view is reset. The command is unavailable while a turn, recovery, or approval is active. Use `/new` to retire the current logical session and start a clean one. `/sessions` lists saved sessions, and `/resume <session-id>` switches to another one.
+Launching Coder reopens the most recent active session for the current workspace. After an interrupted run or process crash, use `/continue` to restore its latest durable checkpoint and ask Coder to continue the unfinished work. If the latest prompt was persisted to the display transcript but had not yet reached the Agentic journal, `/continue` carries that request forward as context. After `/clear-context`, `/continue` uses the approved plan, persisted task progress, and inspected workspace as the source of truth because the previous conversation is intentionally no longer part of the active model context. Use `/clear-context` when a long-running task needs a fresh model conversation: it starts a new Agentic conversation generation but keeps the same logical Coder session, including its implementation plan, planning workflow, decisions, task progress, and cost attribution. Previous conversation records and Agentic journals remain on disk; only the active transcript/history view is reset. The command is unavailable while a turn, recovery, or approval is active. Use `/new` to retire the current logical session and start a clean one. `/sessions` lists saved sessions newest first, numbered and titled from each conversation’s first user request. Type a displayed number and press `Ctrl+S` to restore it directly, or use `/resume <number>`. Existing `/resume <session-id>` values remain supported. `/continue` restores the current session.
 
 
 ### Durable implementation plans
@@ -249,7 +263,7 @@ For multi-step work, Coder uses a recommendation-first planning workflow. It fir
 
 After recommendations are reviewed, Coder constructs the final implementation plan from accepted decisions and recorded feedback. The final plan is presented separately for approval, with a compact task and approved-decision summary; use `Ctrl+P` or `/plan` to inspect the full task details and acceptance criteria before deciding. Only after the user accepts it can implementation begin. Rejection returns the workflow to design review; suggested changes return it to final-plan drafting. Pending decisions are durable, so a restart or `/continue` never turns an unanswered recommendation into approval.
 
-The approved plan is maintained through `plan_get`, `plan_update_task`, `plan_start_task`, `plan_complete_task`, `plan_block_task`, `plan_unblock_task`, and `plan_record_decision`. Its task breakdown, dependencies, and acceptance criteria are immutable during execution; material scope changes require a new user-approved plan. Task completion requires verification evidence, and dependencies must be complete before a dependent task can start. A plan moves to completed only when all its tasks are complete.
+The approved plan is maintained through `plan_get`, `plan_amend`, `plan_update_task`, `plan_start_task`, `plan_complete_task`, `plan_block_task`, `plan_unblock_task`, and `plan_record_decision`. Approval authorizes the current plan revision but does not freeze future user-directed changes. When the user explicitly changes scope, architecture, task definitions, dependencies, or requests new/removal of unstarted work, Coder records a versioned amendment through `plan_amend` and continues without asking for a second approval. Each amendment stores its reason, summary, affected task IDs, and before/after task snapshots. Completed tasks are immutable. Pending and blocked tasks may be updated or removed; changing an in-progress task requires checkpoint notes, preserves partial-work notes, and returns the task to pending so implementation can restart safely. All dependencies are revalidated before the amended revision is committed. Task completion requires verification evidence, and dependencies must be complete before a dependent task can start. A plan moves to completed only when all its tasks are complete.
 
 Planning state is independent of the conversation transcript and Agentic's execution journal. The model adapter reloads the bounded workflow and plan synopses into every model request, so compaction cannot permanently remove approved decisions, the objective, current task, statuses, or recent feedback. The full records remain available through `planning_get` and `plan_get`. After a crash, `/continue` restores the execution journal and asks Coder to inspect the workspace and reconcile any `in_progress` task before continuing. It does not mark a task complete merely because a prior narration claimed it was done.
 
@@ -268,19 +282,32 @@ See [Web research setup and security](docs/WEB_RESEARCH.md) to enable internet s
 | `read_file` | Automatic | Reads a workspace text file, capped by output limit. |
 | `git_status` | Automatic | Read-only `git status`. |
 | `git_diff` | Automatic | Read-only `git diff`. |
-| `planning_*`, `plan_*` | Automatic | Session-scoped design recommendations, explicit approval decisions, final implementation plan, task dependencies, progress notes, and verification evidence. These tools persist planning state without modifying workspace files. |
+| `planning_*`, `plan_*` | Automatic | Session-scoped design recommendations, final implementation plan, user-directed versioned plan amendments, task dependencies, progress notes, and verification evidence. These tools persist planning state without modifying workspace files. |
 | `web_search` | Automatic | Searches public web results through the configured search provider. Optional; enabled in `[web]`. |
 | `web_fetch` | Automatic | Retrieves Markdown for a public HTTPS URL through the configured provider. Optional; enabled in `[web]`. |
-| `run_command` | Every invocation | Runs `/bin/bash -lc` in workspace root. |
+| `run_command` | Policy-based | `strict`, `balanced`, or `trusted`; all profiles block clearly dangerous commands. |
 | `write_file` | Every invocation by default; configurable | Atomic file replacement within workspace. |
 | `edit_file` | Every invocation by default; configurable | Exact text replacement in a file within workspace. |
 | `apply_patch` | Every invocation by default; configurable | Validates then applies a Git unified patch. |
 | `move_file` | Every invocation by default; configurable | Moves or renames a regular file within the workspace; refuses to overwrite an existing destination. |
 | `ssh_exec` | Every invocation | Runs the remote command through OpenSSH. |
 
-Set `workspace.auto_approve_file_mutations = true` to skip individual approval prompts for `write_file`, `edit_file`, `apply_patch`, and `move_file`. This permission applies only to Coder's built-in file tools: Bash commands and SSH commands still require approval, and all file tools remain restricted to the workspace. The default is `false`.
+Set `workspace.approval_policy` to choose the command-approval profile:
 
-The agent is encouraged to use the shell for project work, while dedicated file tools provide workspace-scoped file operations. Per-operation file approval remains enabled by default and can be disabled only for these built-in file tools.
+| Policy | Automatic approval | Still requires approval |
+|---|---|---|
+| `strict` | None. Every command requires explicit approval unless the evaluator blocks it. The exact command allowlist is ignored. | All non-blocked Bash commands. |
+| `balanced` (default) | Coder's recognized low-risk, read-only commands (including safe `grep`, `find`, `ls`, and `gofmt -d/-l` forms) plus exact entries in `auto_approve_command_allowlist`. | Builds, tests, unknown commands, scripts, network operations, compound shell syntax, file-writing formatter flags, and commands outside the built-in safe set. |
+| `trusted` | Simple, literal, single-command calls from the workspace working directory, including normal builds and tests, plus exact allowlist entries. | Shell interpreters, scripts, network and remote operations, package managers, infrastructure/cloud tools, command wrappers, variable expansion, pipelines, redirections, and other compound syntax. |
+
+Clearly destructive or privilege-escalating commands are blocked under every policy, even when present in the exact allowlist. Trusted mode intentionally gives simple local commands broader execution authority; use it only in workspaces whose code and build scripts you trust. The evaluator is a deterministic syntax guardrail, not an operating-system sandbox.
+
+The legacy `workspace.auto_approve_safe_commands` setting is retained for existing configurations. It only enables/disables Coder's built-in low-risk subset in `balanced` mode; it has no effect in `strict` or `trusted`. The old `approval_policy = "conservative"` value remains accepted as an alias for `balanced`.
+
+The exact command allowlist is an array of complete command strings, for example `auto_approve_command_allowlist = ["go test ./..."]`. Entries are exact matches, not patterns. They apply in `balanced` and `trusted`, but not `strict`, and never override a high-risk block.
+
+Set `workspace.auto_approve_file_mutations = true` separately to skip individual approval prompts for `write_file`, `edit_file`, `apply_patch`, and `move_file`. This permission is independent of the Bash policy. SSH commands always require approval.
+
 
 ### Important security boundary
 
@@ -366,7 +393,7 @@ Before publishing, replace the placeholder module path `github.com/ubpat16/coder
 
 - SSH command execution is implemented through OpenSSH. SCP/SFTP file transfer is not included in this first cut.
 - `/model` changes the active engine for the current process; it does not rewrite the saved default model in TOML.
-- OS-level sandboxing for Bash is intentionally not claimed or implemented. The hybrid policy relies on scoped built-in filesystem tools, per-operation approval for Bash and SSH, and optional per-operation approval for built-in file mutations.
+- OS-level sandboxing for Bash is intentionally not claimed or implemented. The hybrid policy relies on scoped built-in filesystem tools, deterministic parser-based risk assessment plus approval for Bash, approval for SSH, and an optional separate permission for built-in file mutations.
 - Rich diff rendering and log scrolling are early TUI capabilities; inspect the full working tree diff with your Git tools as needed.
 
 ## Diagnostics and local model readiness

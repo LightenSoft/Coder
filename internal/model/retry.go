@@ -25,9 +25,23 @@ var errEmptyProviderResponse = errors.New("empty response from provider")
 // agent execution loop. This boundary is important: retrying an entire agent
 // run could execute tools more than once after a partially successful turn.
 type reliableModel struct {
-	inner    agentic.Model
-	provider string
-	capture  usage.Capture
+	inner           agentic.Model
+	provider        string
+	capture         usage.Capture
+	maxOutputTokens int
+}
+
+// withOutputLimit applies the configured generation cap without mutating the
+// caller's request. A smaller per-request limit is preserved; a larger one is
+// clamped so every request, including compaction summaries, respects the cap.
+func (m *reliableModel) withOutputLimit(req *agentic.ChatRequest) *agentic.ChatRequest {
+	if req == nil || m.maxOutputTokens <= 0 ||
+		(req.MaxTokens != nil && *req.MaxTokens <= m.maxOutputTokens) {
+		return req
+	}
+	limited := *req
+	limited.MaxTokens = agentic.Int(m.maxOutputTokens)
+	return &limited
 }
 
 func (m *reliableModel) recordUsage(ctx context.Context, req *agentic.ChatRequest, attempt int, metrics usage.ModelUsage, started time.Time, succeeded bool, callErr error) {
@@ -37,6 +51,7 @@ func (m *reliableModel) recordUsage(ctx context.Context, req *agentic.ChatReques
 func (m *reliableModel) Name() string { return m.inner.Name() }
 
 func (m *reliableModel) Request(ctx context.Context, req *agentic.ChatRequest) (*agentic.ChatResponse, error) {
+	req = m.withOutputLimit(req)
 	var lastErr error
 	attempts := 0
 	for attempt := 0; attempt <= providerMaxRetries; attempt++ {
@@ -91,6 +106,7 @@ func (m *reliableStreamingModel) RequestStream(ctx context.Context, req *agentic
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	req = m.withOutputLimit(req)
 
 	out := make(chan agentic.StreamEvent, 64)
 	stream := agentic.NewStreamResult(out)

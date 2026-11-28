@@ -10,6 +10,11 @@ provider = "lm_studio"
 base_url = "http://localhost:1234/v1"
 model = ""
 api_key_env = "OPENAI_API_KEY"
+# GPT-6 Luna defaults: set these to the actual provider/model capacities.
+# Context capacity includes both input and generated output.
+context_window_tokens = 1050000
+# Output tokens reserved from the context window and sent as the generation cap.
+max_output_tokens = 128000
 # Set true only for a custom self-hosted model endpoint with no per-token provider charge.
 no_charge = false
 
@@ -19,10 +24,22 @@ retention = "short" # short or long (provider support varies)
 
 [workspace]
 root = "."
-approval_policy = "conservative"
+# strict: every non-blocked Bash command requires approval.
+# balanced: known low-risk read-only commands and exact allowlist entries auto-run.
+# trusted: simple literal local commands (including builds/tests) auto-run;
+#          shell interpreters, network, package managers, remote and infra tools still ask.
+# Clearly destructive or privilege-escalating commands are blocked under every policy.
+approval_policy = "balanced"
 # Automatically approve the built-in write_file, edit_file, apply_patch and move_file tools.
-# Bash and SSH commands continue to require approval.
 auto_approve_file_mutations = false
+# Legacy compatibility switch: in balanced mode only, set false to disable automatic
+# approval of Coder's built-in low-risk read-only command set. New configurations
+# should select approval_policy instead.
+auto_approve_safe_commands = true
+# Exact full command strings trusted by the workspace owner (for example "go test ./...").
+# These bypass ordinary approval in balanced/trusted mode, but never in strict mode
+# and never override the high-risk block.
+auto_approve_command_allowlist = []
 
 [ssh]
 enabled = true
@@ -34,7 +51,9 @@ directory = "~/.coder/sessions"
 [limits]
 max_output_bytes = 65536
 max_concurrent_tools = 1
-history_token_budget = 200_000 
+# Independent cap on conversation/history context. Must not exceed
+# context_window_tokens - max_output_tokens (922,000 for GPT-6 Luna defaults).
+history_token_budget = 922_000
 history_compaction_trigger_percent = 85
 history_compaction_target_percent = 70
 summary_after_messages = 30

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,15 +24,34 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 	args := parts[1:]
 	switch command {
 	case "help":
-		m.addLog("Commands: /help /model /new /continue /resume <id> /sessions /status /approvals /activity /compact /cost [today|month|providers|models|sessions|tasks|cache|export] [filters] /plan [show <task-id>|accept|reject|suggest|pause|resume|cancel|export|auto [on|off]] /review /diff /init /config /clear /clear-context /exit")
+		m.addLog("Commands: /help /model /new /continue /resume <number|id> /sessions /status /approvals /activity /compact /cost [today|month|providers|models|sessions|tasks|cache|export] [filters] /plan [show <task-id>|accept|reject|suggest|pause|resume|cancel|export|auto [on|off]] /review /diff /init /config /clear /clear-context /exit")
 	case "status":
 		m.addLog(fmt.Sprintf("Workspace: %s | Model: %s/%s | Session: %s | Iterations: configured in TOML", m.workspace, m.provider, m.modelName, m.sessionID))
 	case "approvals":
-		if m.autoApproveFileMutations {
-			m.addLog("Approval policy: conservative. write_file, edit_file, apply_patch and move_file are automatically approved by workspace.auto_approve_file_mutations. Bash and SSH commands still require an individual approval.")
-		} else {
-			m.addLog("Approval policy: conservative. Every Bash, SSH, write_file, edit_file, apply_patch and move_file operation requires an individual approval.")
+		policy := strings.ToLower(strings.TrimSpace(m.approvalPolicy))
+		if policy == "" || policy == "conservative" {
+			policy = "balanced"
 		}
+		var commandPolicy string
+		switch policy {
+		case "strict":
+			commandPolicy = "Every non-blocked Bash command requires explicit approval; the exact command allowlist is ignored. Clearly destructive or privilege-escalating commands are blocked."
+		case "trusted":
+			commandPolicy = "Simple literal single-command calls from the workspace working directory, including builds and tests, are auto-approved. Shell interpreters, network, package-management, remote, infrastructure, compound, and dynamic commands still require approval. Clearly destructive or privilege-escalating commands are blocked."
+		default:
+			commandPolicy = "Known low-risk read-only Bash commands are auto-approved; medium-risk and unknown commands require approval. Clearly destructive or privilege-escalating commands are blocked."
+			if !m.autoApproveSafeCommands {
+				commandPolicy = "All non-high-risk Bash commands require approval except exact commands in the workspace allowlist. Clearly destructive or privilege-escalating commands are blocked."
+			}
+		}
+		if m.autoApproveCommandCount > 0 && policy != "strict" {
+			commandPolicy += fmt.Sprintf(" %d exact command(s) are additionally trusted by the workspace allowlist.", m.autoApproveCommandCount)
+		}
+		filePolicy := "All built-in file mutations require approval."
+		if m.autoApproveFileMutations {
+			filePolicy = "Built-in write_file, edit_file, apply_patch and move_file operations are auto-approved."
+		}
+		m.addLog("Approval policy: " + policy + ". " + commandPolicy + " " + filePolicy + " SSH commands always require approval.")
 	case "model":
 		if len(args) >= 2 {
 			if m.busy || m.recovering {
@@ -76,7 +96,9 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 			return nil
 		}
 		m.sessionID, m.conversationID, m.historyCache = id, id, nil
+		m.sessionChoices = nil
 		m.plan = nil
+		m.pendingPlanningContinuation = nil
 		m.planOpen = false
 		m.planFocus = false
 		m.planDetails = false
@@ -96,18 +118,30 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 			return nil
 		}
 		if len(summaries) == 0 {
+			m.sessionChoices = nil
 			m.addLog("No saved sessions in this workspace.")
 			return nil
 		}
+		m.sessionChoices = make([]string, len(summaries))
 		m.addLog("Saved sessions (newest first):")
-		for _, item := range summaries {
+		for index, item := range summaries {
+			m.sessionChoices[index] = item.ID
+			title := strings.TrimSpace(item.Title)
+			if title == "" {
+				title = "Untitled session"
+			}
 			state := "saved"
 			if item.Active {
 				state = "current"
 			}
-			m.addLog(fmt.Sprintf("  %s  %s  %s  [%s]", item.ID, item.CreatedAt.Local().Format("2006-01-02 15:04"), item.Model, state))
+			model := item.Model
+			if model == "" {
+				model = "unknown model"
+			}
+			m.addLog(fmt.Sprintf("  %d. %s", index+1, title))
+			m.addLog(fmt.Sprintf("     %s · %s · %s", item.CreatedAt.Local().Format("2006-01-02 15:04"), model, state))
 		}
-		m.addLog("Use /continue for the current workspace session, or /resume <session-id> for another saved session.")
+		m.addLog("Type a number and press Ctrl+S to restore it, or use /resume <number|session-id>. /continue restores the current session.")
 	case "continue":
 		if m.busy || m.recovering || m.pending != nil || len(m.approvalQueue) > 0 {
 			m.addLog("Cannot continue while a turn, recovery, or approval is active. Interrupt or finish the current turn first.")
@@ -132,13 +166,38 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 			return nil
 		}
 		if len(args) != 1 {
-			m.addLog("Usage: /resume <session-id>")
+			m.addLog("Usage: /resume <number|session-id>")
 			return nil
 		}
-		if err := m.restoreSession(args[0]); err != nil {
+		if m.sessions == nil {
+			m.addLog("Session storage is unavailable.")
+			return nil
+		}
+		selector := args[0]
+		if index, parseErr := strconv.Atoi(selector); parseErr == nil {
+			choices := m.sessionChoices
+			if len(choices) == 0 {
+				summaries, listErr := m.sessions.List()
+				if listErr != nil {
+					m.addLog("Could not resolve session number: " + listErr.Error())
+					return nil
+				}
+				choices = make([]string, len(summaries))
+				for i, item := range summaries {
+					choices[i] = item.ID
+				}
+			}
+			if index < 1 || index > len(choices) {
+				m.addLog(fmt.Sprintf("Session number %d is out of range. Use /sessions to see available sessions.", index))
+				return nil
+			}
+			selector = choices[index-1]
+		}
+		if err := m.restoreSession(selector); err != nil {
 			m.addLog("Could not resume session: " + err.Error())
 			return nil
 		}
+		m.sessionChoices = nil
 		return m.beginSessionRecovery(false)
 	case "compact":
 		m.addLog("Hybrid context compaction is enabled. Older messages are summarized by Agentic when the conversation grows; the complete transcript remains in JSONL.")
@@ -265,15 +324,13 @@ func (m *Model) handlePlanCommand(args []string) tea.Cmd {
 			m.addLog("There is no pending planning decision to accept.")
 			return nil
 		}
-		m.applyPlanningDecision(session.PlanningAccept, "")
-		return nil
+		return m.applyPlanningDecision(session.PlanningAccept, "")
 	case "reject":
 		if len(args) != 1 || !m.hasPlanningDecision() {
 			m.addLog("There is no pending planning decision to reject.")
 			return nil
 		}
-		m.applyPlanningDecision(session.PlanningReject, "")
-		return nil
+		return m.applyPlanningDecision(session.PlanningReject, "")
 	case "suggest":
 		if len(args) != 1 || !m.hasPlanningDecision() {
 			m.addLog("There is no pending planning decision to suggest changes for.")

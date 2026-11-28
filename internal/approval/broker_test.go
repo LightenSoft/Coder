@@ -50,6 +50,41 @@ func TestAskRestoresCallIDFromAgenticToolContext(t *testing.T) {
 	}
 }
 
+func TestAskWithRiskCarriesAssessmentToApprovalRequest(t *testing.T) {
+	broker := NewBroker()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := broker.AskWithRisk(ctx, agentic.ToolUse{
+			Name: "run_command", Input: map[string]any{"command": "go test ./..."},
+		}, "medium", "Build and test commands can execute project code.")
+		result <- err
+	}()
+	select {
+	case request := <-broker.Requests():
+		if request.RiskLevel != "medium" {
+			t.Fatalf("RiskLevel = %q, want medium", request.RiskLevel)
+		}
+		if request.RiskReason != "Build and test commands can execute project code." {
+			t.Fatalf("RiskReason = %q", request.RiskReason)
+		}
+		if err := broker.Resolve(request, false); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for risk-aware approval request")
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("AskWithRisk() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for approval result")
+	}
+}
+
 func TestAskDoesNotUseMismatchedToolContext(t *testing.T) {
 	broker := NewBroker()
 	ctx := agentic.WithToolCallContext(context.Background(), agentic.ToolCallContext{

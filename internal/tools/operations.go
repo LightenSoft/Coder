@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -148,22 +149,86 @@ func (r *Registry) readFile(in readFileInput) (readFileOutput, error) {
 	if !info.Mode().IsRegular() {
 		return readFileOutput{}, fmt.Errorf("%q is not a regular file", in.Path)
 	}
+	if in.Offset < 0 {
+		return readFileOutput{}, fmt.Errorf("offset must be a positive 1-based line number")
+	}
+	if in.Limit < 0 {
+		return readFileOutput{}, fmt.Errorf("limit must not be negative")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return readFileOutput{}, err
 	}
 	defer f.Close()
-	maxBytes := r.limits.MaxOutputBytes
-	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
-	if err != nil {
-		return readFileOutput{}, err
-	}
-	truncated := len(data) > maxBytes
-	if truncated {
-		data = data[:maxBytes]
+
+	offset := in.Offset
+	if offset == 0 {
+		offset = 1
 	}
 	rel, _ := filepath.Rel(r.workspace.Root, path)
-	return readFileOutput{Path: filepath.ToSlash(rel), Content: string(data), Truncated: truncated}, nil
+	relPath := filepath.ToSlash(rel)
+	reader := bufio.NewReader(f)
+	for line := 1; line < offset; {
+		_, readErr := reader.ReadSlice('\n')
+		switch readErr {
+		case nil:
+			line++
+		case bufio.ErrBufferFull:
+			// Continue draining a long line without buffering it in memory.
+		case io.EOF:
+			return readFileOutput{Path: relPath}, nil
+		default:
+			return readFileOutput{}, readErr
+		}
+	}
+
+	maxBytes := r.limits.MaxOutputBytes
+	var content strings.Builder
+	linesRead := 0
+	truncated := false
+	for {
+		if in.Limit > 0 && linesRead >= in.Limit {
+			_, peekErr := reader.Peek(1)
+			truncated = peekErr == nil
+			if peekErr != nil && peekErr != io.EOF {
+				return readFileOutput{}, peekErr
+			}
+			break
+		}
+
+		fragment, readErr := reader.ReadSlice('\n')
+		if len(fragment) > 0 {
+			remaining := maxBytes - content.Len()
+			if len(fragment) > remaining {
+				if remaining > 0 {
+					_, _ = content.Write(fragment[:remaining])
+				}
+				truncated = true
+				break
+			}
+			_, _ = content.Write(fragment)
+		}
+
+		switch readErr {
+		case nil:
+			linesRead++
+		case bufio.ErrBufferFull:
+			// The current logical line spans multiple buffer fragments.
+			continue
+		case io.EOF:
+			if len(fragment) > 0 {
+				linesRead++
+			}
+			break
+		default:
+			return readFileOutput{}, readErr
+		}
+		if readErr == io.EOF {
+			break
+		}
+	}
+
+	return readFileOutput{Path: relPath, Content: content.String(), Truncated: truncated}, nil
 }
 
 func (r *Registry) writeFile(in writeFileInput) (fileOutput, error) {
@@ -320,14 +385,23 @@ func (r *Registry) applyPatch(ctx context.Context, in applyPatchInput) (commandO
 	}
 	check := exec.CommandContext(ctx, "git", "apply", "--check", "--whitespace=nowarn", "-")
 	check.Dir, check.Stdin = r.workspace.Root, strings.NewReader(in.Patch)
-	if result, err := runProcess(check, r.limits.MaxOutputBytes); err != nil {
-		return result, fmt.Errorf("patch validation failed: %w", err)
+	checkResult, err := runProcess(check, r.limits.MaxOutputBytes)
+	if err != nil {
+		return commandOutput{}, fmt.Errorf("patch validation failed: %w", err)
+	}
+	if !checkResult.Succeeded {
+		checkResult.Error = prefixCommandError("patch validation failed", checkResult.Error)
+		return checkResult, nil
 	}
 	apply := exec.CommandContext(ctx, "git", "apply", "--whitespace=nowarn", "-")
 	apply.Dir, apply.Stdin = r.workspace.Root, strings.NewReader(in.Patch)
 	result, err := runProcess(apply, r.limits.MaxOutputBytes)
 	if err != nil {
-		return result, fmt.Errorf("apply patch: %w", err)
+		return commandOutput{}, fmt.Errorf("apply patch: %w", err)
+	}
+	if !result.Succeeded {
+		result.Error = prefixCommandError("apply patch", result.Error)
+		return result, nil
 	}
 	if result.Output == "" {
 		result.Output = "patch applied"
@@ -343,8 +417,12 @@ func (r *Registry) fixedCommand(ctx context.Context, name string, args ...string
 
 func runProcess(cmd *exec.Cmd, limit int) (commandOutput, error) {
 	result, err := executil.Run(cmd, limit)
-	if err != nil {
-		return commandOutput{Output: result.Output, Truncated: result.Truncated}, fmt.Errorf("%s: %w", cmd.Path, err)
+	return commandOutcome(result, err, cmd.Path)
+}
+
+func prefixCommandError(prefix, message string) string {
+	if message == "" {
+		return prefix
 	}
-	return commandOutput{Output: result.Output, Truncated: result.Truncated}, nil
+	return prefix + ": " + message
 }

@@ -176,7 +176,10 @@ func Connect(cfg config.ModelConfig, captures ...usage.Capture) (agentic.Model, 
 		if err != nil {
 			return nil, fmt.Errorf("initialize OpenAI Responses model %q: %w", cfg.Model, err)
 		}
-		reliable := &reliableModel{inner: client, provider: UsageProvider(cfg), capture: capture}
+		reliable := &reliableModel{
+			inner: client, provider: UsageProvider(cfg), capture: capture,
+			maxOutputTokens: cfg.MaxOutputTokens,
+		}
 		var streamModel agentic.StreamModel = client
 		return &reliableStreamingModel{reliableModel: reliable, inner: streamModel}, nil
 	}
@@ -190,7 +193,10 @@ func Connect(cfg config.ModelConfig, captures ...usage.Capture) (agentic.Model, 
 	if err != nil {
 		return nil, fmt.Errorf("initialize %s model %q: %w", cfg.Provider, cfg.Model, err)
 	}
-	reliable := &reliableModel{inner: client, provider: UsageProvider(cfg), capture: capture}
+	reliable := &reliableModel{
+		inner: client, provider: UsageProvider(cfg), capture: capture,
+		maxOutputTokens: cfg.MaxOutputTokens,
+	}
 	var streamModel agentic.StreamModel = client
 	return &reliableStreamingModel{reliableModel: reliable, inner: streamModel}, nil
 }

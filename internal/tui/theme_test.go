@@ -36,9 +36,12 @@ func TestIdleViewUsesFocusedComposerAndContextualFooter(t *testing.T) {
 
 func TestApprovalViewSummarizesOperationAndActions(t *testing.T) {
 	m := New(Options{Theme: "dark"})
-	m.pending = &approval.Request{Call: agentic.ToolUse{Name: "run_command", Input: map[string]any{"command": "go test ./..."}}}
+	m.pending = &approval.Request{
+		Call:      agentic.ToolUse{Name: "run_command", Input: map[string]any{"command": "go test ./..."}},
+		RiskLevel: "medium", RiskReason: "Build and test commands can execute project code.",
+	}
 	view := m.approvalView()
-	for _, want := range []string{"Approval required", "Run command", "Approve once", "Reject"} {
+	for _, want := range []string{"Approval required", "Run command", "MEDIUM RISK", "Build and test commands can execute project code.", "Approve once", "Reject"} {
 		if !plainContains(view, want) {
 			t.Fatalf("approval view does not contain %q:\n%s", want, view)
 		}

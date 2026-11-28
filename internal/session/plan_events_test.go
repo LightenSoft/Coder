@@ -210,7 +210,7 @@ func TestRecommendationChangesRequireReplacementAndPersistFeedback(t *testing.T)
 		t.Fatal(err)
 	}
 	planningContext := PlanningContext(loadedWorkflow, 4096)
-	for _, want := range []string{"REVISION REQUIRED", originalID, "MUST be a tool call", "NOT awaiting confirmation"} {
+	for _, want := range []string{"REVISION REQUIRED", originalID, "read-only workspace inspection", "reread when freshness", "MUST be a tool call", "NOT awaiting confirmation"} {
 		if !strings.Contains(planningContext, want) {
 			t.Fatalf("planning context does not direct immediate revision (%q): %s", want, planningContext)
 		}
@@ -489,5 +489,80 @@ func TestPlanningWorkflowTerminalStateReconcilesAfterPlanCompletionOrCancellatio
 				}
 			}
 		})
+	}
+}
+
+func TestPlanningContextAdvancesAfterRecordedDecisionWithoutRepeatingAcceptance(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/planning-context")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.StartPlanning(sessionID, "Test post-decision planning context"); err != nil {
+		t.Fatal(err)
+	}
+	workflow, err := store.ProposeRecommendation(sessionID, PlanningRecommendation{
+		Topic: "Context", Title: "Persist decisions", Proposal: "Persist each decision before continuing.",
+		Rationale: "A durable decision should be enough to proceed.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow, err = store.DecideRecommendation(sessionID, workflow.Recommendations[0].ID, PlanningAccept, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	contextText := PlanningContext(&workflow, 4096)
+	for _, want := range []string{
+		"user's latest decision is already persisted",
+		"do not ask the user to repeat or confirm acceptance",
+		"another material, independent design recommendation",
+		"planning_finalize_recommendations",
+		"plan_create",
+	} {
+		if !strings.Contains(contextText, want) {
+			t.Fatalf("planning context missing %q:\n%s", want, contextText)
+		}
+	}
+	if strings.Contains(contextText, "Wait for the user's decision before proposing another") {
+		t.Fatalf("planning context still tells the model to wait after the decision was recorded:\n%s", contextText)
+	}
+}
+
+func TestPlanningReadyForPlanContextRequiresImmediatePlanCreation(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/planning-context-ready")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.StartPlanning(sessionID, "Test final-plan context"); err != nil {
+		t.Fatal(err)
+	}
+	workflow, err := store.ProposeRecommendation(sessionID, PlanningRecommendation{
+		Topic: "Context", Title: "Reviewed design", Proposal: "Proceed using the reviewed design.",
+		Rationale: "The user has accepted this design.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow, err = store.DecideRecommendation(sessionID, workflow.Recommendations[0].ID, PlanningAccept, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow, err = store.FinalizeRecommendations(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	contextText := PlanningContext(&workflow, 4096)
+	if !strings.Contains(contextText, "Call plan_create now") || !strings.Contains(contextText, "do not wait for another user instruction") {
+		t.Fatalf("ready-for-plan context does not require immediate plan creation:\n%s", contextText)
 	}
 }

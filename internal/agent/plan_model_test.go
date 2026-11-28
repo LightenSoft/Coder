@@ -170,7 +170,7 @@ func TestPlanAwareModelAddsCompletionToolWithoutSessionPlan(t *testing.T) {
 	}
 }
 
-func TestPlanAwareModelForcesReplacementToolAfterUserRequestsChanges(t *testing.T) {
+func TestPlanAwareModelAllowsInvestigationBeforeReplacementAfterUserRequestsChanges(t *testing.T) {
 	store, err := session.NewStore(t.TempDir(), "/workspace/revise-recommendation")
 	if err != nil {
 		t.Fatal(err)
@@ -198,8 +198,10 @@ func TestPlanAwareModelForcesReplacementToolAfterUserRequestsChanges(t *testing.
 		t.Fatal("requested changes were not exposed as a required revision")
 	}
 
-	otherTool := agentic.Tool{Type: agentic.ToolTypeFunction, Function: agentic.Function{Name: "run_command"}}
-	revisionTool := agentic.Tool{Type: agentic.ToolTypeFunction, Function: agentic.Function{Name: "planning_propose_recommendation"}}
+	tool := func(name string) agentic.Tool {
+		return agentic.Tool{Type: agentic.ToolTypeFunction, Function: agentic.Function{Name: name}}
+	}
+	revisionTool := tool("planning_propose_recommendation")
 	inner := &planCaptureModel{}
 	model := &planAwareModel{inner: inner, plans: store}
 	request := &agentic.ChatRequest{
@@ -208,7 +210,11 @@ func TestPlanAwareModelForcesReplacementToolAfterUserRequestsChanges(t *testing.
 			agentic.NewTextMessage(agentic.RoleSystem, "Base instructions"),
 			agentic.NewTextMessage(agentic.RoleUser, "Continue planning"),
 		},
-		Tools: []agentic.Tool{otherTool, revisionTool},
+		Tools: []agentic.Tool{
+			tool("run_command"), tool("write_file"), tool("read_file"), tool("search_files"),
+			tool("list_files"), tool("git_status"), tool("git_diff"), tool("planning_get"),
+			tool("web_search"), tool("web_fetch"), revisionTool,
+		},
 	}
 	if _, err := model.Request(session.WithID(context.Background(), sessionID), request); err != nil {
 		t.Fatal(err)
@@ -216,11 +222,25 @@ func TestPlanAwareModelForcesReplacementToolAfterUserRequestsChanges(t *testing.
 	if inner.request == nil {
 		t.Fatal("inner model did not receive a request")
 	}
-	if len(inner.request.Tools) != 1 || inner.request.Tools[0].Function.Name != "planning_propose_recommendation" {
-		t.Fatalf("tools = %#v, want only planning_propose_recommendation", inner.request.Tools)
+	gotTools := make(map[string]bool, len(inner.request.Tools))
+	for _, available := range inner.request.Tools {
+		gotTools[available.Function.Name] = true
 	}
-	if inner.request.ToolChoice == nil || *inner.request.ToolChoice != agentic.ToolChoiceRequired {
-		t.Fatalf("tool choice = %v, want required", inner.request.ToolChoice)
+	for _, name := range []string{
+		"read_file", "search_files", "list_files", "git_status", "git_diff",
+		"planning_get", "web_search", "web_fetch", "planning_propose_recommendation",
+	} {
+		if !gotTools[name] {
+			t.Errorf("investigation/revision tool %q was hidden: %#v", name, inner.request.Tools)
+		}
+	}
+	for _, name := range []string{"run_command", "write_file"} {
+		if gotTools[name] {
+			t.Errorf("mutating/execution tool %q should remain hidden during recommendation revision", name)
+		}
+	}
+	if inner.request.ToolChoice != nil {
+		t.Fatalf("tool choice = %v, want default automatic selection so the model can investigate before proposing", inner.request.ToolChoice)
 	}
 	planningContext := inner.request.Messages[1].GetTextContent()
 	for _, want := range []string{"REVISION REQUIRED", originalID, "Use package B", "MUST be a tool call", "NOT awaiting confirmation"} {
@@ -228,7 +248,7 @@ func TestPlanAwareModelForcesReplacementToolAfterUserRequestsChanges(t *testing.
 			t.Fatalf("planning context missing %q:\n%s", want, planningContext)
 		}
 	}
-	if len(request.Tools) != 2 || request.ToolChoice != nil {
+	if len(request.Tools) != 11 || request.ToolChoice != nil {
 		t.Fatalf("original request was mutated: tools=%d choice=%v", len(request.Tools), request.ToolChoice)
 	}
 }

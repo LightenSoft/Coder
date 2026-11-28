@@ -64,10 +64,11 @@ func TestResolveAPIKeyUsesLocalFallback(t *testing.T) {
 
 func TestConnectPreservesExplicitNoChargeSetting(t *testing.T) {
 	model, err := Connect(config.ModelConfig{
-		Provider: "openai_compatible",
-		BaseURL:  "http://192.168.1.20:8000/v1",
-		Model:    "local-model",
-		NoCharge: true,
+		Provider:        "openai_compatible",
+		BaseURL:         "http://192.168.1.20:8000/v1",
+		Model:           "local-model",
+		NoCharge:        true,
+		MaxOutputTokens: 8192,
 	})
 	if err != nil {
 		t.Fatalf("Connect() error = %v", err)
@@ -78,6 +79,9 @@ func TestConnectPreservesExplicitNoChargeSetting(t *testing.T) {
 	}
 	if !reliable.capture.NoCharge {
 		t.Fatal("explicit no_charge setting was not passed to request usage capture")
+	}
+	if reliable.maxOutputTokens != 8192 {
+		t.Fatalf("configured max output tokens = %d, want 8192", reliable.maxOutputTokens)
 	}
 }
 

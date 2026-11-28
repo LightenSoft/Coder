@@ -203,12 +203,15 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		ResumeAvailable: hasActiveSession,
 		ConfigPath:      configPath, Available: availableLabels, SwitchModel: switcher,
 		Planning: cfg.Agent.Planning == "automatic", AutoApproveFileMutations: cfg.Workspace.AutoApproveFileMutations,
-		Verbose:              cfg.TUI.Verbose,
-		CompactToolActivity:  cfg.TUI.CompactToolActivity,
-		NotificationsEnabled: cfg.TUI.Notifications,
-		Theme:                cfg.TUI.Theme,
-		CostService:          costService,
-		CostExportDir:        filepath.Join(configDir, "exports"),
+		ApprovalPolicy:          cfg.Workspace.EffectiveApprovalPolicy(),
+		AutoApproveSafeCommands: cfg.Workspace.AutoApproveSafeCommands,
+		AutoApproveCommandCount: len(cfg.Workspace.AutoApproveCommandAllowlist),
+		Verbose:                 cfg.TUI.Verbose,
+		CompactToolActivity:     cfg.TUI.CompactToolActivity,
+		NotificationsEnabled:    cfg.TUI.Notifications,
+		Theme:                   cfg.TUI.Theme,
+		CostService:             costService,
+		CostExportDir:           filepath.Join(configDir, "exports"),
 	}), tea.WithContext(ctx))
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("run terminal interface: %w", err)

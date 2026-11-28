@@ -8,8 +8,11 @@ import (
 )
 
 type Result struct {
-	Output    string
-	Truncated bool
+	Output        string
+	Truncated     bool
+	Started       bool
+	ExitCode      int
+	ExitCodeKnown bool
 }
 
 // Run captures stdout and stderr into one bounded buffer. The command's exit
@@ -34,7 +37,17 @@ func RunStreaming(cmd *exec.Cmd, limit int, onOutput func([]byte)) (Result, erro
 	if truncated {
 		captured += "\n[output truncated by Coder]"
 	}
-	return Result{Output: captured, Truncated: truncated}, err
+	result := Result{
+		Output:    captured,
+		Truncated: truncated,
+		Started:   cmd.Process != nil,
+		ExitCode:  -1,
+	}
+	if cmd.ProcessState != nil {
+		result.ExitCode = cmd.ProcessState.ExitCode()
+		result.ExitCodeKnown = true
+	}
+	return result, err
 }
 
 type boundedBuffer struct {

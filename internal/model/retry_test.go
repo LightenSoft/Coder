@@ -17,11 +17,13 @@ type fakeModel struct {
 	responses []*agentic.ChatResponse
 	errors    []error
 	calls     atomic.Int32
+	lastReq   *agentic.ChatRequest
 }
 
 func (m *fakeModel) Name() string { return "fake:test" }
 
-func (m *fakeModel) Request(context.Context, *agentic.ChatRequest) (*agentic.ChatResponse, error) {
+func (m *fakeModel) Request(_ context.Context, req *agentic.ChatRequest) (*agentic.ChatResponse, error) {
+	m.lastReq = req
 	index := int(m.calls.Add(1)) - 1
 	if index < len(m.errors) && m.errors[index] != nil {
 		return nil, m.errors[index]
@@ -42,7 +44,8 @@ type streamAttempt struct {
 	err    error
 }
 
-func (m *fakeStreamModel) RequestStream(context.Context, *agentic.ChatRequest) (*agentic.StreamResult, error) {
+func (m *fakeStreamModel) RequestStream(_ context.Context, req *agentic.ChatRequest) (*agentic.StreamResult, error) {
+	m.lastReq = req
 	index := int(m.calls.Add(1)) - 1
 	if index >= len(m.streams) {
 		return nil, errors.New("unexpected fake stream request")
@@ -110,6 +113,58 @@ func TestReliableStreamingModelDoesNotAddRequestDeadline(t *testing.T) {
 	}
 	if inner.deadlineSeen {
 		t.Fatal("RequestStream() added a deadline; model generation must be unbounded by default")
+	}
+}
+
+func TestReliableModelAppliesConfiguredOutputLimit(t *testing.T) {
+	tests := []struct {
+		name      string
+		requested *int
+		want      int
+	}{
+		{name: "default request limit", want: 128},
+		{name: "preserve lower request limit", requested: agentic.Int(64), want: 64},
+		{name: "clamp higher request limit", requested: agentic.Int(256), want: 128},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := &fakeModel{responses: []*agentic.ChatResponse{{Message: agentic.NewTextMessage(agentic.RoleAssistant, "ok")}}}
+			model := &reliableModel{inner: inner, maxOutputTokens: 128}
+			request := &agentic.ChatRequest{MaxTokens: tc.requested}
+			if _, err := model.Request(context.Background(), request); err != nil {
+				t.Fatalf("Request() error = %v", err)
+			}
+			if inner.lastReq.MaxTokens == nil || *inner.lastReq.MaxTokens != tc.want {
+				t.Fatalf("provider max tokens = %v, want %d", inner.lastReq.MaxTokens, tc.want)
+			}
+			if request.MaxTokens != tc.requested {
+				t.Fatal("Request() mutated the caller's request")
+			}
+		})
+	}
+}
+
+func TestReliableStreamingModelAppliesConfiguredOutputLimit(t *testing.T) {
+	inner := &fakeStreamModel{
+		fakeModel: &fakeModel{},
+		streams: []streamAttempt{{events: []agentic.StreamEvent{
+			{Type: agentic.StreamEventTextDelta, Delta: "ok"},
+			{Type: agentic.StreamEventDone, FinishReason: agentic.FinishReasonStop},
+		}}},
+	}
+	reliable := &reliableModel{inner: inner, maxOutputTokens: 4096}
+	model := &reliableStreamingModel{reliableModel: reliable, inner: inner}
+	stream, err := model.RequestStream(context.Background(), &agentic.ChatRequest{})
+	if err != nil {
+		t.Fatalf("RequestStream() error = %v", err)
+	}
+	for event := range stream.Events {
+		if event.Type == agentic.StreamEventError {
+			t.Fatalf("stream emitted error: %v", event.Error)
+		}
+	}
+	if inner.lastReq == nil || inner.lastReq.MaxTokens == nil || *inner.lastReq.MaxTokens != 4096 {
+		t.Fatalf("stream max tokens = %v, want 4096", inner.lastReq)
 	}
 }
 

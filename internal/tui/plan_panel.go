@@ -311,6 +311,14 @@ func (m *Model) refreshPlanViewport() {
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render("• "+decision.Decision))
 		}
 	}
+	if len(m.plan.Amendments) > 0 {
+		lines = append(lines, "", m.theme.assistant.Render("PLAN AMENDMENT HISTORY"))
+		start := max(0, len(m.plan.Amendments)-3)
+		for _, amendment := range m.plan.Amendments[start:] {
+			lines = append(lines, lipgloss.NewStyle().Width(width).Render(fmt.Sprintf("r%d · %s", amendment.Revision, amendment.Summary)))
+			lines = append(lines, lipgloss.NewStyle().Width(width).Foreground(lipgloss.Color("245")).Render("  Reason: "+amendment.Reason))
+		}
+	}
 	navigationHint := "Tab focus  ·  mouse wheel scroll"
 	if m.planFocus {
 		navigationHint = "↑/↓ select  ·  Enter details  ·  PgUp/PgDn scroll  ·  Tab return"

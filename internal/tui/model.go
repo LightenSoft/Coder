@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +54,9 @@ type Options struct {
 	SwitchModel              Switcher
 	Planning                 bool
 	AutoApproveFileMutations bool
+	ApprovalPolicy           string
+	AutoApproveSafeCommands  bool
+	AutoApproveCommandCount  int
 	Verbose                  bool
 	CompactToolActivity      bool
 	NotificationsEnabled     bool
@@ -63,24 +67,26 @@ type Options struct {
 }
 
 type Model struct {
-	appContext           context.Context
-	engine               ChatEngine
-	broker               *approval.Broker
-	activityBroker       *activityevents.Broker
-	planEvents           <-chan session.PlanEvent
-	plan                 *session.Plan
-	workflow             *session.PlanningWorkflow
-	planningFeedbackMode bool
-	planOpen             bool
-	planFocus            bool
-	planCursor           int
-	planSelectedTaskID   string
-	planCursorTouched    bool
-	planDetails          bool
-	planClockRunning     bool
-	planViewport         viewport.Model
-	planTaskLineOffsets  []int
-	sessions             *session.Store
+	appContext                  context.Context
+	engine                      ChatEngine
+	broker                      *approval.Broker
+	activityBroker              *activityevents.Broker
+	planEvents                  <-chan session.PlanEvent
+	plan                        *session.Plan
+	workflow                    *session.PlanningWorkflow
+	planningFeedbackMode        bool
+	pendingPlanningContinuation *planningDecisionContinuation
+	planOpen                    bool
+	planFocus                   bool
+	planCursor                  int
+	planSelectedTaskID          string
+	planCursorTouched           bool
+	planDetails                 bool
+	planClockRunning            bool
+	planViewport                viewport.Model
+	planTaskLineOffsets         []int
+	sessions                    *session.Store
+	sessionChoices              []string // IDs in the most recently displayed /sessions order.
 	// sessionID owns durable plans, decisions, and cost attribution. conversationID
 	// identifies the active Agentic journal and changes when context is reset.
 	sessionID      string
@@ -126,6 +132,9 @@ type Model struct {
 	recovering               bool
 	planning                 bool
 	autoApproveFileMutations bool
+	approvalPolicy           string
+	autoApproveSafeCommands  bool
+	autoApproveCommandCount  int
 	verbose                  bool
 	compactToolActivity      bool
 	notificationsEnabled     bool
@@ -229,7 +238,9 @@ func New(opts Options) *Model {
 		planViewport:      viewport.New(viewport.WithWidth(36), viewport.WithHeight(12)),
 		planEvents:        opts.PlanEvents,
 		activityExpanded:  make(map[string]bool), activityCursor: -1,
-		planning: opts.Planning, autoApproveFileMutations: opts.AutoApproveFileMutations, verbose: opts.Verbose,
+		planning: opts.Planning, autoApproveFileMutations: opts.AutoApproveFileMutations,
+		approvalPolicy: opts.ApprovalPolicy, autoApproveSafeCommands: opts.AutoApproveSafeCommands,
+		autoApproveCommandCount: opts.AutoApproveCommandCount, verbose: opts.Verbose,
 		compactToolActivity:  opts.CompactToolActivity,
 		notificationsEnabled: opts.NotificationsEnabled, notifier: sender,
 		theme: uiTheme,
@@ -403,6 +414,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.recovering = false
 		m.refreshPlanViewport()
 		if msg.err != nil {
+			m.pendingPlanningContinuation = nil
 			m.addLog(m.theme.warning.Render("Checkpoint recovery failed: ") + msg.err.Error())
 			m.refreshConversation()
 			return m, nil
@@ -415,7 +427,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refreshConversation()
 		if msg.continueTask {
+			// An explicit /continue already supplies the next model turn. Avoid
+			// launching a second continuation for a decision made during recovery.
+			m.pendingPlanningContinuation = nil
 			return m, m.submit(m.continuationPrompt())
+		}
+		if continuation := m.resumePendingPlanningDecision(false); continuation != nil {
+			return m, continuation
 		}
 		return m, nil
 
@@ -545,6 +563,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.input.Reset()
+			if len(m.sessionChoices) > 0 && !strings.HasPrefix(text, "/") {
+				if _, err := strconv.Atoi(text); err == nil {
+					// Immediately after /sessions, a bare serial number is a session
+					// selection rather than a message to the model.
+					return m, m.handleCommand("/resume " + text)
+				}
+				// Any other submitted text dismisses the transient picker so normal
+				// conversation input is never intercepted later.
+				m.sessionChoices = nil
+			}
 			if strings.HasPrefix(text, "/") {
 				return m, m.handleCommand(text)
 			}
@@ -917,6 +945,14 @@ func (m *Model) approvalView() string {
 	var b strings.Builder
 	b.WriteString(m.theme.warning.Render("Approval required") + "  " + operationLabel(m.pending.Call.Name) + "\n")
 	b.WriteString(m.theme.muted.Render("Review this operation before it can access your workspace.") + "\n")
+	if m.pending.RiskLevel != "" {
+		level := strings.ToUpper(m.pending.RiskLevel) + " RISK"
+		style := m.theme.warning
+		if m.pending.RiskLevel == "high" {
+			style = m.theme.error
+		}
+		b.WriteString(style.Render(level) + " · " + m.pending.RiskReason + "\n")
+	}
 
 	if m.showDetails {
 		input, _ := json.MarshalIndent(m.pending.Call.Input, "│ ", "  ")
@@ -1075,6 +1111,17 @@ func (m *Model) refreshConversation() {
 }
 
 func (m *Model) submit(prompt string) tea.Cmd {
+	return m.submitPrompt(prompt, true)
+}
+
+// submitPlanningContinuation starts an application-triggered planning turn.
+// Its control prompt is included in the model protocol history, but is not
+// written to Coder's user-visible transcript or presented as a user message.
+func (m *Model) submitPlanningContinuation(prompt string) tea.Cmd {
+	return m.submitPrompt(prompt, false)
+}
+
+func (m *Model) submitPrompt(prompt string, userVisible bool) tea.Cmd {
 	if m.busy || m.recovering {
 		m.addLog("Cannot submit another prompt while a turn or checkpoint recovery is active.")
 		return nil
@@ -1087,16 +1134,17 @@ func (m *Model) submit(prompt string) tea.Cmd {
 	m.started = time.Now()
 	m.streaming.Reset()
 	m.thinking.Reset()
-	m.appendUserTranscript(prompt)
-
-	if m.sessions != nil {
-		if err := m.sessions.Append(m.sessionID, session.Record{Type: "user", Content: prompt}); err != nil {
-			m.addLog(m.theme.warning.Render("Transcript persistence error: ") + err.Error())
+	if userVisible {
+		m.appendUserTranscript(prompt)
+		if m.sessions != nil {
+			if err := m.sessions.Append(m.sessionID, session.Record{Type: "user", Content: prompt}); err != nil {
+				m.addLog(m.theme.warning.Render("Transcript persistence error: ") + err.Error())
+			}
 		}
 	}
 
-	if m.planning && likelyComplex(prompt) {
-		prompt = "For this multi-step request, first inspect the relevant codebase using read-only tools. Then create or retrieve the durable recommendation workflow with planning_start. Present meaningful architecture and implementation recommendations one at a time with planning_propose_recommendation, waiting for my explicit decision after each. Do not create the final task plan until all recommendations have been reviewed and planning_finalize_recommendations succeeds. Then create the final implementation plan with plan_create and wait for my separate approval before implementation. Do not modify workspace files or execute commands during either planning approval stage.\n\nUser request: " + prompt
+	if userVisible && m.planning && likelyComplex(prompt) {
+		prompt = "For this multi-step request, first inspect the relevant codebase using read-only tools. Then create or retrieve the durable recommendation workflow with planning_start. Present meaningful architecture and implementation recommendations one at a time with planning_propose_recommendation, waiting for my explicit decision after each. Once a decision is persisted, continue automatically without asking me to repeat or confirm it. Consider each remaining material design decision and present it for review. Do not create the final task plan until no further material recommendation remains, all recommendations have been reviewed, and planning_finalize_recommendations succeeds. Then create the final implementation plan with plan_create without waiting for another instruction, and wait for my separate approval before implementation. Do not modify workspace files or execute commands during either planning approval stage.\n\nUser request: " + prompt
 	}
 
 	ctx, cancel := context.WithCancel(m.appContext)
@@ -1308,7 +1356,10 @@ func (m *Model) finishTurn() tea.Cmd {
 
 	m.stream, m.turnCtx = nil, nil
 	m.busy = false
-	m.refreshPlanViewport()
+	// Planning tools can advance durable task state during the turn. Reload
+	// the workflow and plan before reconciling a pending approval continuation
+	// so we do not start a duplicate run or leave the plan panel stale.
+	m.reloadPlanFromStore()
 	m.refreshConversation()
 
 	if !m.started.IsZero() {
@@ -1325,6 +1376,15 @@ func (m *Model) finishTurn() tea.Cmd {
 
 	m.turnFailed = false
 	m.turnCancelled = false
+
+	// If a user decision arrived while this turn was active, the current run
+	// may have been waiting at the planning gate and resumed successfully. If
+	// the run nevertheless ended without producing the next durable workflow
+	// state, start one application-triggered continuation. This closes the
+	// race where the model had already finished before the decision arrived.
+	if continuation := m.resumePendingPlanningDecision(wasFailed || wasCancelled); continuation != nil {
+		return continuation
+	}
 	if wasActive {
 		return m.completionNotification(wasFailed, wasCancelled)
 	}

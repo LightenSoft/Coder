@@ -32,6 +32,9 @@ func TestRunReturnsOutputOnCommandFailure(t *testing.T) {
 	if result.Output != "failure" {
 		t.Fatalf("unexpected captured output: %q", result.Output)
 	}
+	if !result.Started || !result.ExitCodeKnown || result.ExitCode != 7 {
+		t.Fatalf("process metadata = %#v, want started process with exit code 7", result)
+	}
 }
 
 func TestRunStreamingForwardsCapturedOutputAsItArrives(t *testing.T) {

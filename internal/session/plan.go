@@ -37,16 +37,17 @@ const (
 )
 
 type Plan struct {
-	Version   int            `json:"version"`
-	ID        string         `json:"id"`
-	Revision  int            `json:"revision"`
-	Title     string         `json:"title"`
-	Objective string         `json:"objective"`
-	Status    PlanStatus     `json:"status"`
-	Tasks     []PlanTask     `json:"tasks"`
-	Decisions []PlanDecision `json:"decisions,omitempty"`
-	CreatedAt time.Time      `json:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at"`
+	Version    int             `json:"version"`
+	ID         string          `json:"id"`
+	Revision   int             `json:"revision"`
+	Title      string          `json:"title"`
+	Objective  string          `json:"objective"`
+	Status     PlanStatus      `json:"status"`
+	Tasks      []PlanTask      `json:"tasks"`
+	Decisions  []PlanDecision  `json:"decisions,omitempty"`
+	Amendments []PlanAmendment `json:"amendments,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"`
+	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
 type PlanTask struct {
@@ -70,6 +71,53 @@ type PlanDecision struct {
 	Rationale       string    `json:"rationale"`
 	AffectedTaskIDs []string  `json:"affected_task_ids,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
+}
+
+// PlanTaskAmendment describes a targeted change to an existing task. Pointer
+// fields distinguish an omitted field from an intentionally empty value.
+type PlanTaskAmendment struct {
+	TaskID             string
+	Title              *string
+	Description        *string
+	AcceptanceCriteria *[]string
+	DependsOn          *[]string
+	CheckpointNotes    string
+}
+
+// PlanAmendmentInput is an explicitly user-directed change to an approved
+// plan. It is validated and committed as one revision.
+type PlanAmendmentInput struct {
+	Reason        string
+	Summary       string
+	Title         *string
+	Objective     *string
+	AddTasks      []PlanTask
+	UpdateTasks   []PlanTaskAmendment
+	RemoveTaskIDs []string
+}
+
+// PlanAmendment is the durable audit record for one change to an approved
+// plan. Task snapshots make the history useful even after tasks are removed.
+type PlanAmendment struct {
+	ID              string                    `json:"id"`
+	Revision        int                       `json:"revision"`
+	Reason          string                    `json:"reason"`
+	Summary         string                    `json:"summary"`
+	TitleBefore     string                    `json:"title_before,omitempty"`
+	TitleAfter      string                    `json:"title_after,omitempty"`
+	ObjectiveBefore string                    `json:"objective_before,omitempty"`
+	ObjectiveAfter  string                    `json:"objective_after,omitempty"`
+	AddedTasks      []PlanTask                `json:"added_tasks,omitempty"`
+	UpdatedTasks    []PlanTaskAmendmentRecord `json:"updated_tasks,omitempty"`
+	RemovedTasks    []PlanTask                `json:"removed_tasks,omitempty"`
+	CreatedAt       time.Time                 `json:"created_at"`
+}
+
+// PlanTaskAmendmentRecord preserves both sides of a task edit.
+type PlanTaskAmendmentRecord struct {
+	TaskID string   `json:"task_id"`
+	Before PlanTask `json:"before"`
+	After  PlanTask `json:"after"`
 }
 
 // LoadPlan returns the current durable implementation plan for a session.
@@ -227,6 +275,257 @@ func (s *Store) UpdatePlan(sessionID string, mutate func(*Plan) error) (Plan, er
 	}
 	s.publishPlanEvent(sessionID, *plan)
 	return clonePlan(*plan)
+}
+
+// AmendPlan applies an explicit user-requested scope change to an approved
+// active or paused plan. Completed work is immutable. Structural changes to an
+// in-progress task require checkpoint notes and return that task to pending.
+// The plan and its amendment audit record are persisted in one atomic write.
+func (s *Store) AmendPlan(sessionID string, input PlanAmendmentInput) (Plan, error) {
+	if !validID(sessionID) {
+		return Plan{}, fmt.Errorf("invalid session id")
+	}
+	input.Reason = strings.TrimSpace(input.Reason)
+	input.Summary = strings.TrimSpace(input.Summary)
+	if input.Reason == "" || input.Summary == "" {
+		return Plan{}, fmt.Errorf("amendment reason and summary are required")
+	}
+	if len(input.AddTasks)+len(input.UpdateTasks)+len(input.RemoveTaskIDs) == 0 && input.Title == nil && input.Objective == nil {
+		return Plan{}, fmt.Errorf("plan amendment contains no changes")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	plan, err := s.loadPlanLocked(sessionID)
+	if err != nil {
+		return Plan{}, err
+	}
+	if plan.Status != PlanActive && plan.Status != PlanPaused {
+		return Plan{}, fmt.Errorf("plan cannot be amended while it is %s; only an approved active or paused plan can be amended", plan.Status)
+	}
+	if len(plan.Amendments) >= 128 {
+		return Plan{}, fmt.Errorf("plan has reached the 128-amendment history limit")
+	}
+
+	amendment := PlanAmendment{
+		Reason: input.Reason, Summary: input.Summary, CreatedAt: time.Now().UTC(),
+	}
+	if input.Title != nil {
+		value := strings.TrimSpace(*input.Title)
+		if value == "" {
+			return Plan{}, fmt.Errorf("amended plan title cannot be empty")
+		}
+		if value != plan.Title {
+			amendment.TitleBefore, amendment.TitleAfter = plan.Title, value
+			plan.Title = value
+		}
+	}
+	if input.Objective != nil {
+		value := strings.TrimSpace(*input.Objective)
+		if value == "" {
+			return Plan{}, fmt.Errorf("amended plan objective cannot be empty")
+		}
+		if value != plan.Objective {
+			amendment.ObjectiveBefore, amendment.ObjectiveAfter = plan.Objective, value
+			plan.Objective = value
+		}
+	}
+
+	seenTaskIDs := make(map[string]string, len(input.UpdateTasks)+len(input.RemoveTaskIDs))
+	for index := range input.UpdateTasks {
+		change := input.UpdateTasks[index]
+		taskID := strings.TrimSpace(change.TaskID)
+		if taskID == "" {
+			return Plan{}, fmt.Errorf("task update %d requires a task_id", index+1)
+		}
+		if previous, exists := seenTaskIDs[taskID]; exists {
+			return Plan{}, fmt.Errorf("task %q appears more than once in amendment (%s and update)", taskID, previous)
+		}
+		seenTaskIDs[taskID] = "update"
+		task := findPlanTask(plan, taskID)
+		if task == nil {
+			return Plan{}, fmt.Errorf("unknown task %q", taskID)
+		}
+		if task.Status == TaskCompleted {
+			return Plan{}, fmt.Errorf("completed task %q is immutable and cannot be amended", taskID)
+		}
+		before := clonePlanTask(*task)
+		structuralChange := change.Title != nil || change.Description != nil || change.AcceptanceCriteria != nil || change.DependsOn != nil
+		if !structuralChange {
+			return Plan{}, fmt.Errorf("task %q amendment contains no structural changes", taskID)
+		}
+		if task.Status == TaskInProgress {
+			checkpoint := strings.TrimSpace(change.CheckpointNotes)
+			if checkpoint == "" {
+				return Plan{}, fmt.Errorf("in-progress task %q requires checkpoint_notes before its scope can change", taskID)
+			}
+			note := fmt.Sprintf("Checkpoint before plan amendment (revision %d): %s", plan.Revision+1, checkpoint)
+			if task.Notes != "" {
+				task.Notes += "\n"
+			}
+			task.Notes += note
+			task.Status = TaskPending
+			task.StartedAt = nil
+		} else if strings.TrimSpace(change.CheckpointNotes) != "" {
+			return Plan{}, fmt.Errorf("checkpoint_notes are only valid when amending an in-progress task (%q is %s)", taskID, task.Status)
+		}
+		if change.Title != nil {
+			task.Title = strings.TrimSpace(*change.Title)
+		}
+		if change.Description != nil {
+			task.Description = strings.TrimSpace(*change.Description)
+		}
+		if change.AcceptanceCriteria != nil {
+			task.AcceptanceCriteria = append([]string(nil), (*change.AcceptanceCriteria)...)
+		}
+		if change.DependsOn != nil {
+			task.DependsOn = append([]string(nil), (*change.DependsOn)...)
+		}
+		amendment.UpdatedTasks = append(amendment.UpdatedTasks, PlanTaskAmendmentRecord{
+			TaskID: taskID, Before: before, After: clonePlanTask(*task),
+		})
+	}
+
+	for _, rawID := range input.RemoveTaskIDs {
+		taskID := strings.TrimSpace(rawID)
+		if taskID == "" {
+			return Plan{}, fmt.Errorf("removed task IDs cannot be empty")
+		}
+		if previous, exists := seenTaskIDs[taskID]; exists {
+			return Plan{}, fmt.Errorf("task %q appears more than once in amendment (%s and remove)", taskID, previous)
+		}
+		seenTaskIDs[taskID] = "remove"
+		task := findPlanTask(plan, taskID)
+		if task == nil {
+			return Plan{}, fmt.Errorf("unknown task %q", taskID)
+		}
+		if task.Status == TaskCompleted {
+			return Plan{}, fmt.Errorf("completed task %q is immutable and cannot be removed", taskID)
+		}
+		if task.Status == TaskInProgress {
+			return Plan{}, fmt.Errorf("in-progress task %q cannot be removed; checkpoint and return it to pending first", taskID)
+		}
+		amendment.RemovedTasks = append(amendment.RemovedTasks, clonePlanTask(*task))
+	}
+	if len(input.RemoveTaskIDs) > 0 {
+		remove := make(map[string]struct{}, len(input.RemoveTaskIDs))
+		for _, taskID := range input.RemoveTaskIDs {
+			remove[strings.TrimSpace(taskID)] = struct{}{}
+		}
+		kept := make([]PlanTask, 0, len(plan.Tasks)-len(remove))
+		for _, task := range plan.Tasks {
+			if _, exists := remove[task.ID]; !exists {
+				kept = append(kept, task)
+			}
+		}
+		plan.Tasks = kept
+	}
+
+	usedIDs := make(map[string]struct{}, len(plan.Tasks)+len(input.AddTasks))
+	for _, task := range plan.Tasks {
+		usedIDs[task.ID] = struct{}{}
+	}
+	// Task IDs remain reserved after removal so a future task cannot inherit
+	// the identity of work already present in the amendment audit history.
+	for _, previous := range plan.Amendments {
+		for _, task := range previous.AddedTasks {
+			usedIDs[task.ID] = struct{}{}
+		}
+		for _, task := range previous.RemovedTasks {
+			usedIDs[task.ID] = struct{}{}
+		}
+		for _, task := range previous.UpdatedTasks {
+			usedIDs[task.TaskID] = struct{}{}
+		}
+	}
+	for _, task := range amendment.RemovedTasks {
+		usedIDs[task.ID] = struct{}{}
+	}
+	nextGeneratedID := 1
+	for _, inputTask := range input.AddTasks {
+		task := clonePlanTask(inputTask)
+		task.ID = strings.TrimSpace(task.ID)
+		if task.ID == "" {
+			for {
+				candidate := fmt.Sprintf("task-%03d", nextGeneratedID)
+				nextGeneratedID++
+				if _, exists := usedIDs[candidate]; !exists {
+					task.ID = candidate
+					break
+				}
+			}
+		}
+		if _, exists := usedIDs[task.ID]; exists {
+			return Plan{}, fmt.Errorf("added task ID %q already exists", task.ID)
+		}
+		usedIDs[task.ID] = struct{}{}
+		task.Title = strings.TrimSpace(task.Title)
+		task.Status = TaskPending
+		task.CreatedAt = amendment.CreatedAt
+		task.StartedAt = nil
+		task.CompletedAt = nil
+		task.Notes = strings.TrimSpace(task.Notes)
+		task.Verification = ""
+		task.AffectedFiles = nil
+		plan.Tasks = append(plan.Tasks, task)
+		amendment.AddedTasks = append(amendment.AddedTasks, clonePlanTask(task))
+	}
+	if len(plan.Tasks) == 0 {
+		return Plan{}, fmt.Errorf("an implementation plan must retain at least one task")
+	}
+
+	if amendment.TitleBefore == "" && amendment.ObjectiveBefore == "" && len(amendment.AddedTasks) == 0 && len(amendment.UpdatedTasks) == 0 && len(amendment.RemovedTasks) == 0 {
+		return Plan{}, fmt.Errorf("plan amendment contains no effective changes")
+	}
+	id, err := newID()
+	if err != nil {
+		return Plan{}, err
+	}
+	plan.Revision++
+	plan.UpdatedAt = amendment.CreatedAt
+	amendment.ID = "amend-" + id
+	amendment.Revision = plan.Revision
+	plan.Amendments = append(plan.Amendments, amendment)
+	if err := validatePlan(plan); err != nil {
+		return Plan{}, fmt.Errorf("invalid plan amendment: %w", err)
+	}
+	if err := s.writePlanLocked(sessionID, *plan); err != nil {
+		return Plan{}, err
+	}
+	s.publishPlanEvent(sessionID, *plan)
+	return clonePlan(*plan)
+}
+
+// findPlanTask returns the mutable task in plan by ID. The returned pointer
+// refers to the task slice owned by plan and must not outlive the current
+// mutation operation.
+func findPlanTask(plan *Plan, taskID string) *PlanTask {
+	if plan == nil {
+		return nil
+	}
+	for index := range plan.Tasks {
+		if plan.Tasks[index].ID == taskID {
+			return &plan.Tasks[index]
+		}
+	}
+	return nil
+}
+
+func clonePlanTask(task PlanTask) PlanTask {
+	clone := task
+	clone.AcceptanceCriteria = append([]string(nil), task.AcceptanceCriteria...)
+	clone.DependsOn = append([]string(nil), task.DependsOn...)
+	clone.AffectedFiles = append([]string(nil), task.AffectedFiles...)
+	if task.StartedAt != nil {
+		value := *task.StartedAt
+		clone.StartedAt = &value
+	}
+	if task.CompletedAt != nil {
+		value := *task.CompletedAt
+		clone.CompletedAt = &value
+	}
+	return clone
 }
 
 func (s *Store) SetPlanStatus(sessionID string, status PlanStatus) (Plan, error) {
@@ -425,6 +724,23 @@ func validatePlan(plan *Plan) error {
 			}
 		}
 	}
+	knownTaskIDs := make(map[string]struct{}, len(indices))
+	for taskID := range indices {
+		knownTaskIDs[taskID] = struct{}{}
+	}
+	for _, amendment := range plan.Amendments {
+		for _, task := range amendment.AddedTasks {
+			knownTaskIDs[task.ID] = struct{}{}
+		}
+		for _, task := range amendment.RemovedTasks {
+			knownTaskIDs[task.ID] = struct{}{}
+		}
+		for _, task := range amendment.UpdatedTasks {
+			knownTaskIDs[task.TaskID] = struct{}{}
+			knownTaskIDs[task.Before.ID] = struct{}{}
+			knownTaskIDs[task.After.ID] = struct{}{}
+		}
+	}
 	decisionIDs := make(map[string]struct{}, len(plan.Decisions))
 	for index := range plan.Decisions {
 		decision := &plan.Decisions[index]
@@ -439,10 +755,29 @@ func validatePlan(plan *Plan) error {
 		}
 		decisionIDs[decision.ID] = struct{}{}
 		for _, taskID := range decision.AffectedTaskIDs {
-			if _, exists := indices[taskID]; !exists {
+			if _, exists := knownTaskIDs[taskID]; !exists {
 				return fmt.Errorf("decision %q references unknown task %q", decision.ID, taskID)
 			}
 		}
+	}
+	if len(plan.Amendments) > 128 {
+		return fmt.Errorf("an implementation plan cannot contain more than 128 amendments")
+	}
+	amendmentIDs := make(map[string]struct{}, len(plan.Amendments))
+	previousAmendmentRevision := 0
+	for index := range plan.Amendments {
+		amendment := &plan.Amendments[index]
+		amendment.ID = strings.TrimSpace(amendment.ID)
+		amendment.Reason = strings.TrimSpace(amendment.Reason)
+		amendment.Summary = strings.TrimSpace(amendment.Summary)
+		if !strings.HasPrefix(amendment.ID, "amend-") || !validID(strings.TrimPrefix(amendment.ID, "amend-")) || amendment.Revision < 2 || amendment.Revision > plan.Revision || amendment.Revision <= previousAmendmentRevision || amendment.Reason == "" || amendment.Summary == "" || amendment.CreatedAt.IsZero() {
+			return fmt.Errorf("amendment %d has invalid identity, revision, reason, summary, or timestamp", index+1)
+		}
+		if _, exists := amendmentIDs[amendment.ID]; exists {
+			return fmt.Errorf("duplicate plan amendment ID %q", amendment.ID)
+		}
+		amendmentIDs[amendment.ID] = struct{}{}
+		previousAmendmentRevision = amendment.Revision
 	}
 	if plan.Status == PlanCompleted {
 		for _, task := range plan.Tasks {
@@ -572,6 +907,40 @@ func PlanMarkdown(plan Plan) string {
 		for _, decision := range plan.Decisions {
 			fmt.Fprintf(&b, "- **%s:** %s — %s\n", decision.ID, decision.Decision, decision.Rationale)
 		}
+		b.WriteString("\n")
+	}
+	if len(plan.Amendments) > 0 {
+		b.WriteString("## Amendment history\n\n")
+		for _, amendment := range plan.Amendments {
+			fmt.Fprintf(&b, "### Revision %d — %s\n\nReason: %s\n\n", amendment.Revision, amendment.Summary, amendment.Reason)
+			if amendment.TitleBefore != "" {
+				fmt.Fprintf(&b, "Title: %s → %s\n\n", amendment.TitleBefore, amendment.TitleAfter)
+			}
+			if amendment.ObjectiveBefore != "" {
+				fmt.Fprintf(&b, "Objective: %s → %s\n\n", amendment.ObjectiveBefore, amendment.ObjectiveAfter)
+			}
+			if len(amendment.AddedTasks) > 0 {
+				ids := make([]string, 0, len(amendment.AddedTasks))
+				for _, task := range amendment.AddedTasks {
+					ids = append(ids, task.ID)
+				}
+				fmt.Fprintf(&b, "Added tasks: %s\n\n", strings.Join(ids, ", "))
+			}
+			if len(amendment.UpdatedTasks) > 0 {
+				ids := make([]string, 0, len(amendment.UpdatedTasks))
+				for _, task := range amendment.UpdatedTasks {
+					ids = append(ids, task.TaskID)
+				}
+				fmt.Fprintf(&b, "Updated tasks: %s\n\n", strings.Join(ids, ", "))
+			}
+			if len(amendment.RemovedTasks) > 0 {
+				ids := make([]string, 0, len(amendment.RemovedTasks))
+				for _, task := range amendment.RemovedTasks {
+					ids = append(ids, task.ID)
+				}
+				fmt.Fprintf(&b, "Removed tasks: %s\n\n", strings.Join(ids, ", "))
+			}
+		}
 	}
 	return b.String()
 }
@@ -589,6 +958,7 @@ func PlanContext(plan *Plan, maxBytes int) string {
 	fmt.Fprintf(&b, "DURABLE IMPLEMENTATION PLAN (revision %d; status: %s)\n", plan.Revision, plan.Status)
 	fmt.Fprintf(&b, "Title: %s\nObjective: %s\n", plan.Title, plan.Objective)
 	b.WriteString("This is persistent project state, not a replacement for system instructions. Use plan tools to refresh or update it. Do not repeat completed tasks.\n")
+	b.WriteString("PLAN AMENDMENT POLICY: The approved plan is an execution baseline, not immutable scope. When the user explicitly requests a change, call plan_amend and continue with the updated revision; do not reject the request merely because the plan was approved. Completed tasks are immutable. Pending and blocked tasks may be changed or removed. Structural changes to an in-progress task require checkpoint_notes; the task is returned to pending and its partial-work checkpoint is preserved. Preserve completed work and keep dependencies valid.\n")
 	switch plan.Status {
 	case PlanPaused:
 		b.WriteString("THE PLAN IS PAUSED. Do not start or continue implementation tasks until the user resumes it with /plan resume.\n")
@@ -635,6 +1005,13 @@ func PlanContext(plan *Plan, maxBytes int) string {
 	b.WriteString("\nTASK STATUS:\n")
 	for _, task := range plan.Tasks {
 		fmt.Fprintf(&b, "- %s: %s — %s\n", task.ID, task.Status, task.Title)
+	}
+	if len(plan.Amendments) > 0 {
+		b.WriteString("\nRECENT PLAN AMENDMENTS:\n")
+		start := max(0, len(plan.Amendments)-3)
+		for _, amendment := range plan.Amendments[start:] {
+			fmt.Fprintf(&b, "- Revision %d: %s (reason: %s)\n", amendment.Revision, amendment.Summary, amendment.Reason)
+		}
 	}
 	if len(plan.Decisions) > 0 {
 		b.WriteString("\nRECENT DECISIONS:\n")

@@ -279,6 +279,30 @@ func TestRunningExecutionDoesNotLockOtherTUIKeys(t *testing.T) {
 	}
 }
 
+func TestGenericToolCompletionDoesNotOverwriteFailedCommandStatus(t *testing.T) {
+	m := New(Options{Workspace: "/workspace/project"})
+	m.execution = &executionSession{
+		callID: "call-failed", name: "run_command", status: ToolActivityFailed,
+		err: "exit status 7",
+	}
+	m.activities = []ToolActivity{{
+		ID: "call-failed", CallID: "call-failed", Name: "run_command",
+		Status: ToolActivityFailed, Error: "exit status 7",
+	}}
+
+	m.handleActivityEvent(activityevents.Event{
+		Type: activityevents.EventCompleted, CallID: "call-failed", Name: "run_command",
+	})
+
+	item := m.findToolActivity("call-failed")
+	if item == nil || item.Status != ToolActivityFailed || item.Error != "exit status 7" {
+		t.Fatalf("command activity = %#v, want failed status and exit error", item)
+	}
+	if m.execution.status != ToolActivityFailed {
+		t.Fatalf("execution status = %q, want failed", m.execution.status)
+	}
+}
+
 func TestCommandExecutionPaneFallsBackToFinalToolResult(t *testing.T) {
 	m := New(Options{Workspace: "/workspace/project"})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})

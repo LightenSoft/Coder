@@ -79,10 +79,13 @@ func newEngine(runner *agentic.Agent, llm agentic.Model, cfg config.Config, work
 	counter := contextpolicy.TokenCounterFunc(func(_ context.Context, data []byte) (int, error) {
 		return max(1, len(data)/4), nil
 	})
+	// Keep Coder's independently configured history cap inside the model's
+	// available input budget (total context minus reserved output tokens).
+	contextBudget := min(cfg.Limits.HistoryTokenBudget, cfg.Model.InputTokenBudget())
 	assembly, err := harness.AssembleDefault(harness.DefaultConfig{
 		WorkspaceRoot:        workspaceRoot,
 		SessionDir:           harnessDirectory,
-		ContextWindowTokens:  cfg.Limits.HistoryTokenBudget,
+		ContextWindowTokens:  contextBudget,
 		TokenCounter:         counter,
 		RecentMessages:       cfg.Limits.SummaryAfterMessages,
 		DisableArtifactSpill: true,
@@ -104,7 +107,7 @@ func newEngine(runner *agentic.Agent, llm agentic.Model, cfg config.Config, work
 		Name: "coder-context-policy",
 		Apply: func(registry *harness.Registry) error {
 			return registry.ConfigureContext(contextpolicy.Config{
-				ContextWindowTokens: cfg.Limits.HistoryTokenBudget,
+				ContextWindowTokens: contextBudget,
 				TriggerPercent:      cfg.Limits.HistoryCompactionTriggerPercent,
 				TargetPercent:       cfg.Limits.HistoryCompactionTargetPercent,
 				RecentMessages:      cfg.Limits.SummaryAfterMessages,

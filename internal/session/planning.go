@@ -707,22 +707,38 @@ func PlanningContext(workflow *PlanningWorkflow, maxBytes int) string {
 		} else if revision := RecommendationNeedingRevision(workflow); revision != nil {
 			fmt.Fprintf(&b, "REVISION REQUIRED: recommendation %s (%s) was closed because the user requested changes. It is NOT awaiting confirmation.\n", revision.ID, revision.Title)
 			fmt.Fprintf(&b, "User feedback: %s\n", revision.Feedback)
-			fmt.Fprintf(&b, "Your next action MUST be a tool call to planning_propose_recommendation with replaces_id=%q. Submit a revised proposal that explicitly incorporates the feedback. Do not wait for confirmation of the old proposal, do not answer with narration instead of the tool call, and do not move to another recommendation or task until the revised proposal has been persisted. The revised proposal will then be presented to the user for a new decision.\n", revision.ID)
+			fmt.Fprintf(&b, "Before drafting the replacement, perform any read-only workspace inspection or web research needed to evaluate the user's feedback. You may use list_files, search_files, read_file (including rereading current file contents with offset/limit), git_status, git_diff, planning_get, plan_get, and enabled web research tools. Earlier reads are not cached snapshots; reread when freshness, completeness, user feedback, or verification requires it. Do not use shell execution or workspace-mutation tools during recommendation review. After any necessary investigation, the replacement MUST be a tool call to planning_propose_recommendation with replaces_id=%q. Submit a revised proposal that explicitly incorporates the feedback. Do not wait for confirmation of the old proposal, do not answer with narration instead of the replacement tool call, and do not move to another recommendation or task until the revised proposal has been persisted. The revised proposal will then be presented to the user for a new decision.\n", revision.ID)
 		} else {
-			b.WriteString("You are in the recommendation stage. Investigate and propose one meaningful technical/design recommendation at a time using planning_propose_recommendation. Wait for the user's decision before proposing another. A recommendation marked rejected is closed and is NOT awaiting confirmation; do not ask the user to confirm it again. Do not treat rejected recommendations as approved design input. Reconsider the rejected decision and propose an alternative only if the decision is still material. Recommendations marked accepted are approved design input. Do not create the implementation plan or modify workspace files yet. After all material recommendations have been reviewed, call planning_finalize_recommendations.\n")
+			accepted := 0
+			rejected := 0
+			for _, recommendation := range workflow.Recommendations {
+				switch recommendation.Status {
+				case RecommendationAccepted:
+					accepted++
+				case RecommendationRejected, RecommendationSuperseded:
+					rejected++
+				}
+			}
+			if accepted > 0 {
+				b.WriteString("ALL CURRENT RECOMMENDATIONS HAVE BEEN REVIEWED. The user's latest decision is already persisted; do not ask the user to repeat or confirm acceptance. Accepted recommendations are approved design input; rejected recommendations are closed and are not approved design input. Assess whether another material, independent design recommendation remains. If so, present it next with planning_propose_recommendation; do not repeat an accepted or rejected recommendation. When no further material recommendation remains, immediately call planning_finalize_recommendations and then create the final implementation plan with plan_create. Do not stop after narrating that you will proceed, and do not wait for another user instruction to create the plan. The final plan is still a separate approval gate.\n")
+			} else if rejected > 0 {
+				b.WriteString("NO RECOMMENDATION HAS BEEN ACCEPTED. The user's latest rejection is already persisted; do not ask them to repeat it. Reconsider the rejected proposals and present the next materially useful alternative with planning_propose_recommendation. Do not finalize because at least one accepted design recommendation is required. If no meaningful alternative remains, explain the specific unresolved decision and ask for direction.\n")
+			} else {
+				b.WriteString("You are in the recommendation stage. Investigate and propose one meaningful technical/design recommendation at a time using planning_propose_recommendation. Wait for the user's decision on the currently pending recommendation. Once the decision is persisted, continue the workflow automatically; never ask the user to repeat or confirm a recorded decision. A rejected recommendation is closed and is not approved design input. Recommendations marked accepted are approved design input. Do not create the implementation plan or modify workspace files until all material recommendations have been reviewed and at least one has been accepted.\n")
+			}
 		}
 		if workflow.PlanFeedback != "" {
 			fmt.Fprintf(&b, "Feedback on the previous final plan to incorporate before drafting again: %s\n", workflow.PlanFeedback)
 		}
 	case PlanningReadyForPlan:
-		b.WriteString("All recommendations have been reviewed. Build or revise the final implementation plan using only accepted recommendations and the user's recorded feedback. Do not modify workspace files. Submit the final plan with plan_create, then wait for approval.\n")
+		b.WriteString("All recommendations have been reviewed and the user's decisions are already persisted. Immediately build or revise the final implementation plan using only accepted recommendations and the user's recorded feedback. Call plan_create now; do not merely narrate that you are ready, and do not wait for another user instruction to create the plan. Do not modify workspace files. The submitted final plan will wait for separate user approval.\n")
 		if workflow.PlanFeedback != "" {
 			fmt.Fprintf(&b, "Final-plan feedback to incorporate: %s\n", workflow.PlanFeedback)
 		}
 	case PlanningAwaitingPlanApproval:
 		b.WriteString("THE FINAL IMPLEMENTATION PLAN IS AWAITING USER APPROVAL. Do not start tasks, modify files, or execute commands. Wait for the user's decision.\n")
 	case PlanningExecution:
-		b.WriteString("The final implementation plan has been approved. Execute its tasks in dependency order. If a material change to architecture, scope, task breakdown, or dependencies becomes necessary, stop before making that change, explain it to the user, and wait for explicit direction. Do not attempt to alter the approved baseline through plan mutation tools.\n")
+		b.WriteString("The final implementation plan has been approved. The user's acceptance is already persisted; do not ask them to confirm it again. Retrieve the plan, start the next eligible task with plan_start_task, and execute its tasks in dependency order. If a material change to architecture, scope, task breakdown, or dependencies becomes necessary, stop before making that change, explain it to the user, and wait for explicit direction. Do not attempt to alter the approved baseline through plan mutation tools.\n")
 	case PlanningCompleted:
 		b.WriteString("The planning workflow is complete. Do not reopen or repeat the plan.\n")
 	case PlanningCancelled:

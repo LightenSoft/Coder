@@ -121,23 +121,33 @@ func (m *planAwareModel) withPlan(ctx context.Context, request *agentic.ChatRequ
 	}
 
 	if revisionRequired != nil && !toolBudgetReached {
-		// A changes-requested recommendation is a deterministic workflow action,
-		// not a conversational suggestion. Force the replacement tool call so
-		// the model cannot merely narrate that it will wait for confirmation.
-		var replacementTool *agentic.Tool
-		for index := range request.Tools {
-			if request.Tools[index].Function.Name == "planning_propose_recommendation" {
-				tool := request.Tools[index]
-				replacementTool = &tool
-				break
+		// A requested revision still needs fresh investigation when the user's
+		// feedback changes the technical direction. Keep read-only workspace and
+		// research tools available, plus the workflow tools needed to inspect the
+		// decision and submit its replacement. Mutating and execution tools remain
+		// hidden until the final plan is approved.
+		var hasReplacementTool bool
+		filtered := make([]agentic.Tool, 0, len(request.Tools))
+		for _, tool := range request.Tools {
+			name := tool.Function.Name
+			if !planningRevisionToolAllowed(name) {
+				continue
+			}
+			filtered = append(filtered, tool)
+			if name == "planning_propose_recommendation" {
+				hasReplacementTool = true
 			}
 		}
-		if replacementTool == nil {
+		if !hasReplacementTool {
 			return ctx, nil, fmt.Errorf("planning recommendation %q requires a revised proposal, but planning_propose_recommendation is not registered for this model request", revisionRequired.ID)
 		}
-		copy.Tools = []agentic.Tool{*replacementTool}
-		required := agentic.ToolChoiceRequired
-		copy.ToolChoice = &required
+		copy.Tools = filtered
+		// The model may need one or more read-only investigation calls before it
+		// can submit an informed replacement. The planning prompt requires the
+		// replacement after that investigation is complete.
+		// nil preserves the provider's normal automatic tool selection; do not
+		// force a proposal call before the model has had a chance to investigate.
+		copy.ToolChoice = nil
 	}
 
 	if toolBudgetReached {
@@ -166,6 +176,16 @@ func (m *planAwareModel) withPlan(ctx context.Context, request *agentic.ChatRequ
 	}
 	copy.Messages = messages
 	return ctx, &copy, nil
+}
+
+func planningRevisionToolAllowed(name string) bool {
+	switch name {
+	case "list_files", "search_files", "read_file", "git_status", "git_diff",
+		"web_search", "web_fetch", "planning_get", "plan_get", "planning_propose_recommendation":
+		return true
+	default:
+		return false
+	}
 }
 
 func toolBudgetFinalizationInstruction(used, maximum int) string {

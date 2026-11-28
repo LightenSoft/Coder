@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -387,5 +388,71 @@ func TestResetConversationStartsNewGenerationAndHidesPreviousContext(t *testing.
 	}
 	if len(transcript.Records) != 1 || transcript.Records[0].Content != "New request" {
 		t.Fatalf("transcript after new conversation = %#v, want only new request", transcript.Records)
+	}
+}
+
+func TestListDerivesConciseTitleFromFirstUserRequest(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.New("openai/gpt-6-luna")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(id, Record{Type: "user", Content: "  Fix the   session   restore UX\nwith numbered choices  "}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(id, Record{Type: "user", Content: "A later request must not replace the title"}); err != nil {
+		t.Fatal(err)
+	}
+
+	summaries, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("got %d summaries, want 1", len(summaries))
+	}
+	if summaries[0].Title != "Fix the session restore UX with numbered choices" {
+		t.Fatalf("session title = %q", summaries[0].Title)
+	}
+}
+
+func TestListTitleFollowsLatestConversationGeneration(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(id, Record{Type: "user", Content: "Original request title"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ResetConversation(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(id, Record{Type: "user", Content: "Fresh conversation title"}); err != nil {
+		t.Fatal(err)
+	}
+
+	summaries, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 1 || summaries[0].Title != "Fresh conversation title" {
+		t.Fatalf("summaries = %#v, want title from current conversation generation", summaries)
+	}
+}
+
+func TestSessionTitleIsBounded(t *testing.T) {
+	title := sessionTitle(strings.Repeat("long ", 40))
+	if got := len([]rune(title)); got > 88 {
+		t.Fatalf("title length = %d runes, want at most 88", got)
+	}
+	if !strings.HasSuffix(title, "…") {
+		t.Fatalf("truncated title should end with ellipsis, got %q", title)
 	}
 }

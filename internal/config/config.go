@@ -10,7 +10,13 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-const AppName = "coder"
+const (
+	AppName = "coder"
+
+	ApprovalPolicyStrict   = "strict"
+	ApprovalPolicyBalanced = "balanced"
+	ApprovalPolicyTrusted  = "trusted"
+)
 
 type Config struct {
 	Agent     AgentConfig     `toml:"agent"`
@@ -31,13 +37,21 @@ type AgentConfig struct {
 }
 
 type ModelConfig struct {
-	Provider  string             `toml:"provider"`
-	BaseURL   string             `toml:"base_url"`
-	Model     string             `toml:"model"`
-	APIKey    string             `toml:"api_key"`
-	APIKeyEnv string             `toml:"api_key_env"`
-	NoCharge  bool               `toml:"no_charge"`
-	Caching   ModelCachingConfig `toml:"caching"`
+	Provider            string             `toml:"provider"`
+	BaseURL             string             `toml:"base_url"`
+	Model               string             `toml:"model"`
+	ContextWindowTokens int                `toml:"context_window_tokens"`
+	MaxOutputTokens     int                `toml:"max_output_tokens"`
+	APIKey              string             `toml:"api_key"`
+	APIKeyEnv           string             `toml:"api_key_env"`
+	NoCharge            bool               `toml:"no_charge"`
+	Caching             ModelCachingConfig `toml:"caching"`
+}
+
+// InputTokenBudget returns the portion of the model context left for the
+// prompt after reserving the configured maximum output tokens.
+func (c ModelConfig) InputTokenBudget() int {
+	return c.ContextWindowTokens - c.MaxOutputTokens
 }
 
 // ModelCachingConfig controls provider-managed prompt caching. Auto enables
@@ -51,6 +65,25 @@ type WorkspaceConfig struct {
 	Root                     string `toml:"root"`
 	ApprovalPolicy           string `toml:"approval_policy"`
 	AutoApproveFileMutations bool   `toml:"auto_approve_file_mutations"`
+	// AutoApproveSafeCommands is a legacy compatibility setting. It only
+	// controls the low-risk auto-approval subset in the balanced policy.
+	AutoApproveSafeCommands     bool     `toml:"auto_approve_safe_commands"`
+	AutoApproveCommandAllowlist []string `toml:"auto_approve_command_allowlist"`
+}
+
+// EffectiveApprovalPolicy canonicalizes the pre-profile conservative value
+// retained for existing user configuration files.
+func (c WorkspaceConfig) EffectiveApprovalPolicy() string {
+	switch strings.ToLower(strings.TrimSpace(c.ApprovalPolicy)) {
+	case "", ApprovalPolicyBalanced, "conservative":
+		return ApprovalPolicyBalanced
+	case ApprovalPolicyStrict:
+		return ApprovalPolicyStrict
+	case ApprovalPolicyTrusted:
+		return ApprovalPolicyTrusted
+	default:
+		return strings.ToLower(strings.TrimSpace(c.ApprovalPolicy))
+	}
 }
 
 type SSHConfig struct {
@@ -92,19 +125,21 @@ func Default() Config {
 	return Config{
 		Agent: AgentConfig{Name: "coder", MaxIterations: 30, MaxToolCalls: 30, Planning: "automatic"},
 		Model: ModelConfig{
-			Provider:  "lm_studio",
-			BaseURL:   "http://localhost:1234/v1",
-			APIKey:    "",
-			APIKeyEnv: "OPENAI_API_KEY",
-			Caching:   ModelCachingConfig{Mode: "auto", Retention: "short"},
+			Provider:            "lm_studio",
+			BaseURL:             "http://localhost:1234/v1",
+			ContextWindowTokens: 1_050_000,
+			MaxOutputTokens:     128_000,
+			APIKey:              "",
+			APIKeyEnv:           "OPENAI_API_KEY",
+			Caching:             ModelCachingConfig{Mode: "auto", Retention: "short"},
 		},
-		Workspace: WorkspaceConfig{Root: ".", ApprovalPolicy: "conservative"},
+		Workspace: WorkspaceConfig{Root: ".", ApprovalPolicy: ApprovalPolicyBalanced, AutoApproveSafeCommands: true},
 		SSH:       SSHConfig{Enabled: true, Binary: "ssh"},
 		Sessions:  SessionsConfig{Directory: "~/.coder/sessions"},
 		Limits: LimitsConfig{
 			MaxOutputBytes:                  64 * 1024,
 			MaxConcurrentTools:              1,
-			HistoryTokenBudget:              32768,
+			HistoryTokenBudget:              922000,
 			HistoryCompactionTriggerPercent: 85,
 			HistoryCompactionTargetPercent:  70,
 			SummaryAfterMessages:            30,
@@ -159,6 +194,12 @@ func (c Config) Validate() error {
 	if c.Model.Provider == "" {
 		return fmt.Errorf("model.provider is required")
 	}
+	if c.Model.ContextWindowTokens < 2_000 {
+		return fmt.Errorf("model.context_window_tokens must be at least 2000")
+	}
+	if c.Model.MaxOutputTokens < 1 || c.Model.MaxOutputTokens >= c.Model.ContextWindowTokens {
+		return fmt.Errorf("model.max_output_tokens must be positive and smaller than model.context_window_tokens")
+	}
 	if c.Model.APIKeyEnv != "" && !validEnvName(c.Model.APIKeyEnv) {
 		return fmt.Errorf("model.api_key_env must be a valid environment variable name")
 	}
@@ -178,6 +219,14 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.HistoryTokenBudget < 1000 || c.Limits.SummaryAfterMessages < 2 {
 		return fmt.Errorf("history limits are too small")
+	}
+	if c.Limits.HistoryTokenBudget > c.Model.InputTokenBudget() {
+		return fmt.Errorf("limits.history_token_budget (%d) exceeds the model input budget (%d = context window %d - max output %d)",
+			c.Limits.HistoryTokenBudget,
+			c.Model.InputTokenBudget(),
+			c.Model.ContextWindowTokens,
+			c.Model.MaxOutputTokens,
+		)
 	}
 	if c.Limits.HistoryCompactionTriggerPercent < 50 || c.Limits.HistoryCompactionTriggerPercent > 95 {
 		return fmt.Errorf("limits.history_compaction_trigger_percent must be between 50 and 95")
@@ -206,8 +255,16 @@ func (c Config) Validate() error {
 	if c.SSH.Binary == "" {
 		return fmt.Errorf("ssh.binary must not be empty")
 	}
-	if c.Workspace.ApprovalPolicy != "conservative" {
-		return fmt.Errorf("workspace.approval_policy must be conservative in this release")
+	switch strings.ToLower(strings.TrimSpace(c.Workspace.ApprovalPolicy)) {
+	case "", ApprovalPolicyStrict, ApprovalPolicyBalanced, ApprovalPolicyTrusted, "conservative":
+		// "conservative" is a backward-compatible alias for "balanced".
+	default:
+		return fmt.Errorf("workspace.approval_policy must be strict, balanced, or trusted (conservative is a legacy alias)")
+	}
+	for index, command := range c.Workspace.AutoApproveCommandAllowlist {
+		if strings.TrimSpace(command) == "" || strings.ContainsAny(command, "\r\n\x00") || len(command) > 4096 {
+			return fmt.Errorf("workspace.auto_approve_command_allowlist[%d] must be a non-empty single-line command no longer than 4096 bytes", index)
+		}
 	}
 	if c.TUI.Theme != "auto" && c.TUI.Theme != "dark" && c.TUI.Theme != "light" {
 		return fmt.Errorf("tui.theme must be auto, dark, or light")
