@@ -40,6 +40,14 @@ auto_approve_safe_commands = true
 # These bypass ordinary approval in balanced/trusted mode, but never in strict mode
 # and never override the high-risk block.
 auto_approve_command_allowlist = []
+# Automatically detect supported developer command profiles from the workspace
+# (currently Python/Django markers such as pyproject.toml, requirements*.txt,
+# Pipfile, uv.lock, or manage.py). Detection scans up to four directory levels
+# and skips dependency/build trees.
+auto_detect_command_profiles = true
+# Optional manual profile list, used only when auto detection is disabled.
+# Example: auto_approve_command_profiles = ["python"]
+auto_approve_command_profiles = []
 
 [ssh]
 enabled = true

@@ -35,10 +35,18 @@ type Registry struct {
 	approvalPolicy              string
 	autoApproveSafeCommands     bool
 	autoApproveCommandAllowlist []string
+	autoApproveCommandProfiles  []string
 	semaphore                   chan struct{}
 }
 
 func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Broker, plans *session.Store, activityBrokers ...*activityevents.Broker) *Registry {
+	var workspaceRoot string
+	if w != nil {
+		workspaceRoot = w.Root
+	}
+	profiles := commandsafety.ResolveProfiles(
+		workspaceRoot, cfg.Workspace.AutoApproveCommandProfiles, cfg.Workspace.AutoDetectCommandProfiles,
+	)
 	var activityBroker *activityevents.Broker
 	if len(activityBrokers) > 0 {
 		activityBroker = activityBrokers[0]
@@ -49,6 +57,7 @@ func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Bro
 		approvalPolicy:              cfg.Workspace.EffectiveApprovalPolicy(),
 		autoApproveSafeCommands:     cfg.Workspace.AutoApproveSafeCommands,
 		autoApproveCommandAllowlist: append([]string(nil), cfg.Workspace.AutoApproveCommandAllowlist...),
+		autoApproveCommandProfiles:  append([]string(nil), profiles...),
 		ssh:                         sshclient.Client{Binary: cfg.SSH.Binary}, approval: broker, activity: activityBroker,
 		semaphore: make(chan struct{}, max(1, cfg.Limits.MaxConcurrentTools)),
 	}
@@ -230,7 +239,7 @@ func (r *Registry) executeAssessedCommand(ctx context.Context, in runCommandInpu
 		return commandOutput{}, err
 	}
 
-	assessment := commandsafety.Evaluate(in.Command, r.autoApproveCommandAllowlist)
+	assessment := commandsafety.EvaluateWithProfiles(in.Command, r.autoApproveCommandAllowlist, r.autoApproveCommandProfiles)
 	if assessment.Level == commandsafety.High {
 		return commandOutput{
 			Output:       "Command blocked by Coder's local safety policy. " + assessment.Reason + " Use workspace-scoped file tools for supported file changes, or choose a safer operation.",

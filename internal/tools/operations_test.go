@@ -370,6 +370,36 @@ func TestHighRiskCommandIsBlockedWithoutExecuting(t *testing.T) {
 	}
 }
 
+func TestRegistryAutoDetectsPythonCommandProfile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "pyproject.toml"), []byte("[project]\nname = \"example\"\n"), 0o600); err != nil {
+		t.Fatalf("write Python project marker: %v", err)
+	}
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(w, config.Default(), approval.NewBroker(), nil)
+	if len(registry.autoApproveCommandProfiles) != 1 || registry.autoApproveCommandProfiles[0] != config.CommandProfilePython {
+		t.Fatalf("detected command profiles = %#v, want [python]", registry.autoApproveCommandProfiles)
+	}
+}
+
+func TestRegistryCopiesEnabledCommandProfiles(t *testing.T) {
+	w, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Workspace.AutoDetectCommandProfiles = false
+	cfg.Workspace.AutoApproveCommandProfiles = []string{config.CommandProfilePython}
+	registry := NewRegistry(w, cfg, approval.NewBroker(), nil)
+	cfg.Workspace.AutoApproveCommandProfiles[0] = "disabled-after-construction"
+	if len(registry.autoApproveCommandProfiles) != 1 || registry.autoApproveCommandProfiles[0] != config.CommandProfilePython {
+		t.Fatalf("registry command profiles = %#v, want an independent Python profile copy", registry.autoApproveCommandProfiles)
+	}
+}
+
 func TestLowRiskCommandRunsWithoutApprovalWhenEnabled(t *testing.T) {
 	w, err := workspace.New(t.TempDir())
 	if err != nil {

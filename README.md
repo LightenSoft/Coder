@@ -107,11 +107,13 @@ coder --config /path/to/config.toml
 coder --provider lm_studio --model <model-id>
 coder --provider ollama --model <model-id>
 coder --provider openai --model <openai-model-id>
+coder --provider openai --model <openai-model-id> --api-key-env OPENAI_API_KEY
 coder --provider openai_compatible --base-url http://127.0.0.1:8000/v1 --model <model-id>
 coder --select-model
 ```
 
 The default configuration path is `~/.coder/config.toml`. An example is in [`configs/coder.example.toml`](configs/coder.example.toml).
+Startup flags override and persist the corresponding `[model]` settings in the configuration file, matching the existing provider/model selection behavior. `--api-key-env` names the environment variable that contains the credential; pass the variable name, never the secret value itself. Supported model flags are `--provider`, `--model`, `--base-url`, and `--api-key-env`.
 
 ## Configuration
 
@@ -140,6 +142,8 @@ approval_policy = "balanced" # strict, balanced, or trusted
 auto_approve_file_mutations = false # true skips per-operation approval for built-in file mutations only
 auto_approve_safe_commands = true # legacy balanced-mode toggle; prefer approval_policy
 auto_approve_command_allowlist = [] # exact additional commands trusted by this workspace
+auto_detect_command_profiles = true # detect supported profiles from project files
+auto_approve_command_profiles = [] # manual profiles used when auto detection is false
 
 [ssh]
 enabled = true
@@ -297,7 +301,7 @@ Set `workspace.approval_policy` to choose the command-approval profile:
 | Policy | Automatic approval | Still requires approval |
 |---|---|---|
 | `strict` | None. Every command requires explicit approval unless the evaluator blocks it. The exact command allowlist is ignored. | All non-blocked Bash commands. |
-| `balanced` (default) | Coder's recognized low-risk, read-only commands (including safe `grep`, `find`, `ls`, and `gofmt -d/-l` forms) plus exact entries in `auto_approve_command_allowlist`. | Builds, tests, unknown commands, scripts, network operations, compound shell syntax, file-writing formatter flags, and commands outside the built-in safe set. |
+| `balanced` (default) | Coder's recognized low-risk, read-only commands (including safe workspace-scoped `grep`, `find`, `ls`, `rg`, and non-writing `gofmt` forms), enabled development-profile commands, and exact entries in `auto_approve_command_allowlist`. | Unknown commands, arbitrary scripts, package changes, network operations, compound shell syntax, pipelines, redirections, and file-writing formatter modes. |
 | `trusted` | Simple, literal, single-command calls from the workspace working directory, including normal builds and tests, plus exact allowlist entries. | Shell interpreters, scripts, network and remote operations, package managers, infrastructure/cloud tools, command wrappers, variable expansion, pipelines, redirections, and other compound syntax. |
 
 Clearly destructive or privilege-escalating commands are blocked under every policy, even when present in the exact allowlist. Trusted mode intentionally gives simple local commands broader execution authority; use it only in workspaces whose code and build scripts you trust. The evaluator is a deterministic syntax guardrail, not an operating-system sandbox.
@@ -305,6 +309,10 @@ Clearly destructive or privilege-escalating commands are blocked under every pol
 The legacy `workspace.auto_approve_safe_commands` setting is retained for existing configurations. It only enables/disables Coder's built-in low-risk subset in `balanced` mode; it has no effect in `strict` or `trusted`. The old `approval_policy = "conservative"` value remains accepted as an alias for `balanced`.
 
 The exact command allowlist is an array of complete command strings, for example `auto_approve_command_allowlist = ["go test ./..."]`. Entries are exact matches, not patterns. They apply in `balanced` and `trusted`, but not `strict`, and never override a high-risk block.
+
+`workspace.auto_detect_command_profiles` is enabled by default. Coder performs a bounded scan of the workspace at startup and enables only profiles whose project markers are present. The Python profile is detected from markers such as `pyproject.toml`, `requirements*.txt`, `Pipfile`, `poetry.lock`, `uv.lock`, `manage.py`, `setup.py`, `setup.cfg`, `tox.ini`, or `pytest.ini`. The scan checks the workspace root and up to four directory levels, skips common dependency/build/cache trees (including `.git`, `.venv`, `node_modules`, `vendor`, `dist`, and `build`), and does not follow symlinks. Detection is limited to profiles with an implemented evaluator; a `go.mod` or `package.json` does not enable Python commands. Restart Coder after adding a new project marker so detection runs again.
+
+Set `auto_detect_command_profiles = false` to use `workspace.auto_approve_command_profiles` as a manual override. For example, `auto_approve_command_profiles = ["python"]` enables the Python profile regardless of project markers; `[]` disables all development profiles. Automatic detection currently supports Python/Django; Go and Node profiles can be added when their command evaluators are implemented. The Python profile recognizes pytest, Ruff, mypy, Pyright, check-only Black/isort, unittest, and selected Django check/test/migration-inspection commands. For `uv`, the profile requires `uv run --no-sync ...`, so a test run cannot silently synchronize or install packages. Arbitrary Python scripts, Python `-c`, package changes, formatter write modes, pipelines, chaining, and redirections still require approval.
 
 Set `workspace.auto_approve_file_mutations = true` separately to skip individual approval prompts for `write_file`, `edit_file`, `apply_patch`, and `move_file`. This permission is independent of the Bash policy. SSH commands always require approval.
 

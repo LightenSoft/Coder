@@ -11,6 +11,8 @@ func TestApprovalsCommandReflectsNamedPolicies(t *testing.T) {
 		policy         string
 		autoSafe       bool
 		allowlistCount int
+		profiles       []string
+		autoDetect     bool
 		want           []string
 		unwanted       []string
 	}{
@@ -41,7 +43,7 @@ func TestApprovalsCommandReflectsNamedPolicies(t *testing.T) {
 			policy:   "balanced",
 			autoSafe: false,
 			want: []string{
-				"All non-high-risk Bash commands require approval except exact commands",
+				"All non-high-risk Bash commands require approval except exact allowlist entries and enabled development profiles",
 			},
 			unwanted: []string{"Known low-risk read-only Bash commands are auto-approved"},
 		},
@@ -57,18 +59,29 @@ func TestApprovalsCommandReflectsNamedPolicies(t *testing.T) {
 			},
 		},
 		{
+			name:       "auto-detected profiles are disclosed",
+			policy:     "balanced",
+			autoSafe:   true,
+			profiles:   []string{"python"},
+			autoDetect: true,
+			want:       []string{"Enabled development profiles: python", "detected from workspace project markers at startup"},
+		},
+		{
 			name:           "allowlist count displayed",
 			policy:         "balanced",
 			autoSafe:       true,
 			allowlistCount: 2,
-			want:           []string{"2 exact command(s) are additionally trusted"},
+			profiles:       []string{"python"},
+			want:           []string{"2 exact command(s) are additionally trusted", "Enabled development profiles: python"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := New(Options{
-				ApprovalPolicy:          tc.policy,
-				AutoApproveSafeCommands: tc.autoSafe,
-				AutoApproveCommandCount: tc.allowlistCount,
+				ApprovalPolicy:             tc.policy,
+				AutoApproveSafeCommands:    tc.autoSafe,
+				AutoApproveCommandCount:    tc.allowlistCount,
+				AutoApproveCommandProfiles: tc.profiles,
+				AutoDetectCommandProfiles:  tc.autoDetect,
 			})
 			m.handleCommand("/approvals")
 			if len(m.log) == 0 {

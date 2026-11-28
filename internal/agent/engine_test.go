@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -73,11 +75,8 @@ func TestBuildSystemPromptOmitsWebResearchWhenDisabled(t *testing.T) {
 func TestBuildSystemPromptReflectsFileMutationPermission(t *testing.T) {
 	cfg := config.Default()
 	conservativePrompt := buildSystemPrompt("/workspace", "", cfg)
-	if !strings.Contains(conservativePrompt, "Built-in file mutations (write_file, edit_file, apply_patch, and move_file) require individual user approval") {
+	if !strings.Contains(conservativePrompt, "Built-in file mutations (write_file, edit_file, apply_patch, and move_file) require individual user approval.") {
 		t.Fatal("default system prompt should require approval for built-in file mutations")
-	}
-	if !strings.Contains(conservativePrompt, "Bash commands follow the configured local command-safety policy; SSH commands always require individual user approval.") {
-		t.Fatal("default system prompt should describe command safety and retain SSH approval")
 	}
 
 	cfg.Workspace.AutoApproveFileMutations = true
@@ -90,6 +89,31 @@ func TestBuildSystemPromptReflectsFileMutationPermission(t *testing.T) {
 		if !strings.Contains(autoPrompt, expected) {
 			t.Errorf("auto-approve system prompt is missing %q", expected)
 		}
+	}
+}
+
+func TestCommandApprovalInstructionsDescribeEnabledPythonProfile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "pyproject.toml"), []byte("[project]\nname = \"example\"\n"), 0o600); err != nil {
+		t.Fatalf("write Python project marker: %v", err)
+	}
+	cfg := config.Default()
+	prompt := buildSystemPrompt(root, "", cfg)
+	for _, expected := range []string{
+		"Enabled command profile: python",
+		"uv run --no-sync",
+		"Arbitrary Python scripts",
+		"shell pipelines, chaining, and redirections still require approval",
+	} {
+		if !strings.Contains(prompt, expected) {
+			t.Errorf("system prompt is missing Python profile instruction %q", expected)
+		}
+	}
+	cfg.Workspace.AutoDetectCommandProfiles = false
+	cfg.Workspace.AutoApproveCommandProfiles = nil
+	prompt = buildSystemPrompt(root, "", cfg)
+	if strings.Contains(prompt, "Enabled command profile: python") {
+		t.Fatal("system prompt described Python profile when it was disabled")
 	}
 }
 

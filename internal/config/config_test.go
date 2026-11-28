@@ -53,6 +53,12 @@ func TestDefaultCommandSafetyPolicy(t *testing.T) {
 	if len(cfg.Workspace.AutoApproveCommandAllowlist) != 0 {
 		t.Fatalf("default command allowlist = %#v, want empty", cfg.Workspace.AutoApproveCommandAllowlist)
 	}
+	if !cfg.Workspace.AutoDetectCommandProfiles {
+		t.Fatal("automatic command profile detection should be enabled by default")
+	}
+	if len(cfg.Workspace.AutoApproveCommandProfiles) != 0 {
+		t.Fatalf("default explicit command profiles = %#v, want none", cfg.Workspace.AutoApproveCommandProfiles)
+	}
 }
 
 func TestLoadCommandSafetyPolicy(t *testing.T) {
@@ -78,6 +84,68 @@ auto_approve_command_allowlist = ["go test ./...", "go vet ./..."]
 	for index := range want {
 		if cfg.Workspace.AutoApproveCommandAllowlist[index] != want[index] {
 			t.Fatalf("command allowlist = %#v, want %#v", cfg.Workspace.AutoApproveCommandAllowlist, want)
+		}
+	}
+}
+
+func TestLoadCommandProfileDetectionAndManualOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		value          string
+		wantAutoDetect bool
+		wantProfiles   []string
+	}{
+		{name: "auto detect by default", value: "", wantAutoDetect: true},
+		{name: "manual profiles override detection", value: `auto_detect_command_profiles = false
+auto_approve_command_profiles = ["python"]`, wantProfiles: []string{CommandProfilePython}},
+		{name: "manual mode can disable all profiles", value: `auto_detect_command_profiles = false
+auto_approve_command_profiles = []`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			contents := "[workspace]\n" + tc.value + "\n"
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.Workspace.AutoDetectCommandProfiles != tc.wantAutoDetect {
+				t.Fatalf("auto detect = %t, want %t", cfg.Workspace.AutoDetectCommandProfiles, tc.wantAutoDetect)
+			}
+			if len(cfg.Workspace.AutoApproveCommandProfiles) != len(tc.wantProfiles) {
+				t.Fatalf("profiles = %#v, want %#v", cfg.Workspace.AutoApproveCommandProfiles, tc.wantProfiles)
+			}
+			for i := range tc.wantProfiles {
+				if cfg.Workspace.AutoApproveCommandProfiles[i] != tc.wantProfiles[i] {
+					t.Fatalf("profiles = %#v, want %#v", cfg.Workspace.AutoApproveCommandProfiles, tc.wantProfiles)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadDefaultsToAutomaticProfilesForExistingConfigs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[workspace]\napproval_policy = \"balanced\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !cfg.Workspace.AutoDetectCommandProfiles || len(cfg.Workspace.AutoApproveCommandProfiles) != 0 {
+		t.Fatalf("existing config defaults = autoDetect:%t profiles:%#v, want auto detection and no pinned profiles", cfg.Workspace.AutoDetectCommandProfiles, cfg.Workspace.AutoApproveCommandProfiles)
+	}
+}
+
+func TestValidateCommandProfilesRejectUnknownAndDuplicate(t *testing.T) {
+	for _, profiles := range [][]string{{"node"}, {"python", "python"}} {
+		cfg := Default()
+		cfg.Workspace.AutoApproveCommandProfiles = profiles
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("Validate() accepted profiles %#v", profiles)
 		}
 	}
 }

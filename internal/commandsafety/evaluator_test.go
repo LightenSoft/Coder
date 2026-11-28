@@ -225,3 +225,85 @@ func TestTrustedAssessmentRequiresSimpleLiteralLocalCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestPythonProfileRecognizesSafeTestingAndLintCommands(t *testing.T) {
+	profiles := []string{"python"}
+	for _, command := range []string{
+		"pytest tests/unit/chats/test_tool_outcome_cache.py -p no:warnings",
+		"pytest -q tests/",
+		"python -m pytest tests/ -k cache",
+		"python3.12 -m pytest tests/unit",
+		"uv run --no-sync pytest tests/unit/chats/test_tool_outcome_cache.py -p no:warnings",
+		"uv run --no-sync --offline pytest tests/",
+		"ruff check .",
+		"ruff check internal/ --select E,F",
+		"python -m ruff check .",
+		"mypy internal/",
+		"python -m mypy internal/",
+		"pyright internal/",
+		"black --check .",
+		"isort --check-only .",
+		"python -m unittest discover",
+		"python manage.py check",
+		"python manage.py test chats.tests",
+		"python manage.py showmigrations --plan",
+		"python manage.py makemigrations --check --dry-run",
+		"uv run --no-sync python manage.py check",
+	} {
+		t.Run(command, func(t *testing.T) {
+			got := EvaluateWithProfiles(command, nil, profiles)
+			if !got.ProfileAutoApprove || !ShouldAutoApprove("balanced", got, true) {
+				t.Fatalf("EvaluateWithProfiles(%q) = %+v, want Python profile auto-approval", command, got)
+			}
+		})
+	}
+}
+
+func TestPythonProfileDoesNotApproveArbitraryExecutionOrMutations(t *testing.T) {
+	profiles := []string{"python"}
+	for _, command := range []string{
+		"python script.py",
+		"python -c 'print(1)'",
+		"python -m pip install requests",
+		"uv run pytest tests/", // Requires --no-sync to prevent implicit environment synchronization.
+		"uv run --no-sync python script.py",
+		"uv add pytest",
+		"uv sync",
+		"ruff check . --fix",
+		"black .",
+		"isort .",
+		"python manage.py migrate",
+		"python manage.py makemigrations",
+		"python manage.py flush",
+		"uv run --no-sync pytest tests/ && echo done",
+		"uv run --no-sync pytest tests/ > /tmp/test.log",
+		"uv run --no-sync pytest tests/ 2>&1 | tail -30",
+	} {
+		t.Run(command, func(t *testing.T) {
+			got := EvaluateWithProfiles(command, nil, profiles)
+			if got.ProfileAutoApprove || ShouldAutoApprove("balanced", got, true) {
+				t.Fatalf("EvaluateWithProfiles(%q) = %+v, want approval required", command, got)
+			}
+		})
+	}
+}
+
+func TestPythonProfileMustBeEnabledAndStrictStillRequiresApproval(t *testing.T) {
+	command := "uv run --no-sync pytest tests/"
+	assessment := EvaluateWithProfiles(command, nil, []string{"python"})
+	if !assessment.ProfileAutoApprove {
+		t.Fatalf("assessment = %+v, want Python profile recognition", assessment)
+	}
+	if !ShouldAutoApprove("balanced", assessment, false) {
+		t.Fatal("balanced policy should honor an enabled Python profile even when the legacy safe-command switch is false")
+	}
+	if !ShouldAutoApprove("trusted", assessment, false) {
+		t.Fatal("trusted policy should honor an enabled Python profile")
+	}
+	if ShouldAutoApprove("strict", assessment, true) {
+		t.Fatal("strict policy auto-approved Python profile command")
+	}
+	if assessment = EvaluateWithProfiles(command, nil, nil); assessment.ProfileAutoApprove {
+		t.Fatalf("disabled profile unexpectedly matched: %+v", assessment)
+	}
+}

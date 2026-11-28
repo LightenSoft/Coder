@@ -21,6 +21,7 @@ import (
 	"github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/agent"
 	"github.com/ubpat16/coder/internal/approval"
+	"github.com/ubpat16/coder/internal/commandsafety"
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/cost"
 	"github.com/ubpat16/coder/internal/model"
@@ -37,6 +38,7 @@ type Options struct {
 	Provider    string
 	Model       string
 	BaseURL     string
+	APIKeyEnv   string
 	SelectModel bool
 	Version     string
 }
@@ -107,6 +109,17 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if err := config.Save(configPath, cfg); err != nil {
 		return fmt.Errorf("save configuration: %w", err)
 	}
+
+	// Resolve project command profiles after saving user configuration so the
+	// detected workspace result is runtime state, not persisted as a manual
+	// override for the next project opened by Coder.
+	autoDetectCommandProfiles := cfg.Workspace.AutoDetectCommandProfiles
+	cfg.Workspace.AutoApproveCommandProfiles = commandsafety.ResolveProfiles(
+		w.Root, cfg.Workspace.AutoApproveCommandProfiles, autoDetectCommandProfiles,
+	)
+	// The active list is now resolved for this workspace. Mark this runtime
+	// copy as manual so agent/tool construction does not repeat the scan.
+	cfg.Workspace.AutoDetectCommandProfiles = false
 
 	sessionsDir, err := config.ExpandPath(cfg.Sessions.Directory)
 	if err != nil {
@@ -203,15 +216,17 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		ResumeAvailable: hasActiveSession,
 		ConfigPath:      configPath, Available: availableLabels, SwitchModel: switcher,
 		Planning: cfg.Agent.Planning == "automatic", AutoApproveFileMutations: cfg.Workspace.AutoApproveFileMutations,
-		ApprovalPolicy:          cfg.Workspace.EffectiveApprovalPolicy(),
-		AutoApproveSafeCommands: cfg.Workspace.AutoApproveSafeCommands,
-		AutoApproveCommandCount: len(cfg.Workspace.AutoApproveCommandAllowlist),
-		Verbose:                 cfg.TUI.Verbose,
-		CompactToolActivity:     cfg.TUI.CompactToolActivity,
-		NotificationsEnabled:    cfg.TUI.Notifications,
-		Theme:                   cfg.TUI.Theme,
-		CostService:             costService,
-		CostExportDir:           filepath.Join(configDir, "exports"),
+		ApprovalPolicy:             cfg.Workspace.EffectiveApprovalPolicy(),
+		AutoApproveSafeCommands:    cfg.Workspace.AutoApproveSafeCommands,
+		AutoApproveCommandCount:    len(cfg.Workspace.AutoApproveCommandAllowlist),
+		AutoApproveCommandProfiles: append([]string(nil), cfg.Workspace.AutoApproveCommandProfiles...),
+		AutoDetectCommandProfiles:  autoDetectCommandProfiles,
+		Verbose:                    cfg.TUI.Verbose,
+		CompactToolActivity:        cfg.TUI.CompactToolActivity,
+		NotificationsEnabled:       cfg.TUI.Notifications,
+		Theme:                      cfg.TUI.Theme,
+		CostService:                costService,
+		CostExportDir:              filepath.Join(configDir, "exports"),
 	}), tea.WithContext(ctx))
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("run terminal interface: %w", err)
@@ -241,6 +256,15 @@ func discoverModels(ctx context.Context) []model.ModelInfo {
 }
 
 func chooseModel(cfg config.Config, opts Options, discovered []model.ModelInfo, configPath string) (config.Config, error) {
+	// CLI values take precedence over the persisted TOML configuration.
+	// APIKeyEnv names a variable only; the credential itself is read by the
+	// provider at connection time and is never copied into Coder's config.
+	if apiKeyEnv := strings.TrimSpace(opts.APIKeyEnv); apiKeyEnv != "" {
+		cfg.Model.APIKeyEnv = apiKeyEnv
+		// An explicit environment-source override takes precedence over a
+		// directly configured key, which resolveAPIKey would otherwise prefer.
+		cfg.Model.APIKey = ""
+	}
 	if strings.TrimSpace(opts.Provider) != "" {
 		previousProvider := cfg.Model.Provider
 		cfg.Model.Provider = normalizeProvider(opts.Provider)

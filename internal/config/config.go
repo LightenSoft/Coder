@@ -16,6 +16,7 @@ const (
 	ApprovalPolicyStrict   = "strict"
 	ApprovalPolicyBalanced = "balanced"
 	ApprovalPolicyTrusted  = "trusted"
+	CommandProfilePython   = "python"
 )
 
 type Config struct {
@@ -69,6 +70,10 @@ type WorkspaceConfig struct {
 	// controls the low-risk auto-approval subset in the balanced policy.
 	AutoApproveSafeCommands     bool     `toml:"auto_approve_safe_commands"`
 	AutoApproveCommandAllowlist []string `toml:"auto_approve_command_allowlist"`
+	AutoDetectCommandProfiles   bool     `toml:"auto_detect_command_profiles"`
+	// AutoApproveCommandProfiles is the manual profile list used when
+	// AutoDetectCommandProfiles is false.
+	AutoApproveCommandProfiles []string `toml:"auto_approve_command_profiles"`
 }
 
 // EffectiveApprovalPolicy canonicalizes the pre-profile conservative value
@@ -133,9 +138,12 @@ func Default() Config {
 			APIKeyEnv:           "OPENAI_API_KEY",
 			Caching:             ModelCachingConfig{Mode: "auto", Retention: "short"},
 		},
-		Workspace: WorkspaceConfig{Root: ".", ApprovalPolicy: ApprovalPolicyBalanced, AutoApproveSafeCommands: true},
-		SSH:       SSHConfig{Enabled: true, Binary: "ssh"},
-		Sessions:  SessionsConfig{Directory: "~/.coder/sessions"},
+		Workspace: WorkspaceConfig{
+			Root: ".", ApprovalPolicy: ApprovalPolicyBalanced, AutoApproveSafeCommands: true,
+			AutoDetectCommandProfiles: true,
+		},
+		SSH:      SSHConfig{Enabled: true, Binary: "ssh"},
+		Sessions: SessionsConfig{Directory: "~/.coder/sessions"},
 		Limits: LimitsConfig{
 			MaxOutputBytes:                  64 * 1024,
 			MaxConcurrentTools:              1,
@@ -265,6 +273,17 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(command) == "" || strings.ContainsAny(command, "\r\n\x00") || len(command) > 4096 {
 			return fmt.Errorf("workspace.auto_approve_command_allowlist[%d] must be a non-empty single-line command no longer than 4096 bytes", index)
 		}
+	}
+	seenProfiles := make(map[string]bool, len(c.Workspace.AutoApproveCommandProfiles))
+	for index, profile := range c.Workspace.AutoApproveCommandProfiles {
+		profile = strings.ToLower(strings.TrimSpace(profile))
+		if profile != CommandProfilePython {
+			return fmt.Errorf("workspace.auto_approve_command_profiles[%d] must be one of: %s", index, CommandProfilePython)
+		}
+		if seenProfiles[profile] {
+			return fmt.Errorf("workspace.auto_approve_command_profiles contains duplicate profile %q", profile)
+		}
+		seenProfiles[profile] = true
 	}
 	if c.TUI.Theme != "auto" && c.TUI.Theme != "dark" && c.TUI.Theme != "light" {
 		return fmt.Errorf("tui.theme must be auto, dark, or light")

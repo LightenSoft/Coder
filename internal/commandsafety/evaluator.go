@@ -25,6 +25,7 @@ type Assessment struct {
 	Level              Level
 	Reason             string
 	ExplicitlyAllowed  bool
+	ProfileAutoApprove bool
 	TrustedAutoApprove bool
 }
 
@@ -40,12 +41,12 @@ func ShouldAutoApprove(policy string, assessment Assessment, autoApproveSafe boo
 	case "strict":
 		return false
 	case "balanced", "conservative", "":
-		if assessment.ExplicitlyAllowed {
+		if assessment.ExplicitlyAllowed || assessment.ProfileAutoApprove {
 			return true
 		}
 		return assessment.Level == Low && autoApproveSafe
 	case "trusted":
-		return assessment.ExplicitlyAllowed || assessment.TrustedAutoApprove
+		return assessment.ExplicitlyAllowed || assessment.ProfileAutoApprove || assessment.TrustedAutoApprove
 	default:
 		return false
 	}

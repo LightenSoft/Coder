@@ -41,11 +41,19 @@ func (m *Model) handleCommand(line string) tea.Cmd {
 		default:
 			commandPolicy = "Known low-risk read-only Bash commands are auto-approved; medium-risk and unknown commands require approval. Clearly destructive or privilege-escalating commands are blocked."
 			if !m.autoApproveSafeCommands {
-				commandPolicy = "All non-high-risk Bash commands require approval except exact commands in the workspace allowlist. Clearly destructive or privilege-escalating commands are blocked."
+				commandPolicy = "All non-high-risk Bash commands require approval except exact allowlist entries and enabled development profiles. Clearly destructive or privilege-escalating commands are blocked."
 			}
 		}
 		if m.autoApproveCommandCount > 0 && policy != "strict" {
 			commandPolicy += fmt.Sprintf(" %d exact command(s) are additionally trusted by the workspace allowlist.", m.autoApproveCommandCount)
+		}
+		if len(m.autoApproveCommandProfiles) > 0 && policy != "strict" {
+			commandPolicy += " Enabled development profiles: " + strings.Join(m.autoApproveCommandProfiles, ", ") + "."
+		}
+		if m.autoDetectCommandProfiles {
+			commandPolicy += " Development profiles are detected from workspace project markers at startup; restart Coder after adding or removing markers."
+		} else {
+			commandPolicy += " Development profiles are manually configured in config.toml."
 		}
 		filePolicy := "All built-in file mutations require approval."
 		if m.autoApproveFileMutations {

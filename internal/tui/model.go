@@ -38,32 +38,34 @@ type SessionCloser interface {
 type Switcher func(provider, modelID string) (ChatEngine, error)
 
 type Options struct {
-	AppContext               context.Context
-	Engine                   ChatEngine
-	Broker                   *approval.Broker
-	Activity                 *activityevents.Broker
-	PlanEvents               <-chan session.PlanEvent
-	Sessions                 *session.Store
-	SessionID                string
-	ResumeAvailable          bool
-	Workspace                string
-	Provider                 string
-	Model                    string
-	ConfigPath               string
-	Available                []string
-	SwitchModel              Switcher
-	Planning                 bool
-	AutoApproveFileMutations bool
-	ApprovalPolicy           string
-	AutoApproveSafeCommands  bool
-	AutoApproveCommandCount  int
-	Verbose                  bool
-	CompactToolActivity      bool
-	NotificationsEnabled     bool
-	Notify                   func(context.Context, string, string) error
-	Theme                    string
-	CostService              *costexplorer.Service
-	CostExportDir            string
+	AppContext                 context.Context
+	Engine                     ChatEngine
+	Broker                     *approval.Broker
+	Activity                   *activityevents.Broker
+	PlanEvents                 <-chan session.PlanEvent
+	Sessions                   *session.Store
+	SessionID                  string
+	ResumeAvailable            bool
+	Workspace                  string
+	Provider                   string
+	Model                      string
+	ConfigPath                 string
+	Available                  []string
+	SwitchModel                Switcher
+	Planning                   bool
+	AutoApproveFileMutations   bool
+	ApprovalPolicy             string
+	AutoApproveSafeCommands    bool
+	AutoApproveCommandCount    int
+	AutoApproveCommandProfiles []string
+	AutoDetectCommandProfiles  bool
+	Verbose                    bool
+	CompactToolActivity        bool
+	NotificationsEnabled       bool
+	Notify                     func(context.Context, string, string) error
+	Theme                      string
+	CostService                *costexplorer.Service
+	CostExportDir              string
 }
 
 type Model struct {
@@ -104,46 +106,48 @@ type Model struct {
 	costDimension  string
 	switchModel    Switcher
 
-	input                    textarea.Model
-	conversation             viewport.Model
-	activityViewport         viewport.Model
-	executionViewport        viewport.Model
-	execution                *executionSession
-	activities               []ToolActivity
-	activityOpen             bool
-	activityCursor           int
-	activityExpanded         map[string]bool
-	width                    int
-	height                   int
-	log                      []string
-	streaming                strings.Builder
-	thinking                 strings.Builder
-	stream                   *agentic.StreamResult
-	deferUIUpdates           bool
-	conversationSyncPending  bool
-	layoutPending            bool
-	turnCtx                  context.Context
-	cancelTurn               context.CancelFunc
-	pending                  *approval.Request
-	approvalQueue            []approval.Request
-	showDetails              bool
-	showHelp                 bool
-	busy                     bool
-	recovering               bool
-	planning                 bool
-	autoApproveFileMutations bool
-	approvalPolicy           string
-	autoApproveSafeCommands  bool
-	autoApproveCommandCount  int
-	verbose                  bool
-	compactToolActivity      bool
-	notificationsEnabled     bool
-	notifier                 func(context.Context, string, string) error
-	started                  time.Time
-	turnFailed               bool
-	turnCancelled            bool
-	historyCache             []agentic.Message
-	theme                    theme
+	input                      textarea.Model
+	conversation               viewport.Model
+	activityViewport           viewport.Model
+	executionViewport          viewport.Model
+	execution                  *executionSession
+	activities                 []ToolActivity
+	activityOpen               bool
+	activityCursor             int
+	activityExpanded           map[string]bool
+	width                      int
+	height                     int
+	log                        []string
+	streaming                  strings.Builder
+	thinking                   strings.Builder
+	stream                     *agentic.StreamResult
+	deferUIUpdates             bool
+	conversationSyncPending    bool
+	layoutPending              bool
+	turnCtx                    context.Context
+	cancelTurn                 context.CancelFunc
+	pending                    *approval.Request
+	approvalQueue              []approval.Request
+	showDetails                bool
+	showHelp                   bool
+	busy                       bool
+	recovering                 bool
+	planning                   bool
+	autoApproveFileMutations   bool
+	approvalPolicy             string
+	autoApproveSafeCommands    bool
+	autoApproveCommandCount    int
+	autoApproveCommandProfiles []string
+	autoDetectCommandProfiles  bool
+	verbose                    bool
+	compactToolActivity        bool
+	notificationsEnabled       bool
+	notifier                   func(context.Context, string, string) error
+	started                    time.Time
+	turnFailed                 bool
+	turnCancelled              bool
+	historyCache               []agentic.Message
+	theme                      theme
 }
 
 type streamReadyMsg struct {
@@ -240,9 +244,12 @@ func New(opts Options) *Model {
 		activityExpanded:  make(map[string]bool), activityCursor: -1,
 		planning: opts.Planning, autoApproveFileMutations: opts.AutoApproveFileMutations,
 		approvalPolicy: opts.ApprovalPolicy, autoApproveSafeCommands: opts.AutoApproveSafeCommands,
-		autoApproveCommandCount: opts.AutoApproveCommandCount, verbose: opts.Verbose,
-		compactToolActivity:  opts.CompactToolActivity,
-		notificationsEnabled: opts.NotificationsEnabled, notifier: sender,
+		autoApproveCommandCount:    opts.AutoApproveCommandCount,
+		autoApproveCommandProfiles: append([]string(nil), opts.AutoApproveCommandProfiles...),
+		autoDetectCommandProfiles:  opts.AutoDetectCommandProfiles,
+		verbose:                    opts.Verbose,
+		compactToolActivity:        opts.CompactToolActivity,
+		notificationsEnabled:       opts.NotificationsEnabled, notifier: sender,
 		theme: uiTheme,
 	}
 
