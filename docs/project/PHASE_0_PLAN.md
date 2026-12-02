@@ -8,8 +8,8 @@ Issue IDs below are stable local identifiers. They are not GitHub issue numbers 
 
 | ID | Task | Priority | Size | Area | Status in this audit |
 |---|---|---:|---:|---|---|
-| P0-00 | Establish GitHub Project and tracking infrastructure | P0 | M | architecture/docs | Bootstrap prepared; local `gh` execution and Project UI verification outstanding |
-| P0-01 | Existing repository and test baseline | P1 | M | architecture/testing | Snapshot inventory and selective live-main checks completed; local worktree and pinned-toolchain checks outstanding |
+| P0-00 | Establish GitHub Project and tracking infrastructure | P0 | M | architecture/docs | Feature branch published; local `gh` bootstrap and Project UI verification outstanding |
+| P0-01 | Existing repository and test baseline | P1 | M | architecture/testing | Live `main` and local branch/remote/clean status verified; pinned-toolchain checks outstanding |
 | P0-02 | Go engine architecture audit | P1 | L | backend/agent | Draft source audit completed; local diff and runtime validation outstanding |
 | P0-03 | Session, persistence and permission audit | P1 | L | backend/security | Draft source audit completed; local diff and runtime validation outstanding |
 | P0-04 | Stitch design and workflow mapping | P1 | M | frontend/docs | Mapped all ten supplied screens; owner review outstanding |
@@ -62,7 +62,7 @@ graph TD
 
 ### P0-00 — Establish tracking infrastructure
 
-- Confirm local `origin` resolves to `Ubpat16/Coder` and default branch is `main` (remote metadata observed during this audit; still verify local origin before remote writes).
+- Confirm at least one local Git remote resolves to `Ubpat16/Coder` and the repository default branch is `main`. The owner verified the remote named `Coder`; the bootstrap must not assume a remote named `origin`.
 - Reuse an existing `Coder IDE — Development Tracker` project if present; otherwise create it under the correct owner.
 - Configure Status, Phase, Priority, Size and Platform fields without duplicating built-in fields.
 - Create Development Board, Roadmap, Phase 0, Blockers, My Work and Backlog views.
@@ -70,7 +70,7 @@ graph TD
 - Create parent and child Phase 0 issues, add all to the project and represent dependencies.
 - Verify project URL, fields, views, labels and issue numbers; record them in this document and `STATUS.md`.
 
-**Risk:** The connected integration can read `Ubpat16/Coder` but its branch-creation request was rejected with HTTP 403, and it does not expose Project V2 administration. Use the local authenticated GitHub CLI bootstrap and finish saved-view configuration through the GitHub UI.
+**Risk:** The feature branch is published, but remote tracking resources are not. Use the local authenticated GitHub CLI bootstrap and finish saved-view configuration through the GitHub UI.
 
 ### P0-01 — Repository and test baseline
 
