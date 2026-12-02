@@ -8,13 +8,15 @@
 - **Module / Go toolchain:** `github.com/ubpat16/coder`; `go 1.26.0`, `toolchain go1.27.4`
 - **Audit provenance:** current `main` metadata plus selective live source reads, supplemented by the 2026-11-28 source archive for full tree inventory. The archive has no Git metadata. The owner confirmed the local worktree was clean on `phase-0/architecture-audit` at `1cfb5d3` before follow-up commits were added to the remote branch; this environment cannot inspect later local divergence.
 - **Draft review PR:** [#1 — Phase 0: Architecture audit and project baseline](https://github.com/Ubpat16/Coder/pull/1); open against `main`, not merged.
-- **GitHub Project:** not created or verified. The feature branch is published and tracks remote `Coder/phase-0/architecture-audit`; Project V2 resources and saved views are still pending.
+- **GitHub Project:** [Coder IDE — Development Tracker](https://github.com/users/Ubpat16/projects/2) (Project #2; created and linked by the local bootstrap).
+- **GitHub issues:** parent [#2](https://github.com/Ubpat16/Coder/issues/2); P0-00..P0-09 are [#3](https://github.com/Ubpat16/Coder/issues/3), [#4](https://github.com/Ubpat16/Coder/issues/4), [#5](https://github.com/Ubpat16/Coder/issues/5), [#6](https://github.com/Ubpat16/Coder/issues/6), [#7](https://github.com/Ubpat16/Coder/issues/7), [#8](https://github.com/Ubpat16/Coder/issues/8), [#9](https://github.com/Ubpat16/Coder/issues/9), [#10](https://github.com/Ubpat16/Coder/issues/10), [#11](https://github.com/Ubpat16/Coder/issues/11) and [#12](https://github.com/Ubpat16/Coder/issues/12).
+- **Tracking verification:** the owner-reported bootstrap completed without errors, creating/reusing the 21 classification labels, reusing built-in Status, creating Phase/Priority/Size/Platform, and creating the parent plus ten child issues. Saved views, field option values and issue dependency relationships still require UI/CLI verification.
 
 ## Active work
 
 - Phase 0 is a documentation-only overlay for `phase-0/architecture-audit`; no production Go, Rust or frontend source is changed.
 - The live repository's `.github/workflows/ci.yml` runs an Ubuntu/macOS matrix with Go 1.27.4, `go mod tidy`, `go test ./...`, `go vet ./...` and `go build ./`.
-- GitHub issue definitions, issue/PR templates and an idempotent local GitHub CLI bootstrap script are prepared. They have not created remote resources.
+- GitHub issue definitions, issue/PR templates and the idempotent bootstrap script are published. The bootstrap has created Project #2, fields, labels and issues #2–#12; saved views and relationship/field verification remain outstanding.
 
 ## Audit findings
 
@@ -36,9 +38,9 @@
 
 ## Remaining Phase 0 blockers
 
-1. Fast-forward the local worktree from `Coder/phase-0/architecture-audit` so it includes the latest bootstrap-script and documentation corrections.
+1. Verify Project #2 field options, item membership, parent/child and blocker relationships; create and verify all six agreed saved views.
 2. Run the pinned Go 1.27.4 baseline in the local worktree; record tests, vet and build separately.
-3. Run the GitHub CLI bootstrap in dry-run mode, confirm `gh auth status` and the `project` scope, then create/verify Project resources and saved views.
+3. Retrieve and diagnose the PR CI failure if logs become available; do not infer the cause from the failed status alone.
 4. Complete owner review of proposed ADRs and open architecture questions; Phase 0 must not be marked complete before these gates.
 
 ## Session log
