@@ -19,11 +19,12 @@ Do not maintain a second task backlog in Markdown. `PHASE_0_PLAN.md` is the init
 - Repository: [`Ubpat16/Coder`](https://github.com/Ubpat16/Coder)
 - Default branch observed during this audit: `main`
 - Audited remote head: `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`)
+- Phase 0 branch: `phase-0/architecture-audit` (published; not merged).
 - Project URL: pending creation or discovery; no remote project is claimed as created.
 - Tracking setup: see [`GITHUB_SETUP.md`](GITHUB_SETUP.md).
 - Phase 0 issue definitions: [`issues/`](issues/); these are source templates until remote issues are created and verified.
 
-The connected GitHub integration can read the repository, but a branch-creation attempt was rejected with HTTP 403 (`Resource not accessible by integration`). Project V2 administration is not available through that integration. No remote branch, project, labels or issues have been created by this audit. Use the local GitHub CLI bootstrap after applying the patch to the intended worktree and confirming the required scopes.
+The Phase 0 branch has been pushed to GitHub, but has not been merged into `main`. The Project, custom fields, labels, parent/child issues and saved views remain pending. Use the local GitHub CLI bootstrap from the published branch after syncing the worktree and confirming the required scopes.
 
 ## Project workflow
 
