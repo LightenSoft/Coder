@@ -7,7 +7,10 @@
 - Observed main head: `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`)
 - Phase 0 branch: `phase-0/architecture-audit` was pushed successfully by the repository owner and tracks the `Coder/phase-0/architecture-audit` remote branch.
 - Local verification: the owner confirmed the worktree was clean on that branch at commit `1cfb5d3` before the follow-up bootstrap correction commits. This environment cannot inspect the Mac worktree directly; fast-forward it before running the latest script.
-- Tracking resources: the GitHub Project, custom fields, labels, parent/child issues and saved views have not yet been created or verified.
+- Project created: [Coder IDE — Development Tracker, Project #2](https://github.com/users/Ubpat16/projects/2).
+- Parent issue: [#2](https://github.com/Ubpat16/Coder/issues/2). Child issues: P0-00..P0-09 are #3 through #12 respectively.
+- Bootstrap output confirmed creation/reuse of the Phase, Priority, Size and Platform fields, with the built-in Status field reused; 21 labels were created. The script completed its post-write field/item/issue verification commands.
+- Manual verification remains: inspect custom field option values, issue membership and parent/child/blocker relationships, then create/verify the six saved views.
 
 ## Prerequisites
 
@@ -40,6 +43,13 @@ bash scripts/phase0-github-bootstrap.sh
 ```
 
 The script is designed to be rerunnable: it reuses a Project with the exact title, exact-title issues and existing labels; it only creates missing fields/labels and adds missing blocker relationships. It validates that a configured Git remote points to the expected repository, then queries that repository explicitly through `gh`. It never assigns users, closes issues or changes production code. Existing field options are not overwritten.
+
+## Created remote resources
+
+- Project #2: [Coder IDE — Development Tracker](https://github.com/users/Ubpat16/projects/2).
+- Parent issue [#2](https://github.com/Ubpat16/Coder/issues/2).
+- P0-00..P0-09: issues [#3–#12](https://github.com/Ubpat16/Coder/issues/3).
+- The owner-reported bootstrap completed successfully and executed its final read-back checks for project fields, project items and issue listing. The GitHub connector available in this session cannot read Projects V2 items directly, so visual verification remains an owner-side check.
 
 ## What the script configures
 
