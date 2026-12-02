@@ -4,6 +4,7 @@
 set -Eeuo pipefail
 
 PROJECT_TITLE="Coder IDE — Development Tracker"
+EXPECTED_REPO="Ubpat16/Coder"
 DRY_RUN="${DRY_RUN:-0}"
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
   echo "ERROR: run this script from inside the Coder Git repository." >&2
@@ -70,7 +71,6 @@ REPO_JSON="$(gh repo view "$EXPECTED_REPO" --json nameWithOwner,defaultBranchRef
 REPO="$(printf '%s' "$REPO_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nameWithOwner"])')"
 OWNER="${REPO%%/*}"
 REPO_NAME="${REPO#*/}"
-EXPECTED_REPO="Ubpat16/Coder"
 if [[ "$REPO" != "$EXPECTED_REPO" ]]; then
   echo "ERROR: resolved repository is '$REPO', expected '$EXPECTED_REPO'. Refusing to create tracking resources in the wrong repository." >&2
   exit 1
