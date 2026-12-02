@@ -44,3 +44,10 @@ Append one concise entry for each meaningful session. Keep task-level state in G
 - **Architecture refresh:** live `internal/app/app.go`, `internal/agent/engine.go`, `internal/session/store.go` and related core files were selectively fetched. The CLI still composes the runtime and launches Bubble Tea; the agent is bound to a workspace/store; no headless sidecar or desktop IPC exists.
 - **Access limitation:** the local worktree on the user's Mac is not mounted in this environment. Its current branch/status and local changes are unverified. The previous archive remains useful for full file inventory but is not treated as the current Git HEAD.
 - **CI limitation:** the available commit workflow-run endpoint returned no PR-triggered runs for this push SHA; current push-run status could not be verified, so no current CI result is asserted.
+
+## 2026-12-02 — Branch publication and bootstrap correction
+
+- **Remote branch:** the owner confirmed the local worktree was clean on `phase-0/architecture-audit` at `1cfb5d3`, using the remote name `Coder` for `https://github.com/Ubpat16/Coder.git`. The branch was pushed successfully and remains separate from `main`.
+- **Review finding:** the initial GitHub bootstrap incorrectly required a remote named `origin`. The script now identifies the expected repository by remote URL, accepts HTTPS or SSH remotes, and passes `Ubpat16/Coder` explicitly to `gh repo view`.
+- **Documentation:** updated the setup guide, apply/sync guide, project status, Phase 0 plan and source audit to reflect the published branch and actual remote name.
+- **Still outstanding:** sync the follow-up remote commits into the local worktree, validate the updated bootstrap in dry-run mode, run the pinned Go 1.27.4 baseline, create/verify GitHub tracking resources and obtain owner review of the proposed architecture.
