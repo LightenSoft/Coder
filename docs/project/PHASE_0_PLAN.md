@@ -8,16 +8,22 @@ Issue IDs below are stable local identifiers. They are not GitHub issue numbers 
 
 | ID | Task | Priority | Size | Area | Status in this audit |
 |---|---|---:|---:|---|---|
-| P0-00 | Establish GitHub Project and tracking infrastructure | P0 | M | architecture/docs | Feature branch published; local `gh` bootstrap and Project UI verification outstanding |
-| P0-01 | Existing repository and test baseline | P1 | M | architecture/testing | Live `main` and local branch/remote/clean status verified; pinned-toolchain checks outstanding |
-| P0-02 | Go engine architecture audit | P1 | L | backend/agent | Draft source audit completed; local diff and runtime validation outstanding |
-| P0-03 | Session, persistence and permission audit | P1 | L | backend/security | Draft source audit completed; local diff and runtime validation outstanding |
-| P0-04 | Stitch design and workflow mapping | P1 | M | frontend/docs | Mapped all ten supplied screens; owner review outstanding |
-| P0-05 | Desktop architecture and process design | P1 | L | desktop/architecture | Proposed design documented; owner review pending |
-| P0-06 | IPC protocol and engine lifecycle design | P1 | L | backend/desktop | Draft contract documented; implementation/validation pending |
-| P0-07 | LSP, DAP, terminal and Git assessment | P1 | L | editor/terminal/debugger | Research and source assessment documented; prototype validation pending |
-| P0-08 | Security and cross-platform assessment | P1 | L | security/desktop | Risks documented; platform matrix testing pending |
+| P0-00 | [#3 — Establish GitHub Project and tracking infrastructure](https://github.com/Ubpat16/Coder/issues/3) | P0 | M | architecture/docs | Project #2, fields, labels, parent/child issues created; views and relationship verification outstanding |
+| P0-01 | [#4 — Existing repository and test baseline](https://github.com/Ubpat16/Coder/issues/4) | P1 | M | architecture/testing | Live `main` and local branch/remote/clean status verified; pinned-toolchain checks outstanding |
+| P0-02 | [#5 — Go engine architecture audit](https://github.com/Ubpat16/Coder/issues/5) | P1 | L | backend/agent | Draft source audit completed; local diff and runtime validation outstanding |
+| P0-03 | [#6 — Session, persistence and permission audit](https://github.com/Ubpat16/Coder/issues/6) | P1 | L | backend/security | Draft source audit completed; local diff and runtime validation outstanding |
+| P0-04 | [#7 — Stitch design and workflow mapping](https://github.com/Ubpat16/Coder/issues/7) | P1 | M | frontend/docs | Mapped all ten supplied screens; owner review outstanding |
+| P0-05 | [#8 — Desktop architecture and process design](https://github.com/Ubpat16/Coder/issues/8) | P1 | L | desktop/architecture | Proposed design documented; owner review pending |
+| P0-06 | [#9 — IPC protocol and engine lifecycle design](https://github.com/Ubpat16/Coder/issues/9) | P1 | L | backend/desktop | Draft contract documented; implementation/validation pending |
+| P0-07 | [#10 — LSP, DAP, terminal and Git assessment](https://github.com/Ubpat16/Coder/issues/10) | P1 | L | editor/terminal/debugger | Research and source assessment documented; prototype validation pending |
+| P0-08 | [#11 — Security and cross-platform assessment](https://github.com/Ubpat16/Coder/issues/11) | P1 | L | security/desktop | Risks documented; platform matrix testing pending |
 | P0-09 | Architecture docs and implementation roadmap | P1 | L | architecture/docs | Draft docs and roadmap produced; owner review pending |
+
+## Published GitHub tracking
+
+- Project: [Coder IDE — Development Tracker #2](https://github.com/users/Ubpat16/projects/2).
+- Parent issue: [#2](https://github.com/Ubpat16/Coder/issues/2).
+- Child issues: P0-00 through P0-09 are GitHub issues #3 through #12 in the same order as the table.
 
 ## Dependency graph
 
