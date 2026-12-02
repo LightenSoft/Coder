@@ -2,12 +2,12 @@
 
 - **Last updated:** 2026-12-02
 - **Current phase:** Phase 0 — Architecture Audit and Project Baseline
-- **Overall state:** In progress; audit documentation and branch-ready tracking setup are prepared, but remote Project/issues and live local verification remain outstanding.
+- **Overall state:** In progress; Phase 0 documentation is published on its feature branch. GitHub Project setup, pinned-toolchain baseline and owner architecture review remain outstanding.
 - **Repository:** [`Ubpat16/Coder`](https://github.com/Ubpat16/Coder)
 - **Default branch / observed remote head:** `main` / `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`)
 - **Module / Go toolchain:** `github.com/ubpat16/coder`; `go 1.26.0`, `toolchain go1.27.4`
-- **Audit provenance:** current `main` metadata plus selective live source reads, supplemented by the 2026-11-28 source archive for full tree inventory. The archive has no Git metadata. The user's local branch/worktree cleanliness has not been inspected from this environment.
-- **GitHub Project:** not created or verified. The integration can read the repository, but GitHub rejected its branch-creation request with HTTP 403; Projects V2 administration is not exposed.
+- **Audit provenance:** current `main` metadata plus selective live source reads, supplemented by the 2026-11-28 source archive for full tree inventory. The archive has no Git metadata. The owner confirmed the local worktree was clean on `phase-0/architecture-audit` at `1cfb5d3` before follow-up commits were added to the remote branch; this environment cannot inspect later local divergence.
+- **GitHub Project:** not created or verified. The feature branch is published and tracks remote `Coder/phase-0/architecture-audit`; Project V2 resources and saved views are still pending.
 
 ## Active work
 
@@ -35,9 +35,9 @@
 
 ## Remaining Phase 0 blockers
 
-1. Apply the documentation patch to the local worktree and verify it against the actual checked-out `main` base and the user's uncommitted state.
+1. Fast-forward the local worktree from `Coder/phase-0/architecture-audit` so it includes the latest bootstrap-script and documentation corrections.
 2. Run the pinned Go 1.27.4 baseline in the local worktree; record tests, vet and build separately.
-3. Run the GitHub CLI bootstrap from the intended worktree after confirming `origin`, `gh auth status` and the `project` scope; then configure and verify Project views in GitHub UI.
+3. Run the GitHub CLI bootstrap in dry-run mode, confirm `gh auth status` and the `project` scope, then create/verify Project resources and saved views.
 4. Complete owner review of proposed ADRs and open architecture questions; Phase 0 must not be marked complete before these gates.
 
 ## Session log
