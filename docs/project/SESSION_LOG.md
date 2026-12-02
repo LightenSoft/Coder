@@ -51,3 +51,8 @@ Append one concise entry for each meaningful session. Keep task-level state in G
 - **Review finding:** the initial GitHub bootstrap incorrectly required a remote named `origin`. The script now identifies the expected repository by remote URL, accepts HTTPS or SSH remotes, and passes `Ubpat16/Coder` explicitly to `gh repo view`.
 - **Documentation:** updated the setup guide, apply/sync guide, project status, Phase 0 plan and source audit to reflect the published branch and actual remote name.
 - **Still outstanding:** sync the follow-up remote commits into the local worktree, validate the updated bootstrap in dry-run mode, run the pinned Go 1.27.4 baseline, create/verify GitHub tracking resources and obtain owner review of the proposed architecture.
+
+## 2026-12-02 — Draft pull request opened
+
+- **Review:** opened [PR #1](https://github.com/Ubpat16/Coder/pull/1) from `phase-0/architecture-audit` to `main` as a draft. It contains 42 added files and no deletions; it has not been merged.
+- **Gate:** local toolchain baseline, GitHub Project setup, bootstrap dry-run and owner review of proposed ADRs remain outstanding.
