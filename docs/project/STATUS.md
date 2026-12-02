@@ -33,7 +33,7 @@
 - The existing source archive contains 58 non-test Go files and 57 Go test files across the command and internal packages; these are archive inventory counts, not a fresh count of live `main`.
 - `gofmt -l` found no unformatted Go files in the archived snapshot.
 - The available local Go toolchain in this environment is 1.23.2; `GOTOOLCHAIN=local go test ./...` stops before compilation because the module requires Go 1.26.0. The pinned Go 1.27.4 toolchain could not be downloaded because the environment could not resolve `proxy.golang.org`.
-- PR CI run #17 for commit `7091342344e1ac126d61e3cc846d3e75d4d77068`: Ubuntu job failed and macOS job was cancelled. The GitHub Actions connector returned job metadata, but log download failed with `BlobNotFound`; the cause is unverified. Retrieve the failed log locally with `gh run view 46844773514 --repo Ubpat16/Coder --log-failed` before attributing it to this documentation-only PR.
+- Latest PR CI run #30 (`46851504078`, head `e71a50eb945fdffa1026e5c3af3211322e1164d9`): Ubuntu job failed and macOS job was cancelled. The same run #22 and #30 failed-job log downloads return `log not found`/`BlobNotFound`; failure cause is unverified. Inspect job step metadata with `gh api repos/Ubpat16/Coder/actions/jobs/143357127596` before attributing it to this documentation-only PR.
 - The desktop toolchain is not installed here; no Tauri/Rust project exists yet.
 
 ## Remaining Phase 0 blockers
