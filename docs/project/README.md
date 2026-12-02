@@ -21,11 +21,13 @@ Do not maintain a second task backlog in Markdown. `PHASE_0_PLAN.md` is the init
 - Audited remote head: `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`)
 - Phase 0 branch: `phase-0/architecture-audit` (published; not merged).
 - Draft review: [PR #1](https://github.com/Ubpat16/Coder/pull/1) (open; not merged).
-- Project URL: pending creation or discovery; no remote project is claimed as created.
+- Project: [Coder IDE — Development Tracker](https://github.com/users/Ubpat16/projects/2) (Project #2, created by the local bootstrap).
 - Tracking setup: see [`GITHUB_SETUP.md`](GITHUB_SETUP.md).
-- Phase 0 issue definitions: [`issues/`](issues/); these are source templates until remote issues are created and verified.
+- Phase 0 parent issue: [#2](https://github.com/Ubpat16/Coder/issues/2).
+- Phase 0 child issues: P0-00..P0-09 are GitHub issues [#3–#12](https://github.com/Ubpat16/Coder/issues/3).
+- Local issue definitions: [`issues/`](issues/) retain scope and acceptance criteria; GitHub Issues are the execution ledger.
 
-The Phase 0 branch has been pushed to GitHub, but has not been merged into `main`. The Project, custom fields, labels, parent/child issues and saved views remain pending. Use the local GitHub CLI bootstrap from the published branch after syncing the worktree and confirming the required scopes.
+The Phase 0 branch has been pushed to GitHub, but has not been merged into `main`. The local bootstrap created Project #2, its Phase/Priority/Size/Platform fields, the classification labels, the parent issue and ten child issues. Verify field options, issue relationships and the six saved views in GitHub before marking P0-00 complete.
 
 ## Project workflow
 
