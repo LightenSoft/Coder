@@ -56,3 +56,9 @@ Append one concise entry for each meaningful session. Keep task-level state in G
 
 - **Review:** opened [PR #1](https://github.com/Ubpat16/Coder/pull/1) from `phase-0/architecture-audit` to `main` as a draft. It contains 42 added files and no deletions; it has not been merged.
 - **Gate:** local toolchain baseline, GitHub Project setup, bootstrap dry-run and owner review of proposed ADRs remain outstanding.
+
+## 2026-12-02 — Draft PR CI investigation
+
+- **Workflow:** PR-triggered `ci` run #17 for commit `7091342344e1ac126d61e3cc846d3e75d4d77068` completed with the Ubuntu job failed and macOS job cancelled.
+- **Evidence limitation:** the GitHub Actions connector returned job metadata but the job-log download failed with `BlobNotFound`; the underlying failure is not yet known. Do not attribute it to this docs-only PR without the failed log.
+- **Next:** retrieve the log from the local checkout with `gh run view 46844773514 --repo Ubpat16/Coder --log-failed`, then assess whether the failure is pre-existing or introduced by this branch.
