@@ -32,13 +32,13 @@ bash -n scripts/phase0-github-bootstrap.sh
 
 Review `docs/project/STATUS.md`, `docs/architecture/` and `docs/project/issues/`. New files are committed on the feature branch; no patch reapplication is needed.
 
-## 4. Establish GitHub tracking
+## 3. Establish GitHub tracking
 
 Follow [`GITHUB_SETUP.md`](GITHUB_SETUP.md). Start with the script's `DRY_RUN=1` mode. The script requires a configured Git remote URL pointing to `Ubpat16/Coder`, queries that repository explicitly through `gh`, and requires GitHub CLI v2.94.0 or later, repository write access, the `project` OAuth scope and Python 3. Execute write mode only after reviewing the dry run.
 
 Saved Project views still require GitHub UI inspection/configuration. The script does not claim these are created automatically.
 
-## 5. Record the local test baseline
+## 4. Record the local test baseline
 
 The repo's live CI matrix uses Go 1.27.4 on Ubuntu and macOS. From the local worktree run:
 
@@ -52,6 +52,6 @@ go build ./
 
 Record the actual outputs in `SESSION_LOG.md` and update `STATUS.md`. A command that could not start because a toolchain or dependency is unavailable is a blocker, not a passing test and not an application test failure.
 
-## 6. Do not begin Phase 1 yet
+## 5. Do not begin Phase 1 yet
 
 Phase 0 remains open until the local baseline is recorded, GitHub tracking and views are verified, and the proposed architecture decisions have been reviewed by the project owner. The Phase 1 backlog is draft-only.
