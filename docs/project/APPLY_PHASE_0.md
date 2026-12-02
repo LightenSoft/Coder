@@ -1,45 +1,40 @@
-# Apply the Phase 0 Worktree Overlay
+# Validate and Synchronize the Phase 0 Worktree
 
-This is a documentation, issue-template and project-bootstrap overlay. It does not modify Go production code, tests, the existing CI workflow, or the Tauri/React application (which has not been started).
+The Phase 0 overlay is already committed and published on `phase-0/architecture-audit`. It adds project/architecture documentation, issue/PR templates and a GitHub CLI bootstrap script. It does not modify Go production code, tests, the existing CI workflow or a desktop application.
 
-## 1. Confirm the target worktree
+## 1. Confirm and synchronize the target worktree
 
-Run from the worktree created for this phase:
+Run from the Phase 0 worktree:
 
 ```bash
 git rev-parse --show-toplevel
 git branch --show-current
 git status --short --branch
-git remote get-url origin
+git remote -v
+git fetch Coder
+git status -sb
 ```
 
-Expected branch: `phase-0/architecture-audit`. Expected origin: `Ubpat16/Coder`. Confirm the worktree is clean before applying. If it contains changes, inspect and preserve them; do not reset or clean the worktree.
-
-## 2. Check and apply the patch
-
-Download `coder-ide-phase0.patch` to a location outside the repository, then run:
+Expected branch: `phase-0/architecture-audit`. The owner-confirmed remote name is `Coder`, pointing to `https://github.com/Ubpat16/Coder.git`. The assistant has added follow-up corrections to the same remote branch after the initial push. If the worktree is clean and behind, fast-forward it:
 
 ```bash
-git apply --check /path/to/coder-ide-phase0.patch
-git apply /path/to/coder-ide-phase0.patch
+git pull --ff-only Coder phase-0/architecture-audit
 ```
 
-The patch is intended to add only new Phase 0 documents, ADRs, GitHub issue/PR templates, an implementation brief and the GitHub CLI bootstrap script. It must not overwrite `.github/workflows/ci.yml` or existing application source files.
+Do not reset, clean or overwrite local changes. If the worktree is not clean, inspect and preserve them before synchronizing.
 
-## 3. Inspect before committing
+## 2. Validate the published overlay
 
 ```bash
-git status --short
-git diff --stat
-git diff --check
+git diff --check Coder/main...HEAD
 bash -n scripts/phase0-github-bootstrap.sh
 ```
 
-New files are untracked until added to Git, so `git diff` alone will not show their contents. Open `docs/project/STATUS.md`, `docs/architecture/` and `docs/project/issues/` before staging. Do not commit or push until the architecture and generated remote setup are reviewed.
+Review `docs/project/STATUS.md`, `docs/architecture/` and `docs/project/issues/`. New files are committed on the feature branch; no patch reapplication is needed.
 
 ## 4. Establish GitHub tracking
 
-Follow [`GITHUB_SETUP.md`](GITHUB_SETUP.md). Start with the script's `DRY_RUN=1` mode. The script refuses to operate unless `gh repo view` resolves to `Ubpat16/Coder`; it requires GitHub CLI v2.94.0 or later, repo write access, the `project` OAuth scope and Python 3. Execute the write mode only after reviewing the dry run.
+Follow [`GITHUB_SETUP.md`](GITHUB_SETUP.md). Start with the script's `DRY_RUN=1` mode. The script requires a configured Git remote URL pointing to `Ubpat16/Coder`, queries that repository explicitly through `gh`, and requires GitHub CLI v2.94.0 or later, repository write access, the `project` OAuth scope and Python 3. Execute write mode only after reviewing the dry run.
 
 Saved Project views still require GitHub UI inspection/configuration. The script does not claim these are created automatically.
 
