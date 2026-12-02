@@ -2,7 +2,7 @@
 
 ## Audit provenance and confidence
 
-Audit anchor: live GitHub repository `Ubpat16/Coder`, default branch `main`, observed head `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`). Live `README.md`, `go.mod`, `.github/workflows/ci.yml`, `docs/ARCHITECTURE.md` and selected runtime files (`internal/app/app.go`, `internal/agent/engine.go`, `internal/session/store.go`, approval, command-safety and tool packages) were fetched from that head. The Library snapshot `coder-full-project-2026-11-28.zip` supplements the live reads for the full tree/package/test inventory; it predates the current head and has no `.git` metadata. Exact line ranges and source counts below refer to that archive unless explicitly stated otherwise. The user's local worktree/branch/status is not accessible from this environment and has not been verified.
+Audit anchor: live GitHub repository `Ubpat16/Coder`, default branch `main`, observed head `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`). Live `README.md`, `go.mod`, `.github/workflows/ci.yml`, `docs/ARCHITECTURE.md` and selected runtime files (`internal/app/app.go`, `internal/agent/engine.go`, `internal/session/store.go`, approval, command-safety and tool packages) were fetched from that head. The Library snapshot `coder-full-project-2026-11-28.zip` supplements the live reads for the full tree/package/test inventory; it predates the current head and has no `.git` metadata. Exact line ranges and source counts below refer to that archive unless explicitly stated otherwise. On 2026-12-02 the owner confirmed that the local `Coder-phase-0` worktree was clean on branch `phase-0/architecture-audit` at `1cfb5d3`, with a remote named `Coder` pointing to `https://github.com/Ubpat16/Coder.git`; that branch was pushed successfully. Follow-up corrections were then committed to the remote branch, so the local checkout must be fast-forwarded before running the updated bootstrap. The Mac worktree itself is not mounted in this environment.
 
 The 2026-11-28 archive root has `cmd/`, `internal/`, `configs/`, `docs/`, `README.md`, `Makefile`, `go.mod` and `go.sum`; it predates the current repository CI workflow. Live `main` contains `.github/workflows/ci.yml`, but no `desktop/`, `src-tauri/` or frontend application was found in the audited repository tree/snapshot.
 
@@ -88,7 +88,7 @@ A material portability blocker: the archived `internal/tools/registry.go` descri
 | `go version` | Tried downloading Go 1.27.4; failed resolving `proxy.golang.org` | Pinned toolchain could not be installed in this environment. |
 | `GOTOOLCHAIN=local go version` | `go1.23.2` | Available local toolchain is below module requirement. |
 | `GOTOOLCHAIN=local go test ./...` | Refused: module requires Go >=1.26.0 | Tests did not compile or execute; this is an environment blocker, not a test failure/pass. |
-| `git status --short --branch` | Not available against the user's local worktree | The archived ZIP has no `.git`, and the local Mac worktree is not mounted here; local branch/origin/changes must be checked by the owner. |
+| `git status --short --branch` | Owner-confirmed clean at `1cfb5d3` on `phase-0/architecture-audit` | The owner also confirmed remote `Coder` points to `Ubpat16/Coder` and the branch push succeeded. Follow-up remote commits require a local fast-forward before bootstrap execution. |
 | `rustc`, `cargo`, `gh` | Not installed in this audit environment | Rust/desktop build and local GitHub CLI bootstrap were not run here. The user can run the bootstrap in the local worktree. |
 | Node | v22.16.0 | Available, but no frontend project exists in the archive to install/build. |
 
@@ -96,7 +96,7 @@ The audit did not apply any production or test source patch. Reconcile the user'
 
 ## Open questions
 
-- Confirm the local worktree's `origin`, branch, clean/dirty state and whether it is based on `f580005a5705ef15cf4b8421d6ce39f3e65a003f` or a newer commit.
+- Fast-forward the local worktree from `Coder/phase-0/architecture-audit` to include follow-up bootstrap/documentation corrections, then confirm it remains clean. The branch is based on the audited `main` head `f580005a5705ef15cf4b8421d6ce39f3e65a003f`.
 - Run pinned Go 1.27.4 tests/vet/build against the actual local worktree; Go 1.23.2 here cannot compile this module.
 - Which OS versions and architectures will be in the first supported matrix, especially the minimum Windows and Linux baselines?
 - Confirm the proposed one-Go-engine-process-per-open-workspace model in ADR-004 after a process-lifecycle prototype.
