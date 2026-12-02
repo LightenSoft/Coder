@@ -20,6 +20,7 @@ Do not maintain a second task backlog in Markdown. `PHASE_0_PLAN.md` is the init
 - Default branch observed during this audit: `main`
 - Audited remote head: `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`)
 - Phase 0 branch: `phase-0/architecture-audit` (published; not merged).
+- Draft review: [PR #1](https://github.com/Ubpat16/Coder/pull/1) (open; not merged).
 - Project URL: pending creation or discovery; no remote project is claimed as created.
 - Tracking setup: see [`GITHUB_SETUP.md`](GITHUB_SETUP.md).
 - Phase 0 issue definitions: [`issues/`](issues/); these are source templates until remote issues are created and verified.
