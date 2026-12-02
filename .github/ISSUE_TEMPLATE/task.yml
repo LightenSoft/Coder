@@ -1,0 +1,74 @@
+name: Engineering task
+description: A scoped engineering task with verifiable acceptance criteria.
+title: ""
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for features, research, architecture and engineering chores. Keep task state in the GitHub Project.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What outcome is needed and why?
+      placeholder: Describe the user or engineering outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context and verified baseline
+      description: Link relevant code, architecture documents, prior issues and evidence. Separate facts from assumptions.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: State what is included and what is explicitly out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Write independently verifiable outcomes as checkboxes.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies and blockers
+      description: Link issues that must complete first. Explain any external dependency.
+  - type: textarea
+    id: testing
+    attributes:
+      label: Testing and evidence
+      description: Required unit, integration, end-to-end, platform and manual verification.
+    validations:
+      required: true
+  - type: textarea
+    id: documentation
+    attributes:
+      label: Documentation impact
+      description: List docs/ADRs/API/protocol references to update, or state none.
+  - type: textarea
+    id: risks
+    attributes:
+      label: Risks and open questions
+      description: Security, compatibility, migration, performance or unresolved decisions.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform scope (initial triage)
+      options:
+        - Cross-platform
+        - macOS
+        - Windows
+        - Linux
+        - N/A
+    validations:
+      required: true

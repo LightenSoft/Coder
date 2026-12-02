@@ -1,0 +1,46 @@
+# Engineering Session Log
+
+Append one concise entry for each meaningful session. Keep task-level state in GitHub Issues.
+
+## 2026-12-02 — Phase 0 source audit and architecture baseline
+
+- **Scope:** inspect saved Phase 0 prompt, Coder source snapshot and Stitch TUI archive; prepare project/architecture documentation.
+- **Source:** Library archive `coder-full-project-2026-11-28.zip`; module `github.com/ubpat16/coder`; ZIP has no `.git` directory.
+- **Findings:** current product is a Go CLI/TUI; `internal/app.Run` owns runtime composition and starts Bubble Tea; `internal/agent.Engine` is not yet a standalone sidecar service; agent command execution invokes `/bin/bash -lc`; existing session transcripts, Agentic durable journal, planning sidecars and SQLite usage store are distinct persistence surfaces.
+- **Design outputs:** current/proposed system architecture, draft JSON-RPC sidecar protocol, Rust/React service boundaries, LSP/DAP and PTY assessment, security model, Stitch screen mapping and Phase 1–7 roadmap.
+- **Checks:** `gofmt -l` returned no paths. `GOTOOLCHAIN=local go test ./...` did not run because Go 1.23.2 is below module requirement 1.26.0. Default `go version` attempted pinned Go 1.27.4 download but network DNS to proxy.golang.org failed. `git status` unavailable because archive contains no `.git`. `gh`, `rustc` and `cargo` are absent in the audit environment; Node 22.16.0 is present.
+- **Remote tracking:** GitHub connector identity is `Ubpat16`, but its repository listing did not include the Coder repository and direct lookup returned 404. Projects V2 administration was unavailable through the connector. No GitHub project/labels/issues were created.
+- **Next:** apply the documentation/patch in the real checkout, run local GitHub bootstrap with `gh` and project scope, verify the live Go toolchain and current source (including the later file-mutation prompt-test patch), then review proposed ADRs.
+
+## 2026-12-02 — Phase 0 tracking artifacts finalized
+
+- **Scope:** implement local tracking specification and prepare the GitHub bootstrap for the live checkout.
+- **Changes:** added parent/P0-00..P0-09 issue definitions, task/bug/PR templates, and `scripts/phase0-github-bootstrap.sh`; corrected GitHub Issue Form YAML indentation; expanded GitHub setup instructions with safe dry-run and manual UI verification.
+- **Verification:** issue form YAML parsed successfully; `bash -n` passed; GitHub CLI execution not possible here because `gh` is not installed and the connected integration cannot see the target repository.
+- **State:** local Phase 0 artifacts are ready for application; P0-00 remains blocked pending remote repository access and Project UI verification.
+
+
+## 2026-12-02 — Phase 0 implementation package prepared
+
+- **Scope:** Execute the saved Phase 0 prompt against the latest available Coder source snapshot and supplied Stitch archive.
+- **Source:** `coder-full-project-2026-11-28.zip`; module `github.com/ubpat16/coder`; no `.git` metadata. The saved prompt was copied verbatim to `prompts/PHASE_0_IMPLEMENTATION_BRIEF.md`.
+- **Work:** Produced the project tracking docs, phase roadmap, parent/child issue definitions, GitHub issue/PR templates, architecture audit, proposed ADRs, Stitch screen mapping and GitHub CLI bootstrap script.
+- **Verification:** Bash syntax and issue form YAML validated; Go formatting scan returned no unformatted paths. Go tests could not execute because the available Go 1.23.2 is below the module's Go 1.26.0 requirement; downloading the pinned 1.27.4 toolchain failed due DNS.
+- **Remote status:** No project, label or issue was created. The connected GitHub account could not access `Ubpat16/coder` (repository lookup returned 404), Projects V2 administration is unavailable through the connector, and `gh` is absent in this environment.
+- **Not done:** Live branch/HEAD/working-tree verification, real GitHub bootstrap, Project saved-view configuration, auto-add workflow verification and owner acceptance.
+- **Next:** Apply the additive overlay to the actual local checkout after reviewing existing files; run the bootstrap script there after confirming `origin` and granting the `project` scope; rerun tests with the pinned toolchain.
+
+- **Phase 1 backlog preparation:** Added `docs/project/PHASE_1_DRAFT_BACKLOG.md` with nine independently reviewable draft tasks, dependencies, acceptance criteria, test evidence and risks. These are explicitly not GitHub issues and remain gated on Phase 0 owner approval.
+
+- **Packaging and final local verification:** Created a 40-file additive ZIP overlay and Git patch. The patch passed `git apply --check` and apply against a fresh extraction of the exact source ZIP; all 40 additions were untracked new files and no tracked source file changed. GitHub issue form YAML, Bash syntax, relative Markdown links and mocked bootstrap dry-run passed. The real GitHub bootstrap was not executed.
+- **Final test baseline:** `GOTOOLCHAIN=local go test ./...` exited 1 before compilation because available Go 1.23.2 is below `go 1.26.0` in `go.mod`; the project also pins toolchain `go1.27.4`. `gofmt -l` found no unformatted source files.
+
+
+## 2026-12-02 — Live repository verification and correction
+
+- **Repository:** `https://github.com/Ubpat16/Coder`; default branch `main`; observed head `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`).
+- **Correction to earlier entries:** the earlier statement that the connected GitHub account could not see the repository was caused by using the wrong repository reference. The connected integration can read repository metadata and files. It still rejects branch creation with HTTP 403 (`Resource not accessible by integration`), and Project V2 administration is not exposed. No remote writes have succeeded.
+- **Current live source facts verified:** module `github.com/ubpat16/coder`; `go 1.26.0`, pinned toolchain `go1.27.4`; README lists macOS/Linux and Bash as requirements; `.github/workflows/ci.yml` tests Ubuntu and macOS with Go 1.27.4 (`go mod tidy`, tests, vet, build).
+- **Architecture refresh:** live `internal/app/app.go`, `internal/agent/engine.go`, `internal/session/store.go` and related core files were selectively fetched. The CLI still composes the runtime and launches Bubble Tea; the agent is bound to a workspace/store; no headless sidecar or desktop IPC exists.
+- **Access limitation:** the local worktree on the user's Mac is not mounted in this environment. Its current branch/status and local changes are unverified. The previous archive remains useful for full file inventory but is not treated as the current Git HEAD.
+- **CI limitation:** the available commit workflow-run endpoint returned no PR-triggered runs for this push SHA; current push-run status could not be verified, so no current CI result is asserted.
