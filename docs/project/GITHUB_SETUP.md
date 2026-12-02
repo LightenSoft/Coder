@@ -5,13 +5,13 @@
 - Repository: [`Ubpat16/Coder`](https://github.com/Ubpat16/Coder)
 - Default branch: `main`
 - Observed main head: `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`)
-- GitHub integration: repository metadata and file reads work; branch creation was rejected with HTTP 403 (`Resource not accessible by integration`). Project V2 administration is not available through that integration.
-- Remote effects: no branch, project, labels, issues or project fields were created by this audit.
-- Local state: the worktree on the user's Mac is not directly inspectable here; verify its branch, origin and status locally before applying or running anything.
+- Phase 0 branch: `phase-0/architecture-audit` was pushed successfully by the repository owner and tracks the `Coder/phase-0/architecture-audit` remote branch.
+- Local verification: the owner confirmed the worktree was clean on that branch at commit `1cfb5d3` before the follow-up bootstrap correction commits. This environment cannot inspect the Mac worktree directly; fast-forward it before running the latest script.
+- Tracking resources: the GitHub Project, custom fields, labels, parent/child issues and saved views have not yet been created or verified.
 
 ## Prerequisites
 
-- Run from the root of the intended Coder worktree with an `origin` remote pointing to `https://github.com/Ubpat16/Coder.git` (SSH is also acceptable).
+- Run from the root of the intended Coder worktree. At least one configured Git remote must point to `https://github.com/Ubpat16/Coder.git` (SSH is also accepted); the bootstrap detects the matching remote by URL and does not require it to be named `origin`.
 - GitHub CLI installed and authenticated with repository write permission.
 - GitHub CLI `project` OAuth scope. Check with `gh auth status`; add it with `gh auth refresh -s project` if missing.
 - GitHub CLI **v2.94.0 or later** for the issue parent/dependency operations used by the bootstrap.
@@ -21,11 +21,12 @@ Never paste tokens into shell commands or project documentation. `gh auth status
 
 ## Bootstrap safely
 
-First inspect the worktree and origin. The script does not modify local application files, but its non-dry-run mode creates remote labels, a Project and issues.
+First inspect the worktree and configured remotes. The script does not modify local application files, but its non-dry-run mode creates remote labels, a Project and issues.
 
 ```bash
 git status --short --branch
-git remote get-url origin
+git remote -v
+gh repo view Ubpat16/Coder
 gh --version
 gh auth status
 bash -n scripts/phase0-github-bootstrap.sh
@@ -38,7 +39,7 @@ Review the dry-run output and confirm it resolves to `Ubpat16/Coder`. Then execu
 bash scripts/phase0-github-bootstrap.sh
 ```
 
-The script is designed to be rerunnable: it reuses a Project with the exact title, exact-title issues and existing labels; it only creates missing fields/labels and adds missing blocker relationships. It never assigns users, closes issues or changes production code. Existing field options are not overwritten.
+The script is designed to be rerunnable: it reuses a Project with the exact title, exact-title issues and existing labels; it only creates missing fields/labels and adds missing blocker relationships. It validates that a configured Git remote points to the expected repository, then queries that repository explicitly through `gh`. It never assigns users, closes issues or changes production code. Existing field options are not overwritten.
 
 ## What the script configures
 
