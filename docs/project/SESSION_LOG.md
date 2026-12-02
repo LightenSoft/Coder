@@ -62,3 +62,11 @@ Append one concise entry for each meaningful session. Keep task-level state in G
 - **Workflow:** PR-triggered `ci` run #17 for commit `7091342344e1ac126d61e3cc846d3e75d4d77068` completed with the Ubuntu job failed and macOS job cancelled.
 - **Evidence limitation:** the GitHub Actions connector returned job metadata but the job-log download failed with `BlobNotFound`; the underlying failure is not yet known. Do not attribute it to this docs-only PR without the failed log.
 - **Next:** retrieve the log from the local checkout with `gh run view 46844773514 --repo Ubpat16/Coder --log-failed`, then assess whether the failure is pre-existing or introduced by this branch.
+
+## 2026-12-02 — GitHub tracking bootstrap completed
+
+- **Project:** created [Coder IDE — Development Tracker, Project #2](https://github.com/users/Ubpat16/projects/2).
+- **Issues:** created parent [#2](https://github.com/Ubpat16/Coder/issues/2) and P0-00..P0-09 as issues #3..#12. The owner-provided terminal output confirms the bootstrap completed its final Project field/item and issue read-back commands.
+- **Labels/fields:** the bootstrap created the requested `area:*`, `type:*` and `needs-triage` labels; it reused the built-in Status field and created Phase, Priority, Size and Platform.
+- **Remaining manual checks:** custom field option values, Project item membership, parent/child and blocker edges, and the six saved views (Development Board, Roadmap, Phase 0, Blockers, My Work, Backlog).
+- **CI:** GitHub run #22 reports Ubuntu failure/macOS cancellation; both local `gh run view --log-failed` and connector log retrieval return `log not found`/BlobNotFound. Failure cause remains unknown and must not be guessed.
