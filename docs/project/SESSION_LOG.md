@@ -70,3 +70,9 @@ Append one concise entry for each meaningful session. Keep task-level state in G
 - **Labels/fields:** the bootstrap created the requested `area:*`, `type:*` and `needs-triage` labels; it reused the built-in Status field and created Phase, Priority, Size and Platform.
 - **Remaining manual checks:** custom field option values, Project item membership, parent/child and blocker edges, and the six saved views (Development Board, Roadmap, Phase 0, Blockers, My Work, Backlog).
 - **CI:** GitHub run #22 reports Ubuntu failure/macOS cancellation; both local `gh run view --log-failed` and connector log retrieval return `log not found`/BlobNotFound. Failure cause remains unknown and must not be guessed.
+
+## 2026-12-02 — Latest PR CI result
+
+- **Run:** #30 (`46851504078`) for head `e71a50eb945fdffa1026e5c3af3211322e1164d9` completed with `test (ubuntu-latest)` failed and `test (macos-latest)` cancelled.
+- **Log limitation:** both local `gh run view --log-failed` and the connected Actions log download return `log not found`/BlobNotFound. The cause remains unknown.
+- **Next diagnostic:** query the job record directly with `gh api repos/Ubpat16/Coder/actions/jobs/143357127596` and inspect its `steps` array for the failed step and conclusion.
