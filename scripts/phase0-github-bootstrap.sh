@@ -30,16 +30,43 @@ then
   exit 1
 fi
 
-git remote get-url origin >/dev/null 2>&1 || {
-  echo "ERROR: no origin remote. Confirm the actual repository before creating remote resources." >&2
-  exit 1
+normalize_github_remote() {
+  local url="${1%/}"
+  url="${url%.git}"
+  case "$url" in
+    https://github.com/*) url="${url#https://github.com/}" ;;
+    ssh://git@github.com/*) url="${url#ssh://git@github.com/}" ;;
+    git@github.com:*) url="${url#git@github.com:}" ;;
+    *) return 1 ;;
+  esac
+  printf '%s' "$url" | tr '[:upper:]' '[:lower:]'
 }
+
+MATCHING_REMOTE=""
+MATCHING_REMOTE_URL=""
+while IFS= read -r remote_name; do
+  remote_url="$(git remote get-url "$remote_name" 2>/dev/null || true)"
+  normalized_url="$(normalize_github_remote "$remote_url" 2>/dev/null || true)"
+  if [[ "$normalized_url" == "ubpat16/coder" ]]; then
+    MATCHING_REMOTE="$remote_name"
+    MATCHING_REMOTE_URL="$remote_url"
+    break
+  fi
+done < <(git remote)
+
+if [[ -z "$MATCHING_REMOTE" ]]; then
+  echo "ERROR: no Git remote points to https://github.com/Ubpat16/Coder.git." >&2
+  echo "Configured remotes:" >&2
+  git remote -v >&2
+  exit 1
+fi
+
 gh auth status >/dev/null 2>&1 || {
   echo "ERROR: GitHub CLI is not authenticated. Run 'gh auth login'." >&2
   exit 1
 }
 
-REPO_JSON="$(gh repo view --json nameWithOwner,defaultBranchRef)"
+REPO_JSON="$(gh repo view "$EXPECTED_REPO" --json nameWithOwner,defaultBranchRef)"
 REPO="$(printf '%s' "$REPO_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nameWithOwner"])')"
 OWNER="${REPO%%/*}"
 REPO_NAME="${REPO#*/}"
@@ -50,6 +77,7 @@ if [[ "$REPO" != "$EXPECTED_REPO" ]]; then
 fi
 
 printf 'Repository: %s\n' "$REPO"
+printf 'Git remote: %s (%s)\n' "$MATCHING_REMOTE" "$MATCHING_REMOTE_URL"
 printf 'Project: %s\n' "$PROJECT_TITLE"
 printf 'Working tree: '
 if [[ -z "$(git status --porcelain)" ]]; then echo 'clean'; else echo 'has existing changes (left untouched)'; fi
