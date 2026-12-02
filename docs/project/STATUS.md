@@ -7,6 +7,7 @@
 - **Default branch / observed remote head:** `main` / `f580005a5705ef15cf4b8421d6ce39f3e65a003f` (`improved`)
 - **Module / Go toolchain:** `github.com/ubpat16/coder`; `go 1.26.0`, `toolchain go1.27.4`
 - **Audit provenance:** current `main` metadata plus selective live source reads, supplemented by the 2026-11-28 source archive for full tree inventory. The archive has no Git metadata. The owner confirmed the local worktree was clean on `phase-0/architecture-audit` at `1cfb5d3` before follow-up commits were added to the remote branch; this environment cannot inspect later local divergence.
+- **Draft review PR:** [#1 — Phase 0: Architecture audit and project baseline](https://github.com/Ubpat16/Coder/pull/1); open against `main`, not merged.
 - **GitHub Project:** not created or verified. The feature branch is published and tracks remote `Coder/phase-0/architecture-audit`; Project V2 resources and saved views are still pending.
 
 ## Active work
