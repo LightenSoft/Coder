@@ -92,7 +92,7 @@ A material portability blocker: the archived `internal/tools/registry.go` descri
 | `rustc`, `cargo`, `gh` | Not installed in this audit environment | Rust/desktop build and local GitHub CLI bootstrap were not run here. The user can run the bootstrap in the local worktree. |
 | Node | v22.16.0 | Available, but no frontend project exists in the archive to install/build. |
 
-The audit did not apply any production or test source patch. PR CI run #17 (commit `7091342344e1ac126d61e3cc846d3e75d4d77068`) later reported an Ubuntu job failure and macOS cancellation; its log download returned `BlobNotFound`, so the cause is unverified and must be inspected locally before attributing it to this documentation-only change. Reconcile the user's local worktree with the remote branch before interpreting test failures; no claims are made about uncommitted changes in that worktree.
+The audit did not apply any production or test source patch. PR CI run #30 (`46851504078`, head `e71a50eb945fdffa1026e5c3af3211322e1164d9`) reported an Ubuntu job failure and macOS cancellation; failed-job log downloads returned `BlobNotFound`, so the cause is unverified. Inspect job step metadata locally before attributing it to this documentation-only change. Reconcile the user's local worktree with the remote branch before interpreting test failures; no claims are made about uncommitted changes in that worktree.
 
 ## Open questions
 
