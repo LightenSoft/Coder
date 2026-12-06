@@ -37,10 +37,11 @@ func TestRunEmitsReadyMessageAndStopsOnCancellation(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		err := Run(ctx, Options{
-			ConfigPath: configPath,
-			Stdout:     writer,
-			Stderr:     io.Discard,
-			Version:    "test-version",
+			ConfigPath:    configPath,
+			WorkspaceRoot: workspaceRoot,
+			Stdout:        writer,
+			Stderr:        io.Discard,
+			Version:       "test-version",
 		})
 		_ = writer.Close()
 		done <- err
