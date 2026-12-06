@@ -1,6 +1,5 @@
 // Package headless provides the non-interactive process host for Coder's
-// reusable application runtime. It deliberately has no dependency on the TUI
-// or on a wire-protocol implementation.
+// reusable application runtime. It deliberately has no dependency on the TUI.
 package headless
 
 import (
@@ -15,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/ubpat16/coder/internal/config"
+	"github.com/ubpat16/coder/internal/protocol"
 	applicationruntime "github.com/ubpat16/coder/internal/runtime"
 	"github.com/ubpat16/coder/internal/workspace"
 )
@@ -28,15 +28,17 @@ type Options struct {
 	Stderr        io.Writer
 }
 
-// ReadyMessage is the bootstrap handshake written once runtime construction
-// succeeds. P3-04 will define the versioned request/response protocol.
+// ReadyMessage is the bootstrap prelude written once runtime construction
+// succeeds. Its protocol fields advertise the envelope version for initialize.
 type ReadyMessage struct {
-	Type      string `json:"type"`
-	Version   string `json:"version"`
-	Workspace string `json:"workspace"`
-	SessionID string `json:"session_id"`
-	Provider  string `json:"provider"`
-	Model     string `json:"model"`
+	Type            string           "json:\"type\""
+	Version         string           "json:\"version\""
+	Protocol        string           "json:\"protocol\""
+	ProtocolVersion protocol.Version "json:\"protocol_version\""
+	Workspace       string           "json:\"workspace\""
+	SessionID       string           "json:\"session_id\""
+	Provider        string           "json:\"provider\""
+	Model           string           "json:\"model\""
 }
 
 // Run loads an already-configured model, creates the shared runtime, writes a
@@ -97,7 +99,6 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("resolve workspace: %w", err)
 	}
-
 	if err := ctx.Err(); err != nil {
 		return nil
 	}
@@ -106,7 +107,6 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if version == "" {
 		version = "dev"
 	}
-
 	appRuntime, err := applicationruntime.New(ctx, applicationruntime.Options{
 		Config:        cfg,
 		ConfigPath:    configPath,
@@ -125,12 +125,14 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	}
 
 	ready := ReadyMessage{
-		Type:      "ready",
-		Version:   version,
-		Workspace: appRuntime.Workspace.Root,
-		SessionID: appRuntime.SessionID,
-		Provider:  appRuntime.Config.Model.Provider,
-		Model:     appRuntime.Config.Model.Model,
+		Type:            "ready",
+		Version:         version,
+		Protocol:        protocol.Name,
+		ProtocolVersion: protocol.CurrentVersion,
+		Workspace:       appRuntime.Workspace.Root,
+		SessionID:       appRuntime.SessionID,
+		Provider:        appRuntime.Config.Model.Provider,
+		Model:           appRuntime.Config.Model.Model,
 	}
 	encoder := json.NewEncoder(opts.Stdout)
 	encoder.SetEscapeHTML(false)
@@ -142,8 +144,8 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	return nil
 }
 
-// routeDiagnosticsTo keeps both slog and the standard logger off stdout, which
-// is reserved for the sidecar's machine-readable startup/protocol output.
+// routeDiagnosticsTo keeps slog and the standard logger off stdout, which is
+// reserved for machine-readable bootstrap and protocol output.
 func routeDiagnosticsTo(stderr io.Writer) func() {
 	previousSlog := slog.Default()
 	previousLogWriter := log.Writer()

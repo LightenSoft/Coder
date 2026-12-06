@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ubpat16/coder/internal/config"
+	"github.com/ubpat16/coder/internal/protocol"
 )
 
 func TestRunEmitsReadyMessageAndStopsOnCancellation(t *testing.T) {
@@ -61,7 +62,13 @@ func TestRunEmitsReadyMessageAndStopsOnCancellation(t *testing.T) {
 		t.Errorf("message type = %q, want ready", ready.Type)
 	}
 	if ready.Version != "test-version" {
-		t.Errorf("version = %q, want test-version", ready.Version)
+		t.Errorf("binary version = %q", ready.Version)
+	}
+	if ready.Protocol != protocol.Name {
+		t.Errorf("protocol = %q, want %q", ready.Protocol, protocol.Name)
+	}
+	if ready.ProtocolVersion != protocol.CurrentVersion {
+		t.Errorf("protocol version = %+v, want %+v", ready.ProtocolVersion, protocol.CurrentVersion)
 	}
 	if ready.Workspace != workspaceRoot {
 		t.Errorf("workspace = %q, want %q", ready.Workspace, workspaceRoot)
@@ -82,13 +89,12 @@ func TestRunEmitsReadyMessageAndStopsOnCancellation(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("headless runtime did not shut down within its bounded cleanup window")
 	}
-
 	remaining, err := io.ReadAll(reader)
 	if err != nil {
 		t.Fatalf("read remaining stdout: %v", err)
 	}
 	if len(remaining) != 0 {
-		t.Errorf("stdout contains data after the readiness line: %q", remaining)
+		t.Errorf("stdout contains data after readiness line: %q", remaining)
 	}
 }
 
@@ -96,14 +102,13 @@ func TestRunRequiresConfiguredModelWithoutWritingHandshake(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "missing-config.toml")
 	var stdout strings.Builder
-
 	err := Run(context.Background(), Options{
 		ConfigPath: configPath,
 		Stdout:     &stdout,
 		Stderr:     io.Discard,
 	})
 	if err == nil || !strings.Contains(err.Error(), "model.model must be configured") {
-		t.Fatalf("Run() error = %v, want a missing model configuration error", err)
+		t.Fatalf("Run() error = %v, want missing model configuration", err)
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("startup failure wrote to stdout: %q", stdout.String())
