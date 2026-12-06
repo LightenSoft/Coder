@@ -259,8 +259,16 @@ func (s *Store) AppendOperationRecord(sessionID string, data json.RawMessage) er
 	if !validID(sessionID) {
 		return fmt.Errorf("invalid session id")
 	}
-	if !json.Valid(data) {
-		return fmt.Errorf("operation record is not valid JSON")
+	if !json.Valid(data) || len(data) > 16*1024*1024 {
+		return fmt.Errorf("operation record must be valid JSON and no larger than 16 MiB")
+	}
+	path := filepath.Join(s.dir, sessionID+".jsonl")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("find session %q: %w", sessionID, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("session %q journal is not a regular file", sessionID)
 	}
 	return s.Append(sessionID, Record{
 		Type:       "engine_operation",
@@ -301,6 +309,11 @@ func (s *Store) LoadOperationRecords() ([]json.RawMessage, error) {
 			}
 			if record.Type != "engine_operation" {
 				continue
+			}
+			sessionID := strings.TrimSuffix(entry.Name(), ".jsonl")
+			if !validID(sessionID) || record.SessionID != sessionID {
+				_ = file.Close()
+				return nil, fmt.Errorf("session journal %s:%d has a mismatched session ID", entry.Name(), line)
 			}
 			if !json.Valid(record.EngineData) {
 				_ = file.Close()
