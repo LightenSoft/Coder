@@ -204,13 +204,13 @@ type TextDelta struct {
 type ToolActivityState string
 
 const (
-	ToolActivityPlanned   ToolActivityState = "planned"
-	ToolActivityResultCommitted  ToolActivityState = "result_committed"
+	ToolActivityPlanned           ToolActivityState = "planned"
+	ToolActivityResultCommitted   ToolActivityState = "result_committed"
 	ToolActivityExecutionFinished ToolActivityState = "execution_finished"
-	ToolActivityStarted   ToolActivityState = "started"
-	ToolActivityCompleted ToolActivityState = "completed"
-	ToolActivityFailed    ToolActivityState = "failed"
-	ToolActivitySuspended ToolActivityState = "suspended"
+	ToolActivityStarted           ToolActivityState = "started"
+	ToolActivityCompleted         ToolActivityState = "completed"
+	ToolActivityFailed            ToolActivityState = "failed"
+	ToolActivitySuspended         ToolActivityState = "suspended"
 )
 
 // ToolActivity is a bounded, presentation-safe view of a tool invocation.
@@ -223,13 +223,13 @@ type ToolActivity struct {
 	ArgumentsPreview string            `json:"arguments_preview,omitempty"`
 	// Output is redacted, bounded text. OutputBytes is the byte length of the
 	// full redacted text before preview truncation.
-	Output           string            `json:"output,omitempty"`
-	OutputBytes      int               `json:"output_bytes,omitempty"`
-	OutputTruncated  bool              `json:"output_truncated,omitempty"`
-	ResultPreview    string            `json:"result_preview,omitempty"`
-	Error            string            `json:"error,omitempty"`
-	Succeeded        bool              `json:"succeeded"`
-	OccurredAt       time.Time         `json:"occurred_at"`
+	Output           string    `json:"output,omitempty"`
+	OutputBytes      int       `json:"output_bytes,omitempty"`
+	OutputTruncated  bool      `json:"output_truncated,omitempty"`
+	ResultPreview    string    `json:"result_preview,omitempty"`
+	Error            string    `json:"error,omitempty"`
+	Succeeded        bool      `json:"succeeded"`
+	OccurredAt       time.Time `json:"occurred_at"`
 }
 
 // ApprovalState is the state of an approval request.
@@ -336,7 +336,7 @@ type Event struct {
 	Approval  *Approval          `json:"approval,omitempty"`
 	Plan      *PlanUpdate        `json:"plan,omitempty"`
 	Progress  *ExecutionProgress `json:"progress,omitempty"`
-	Operation *Operation        `json:"operation,omitempty"`
+	Operation *Operation         `json:"operation,omitempty"`
 }
 
 // SubscribeOperationEventsRequest subscribes to one operation. Events with a
