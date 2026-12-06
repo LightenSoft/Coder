@@ -299,6 +299,42 @@ type ExecutionProgress struct {
 	FinishReason string        `json:"finish_reason,omitempty"`
 }
 
+// OperationEventSnapshot is the wire-safe projection of an operation. It is
+// intentionally separate from Operation, whose JSON representation is part of
+// the durable journal format owned by the operation manager.
+type OperationEventSnapshot struct {
+	EventCursor    uint64                           `json:"event_cursor"`
+	ID             string                           `json:"id"`
+	SessionID      string                           `json:"session_id"`
+	Kind           OperationKind                    `json:"kind"`
+	State          OperationState                   `json:"state"`
+	SubmittedAt    time.Time                        `json:"submitted_at"`
+	StartedAt      time.Time                        `json:"started_at"`
+	UpdatedAt      time.Time                        `json:"updated_at"`
+	FinishedAt     time.Time                        `json:"finished_at"`
+	Result         *OperationResultEventSnapshot    `json:"result,omitempty"`
+	Failure        *ServiceErrorEventSnapshot       `json:"failure,omitempty"`
+	Reconciliation *OperationReconciliationSnapshot `json:"reconciliation,omitempty"`
+}
+
+type OperationResultEventSnapshot struct {
+	FinalMessage string   `json:"final_message"`
+	Warnings     []string `json:"warnings,omitempty"`
+}
+
+type ServiceErrorEventSnapshot struct {
+	Code      ErrorCode `json:"code"`
+	Message   string    `json:"message"`
+	Retryable bool      `json:"retryable"`
+}
+
+type OperationReconciliationSnapshot struct {
+	State              RecoveryState `json:"state"`
+	UncertainToolNames []string      `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string      `json:"warnings,omitempty"`
+	ReconciledAt       time.Time     `json:"reconciled_at"`
+}
+
 // EventType identifies the payload carried by an operation event.
 type EventType string
 
@@ -336,7 +372,7 @@ type Event struct {
 	Approval  *Approval          `json:"approval,omitempty"`
 	Plan      *PlanUpdate        `json:"plan,omitempty"`
 	Progress  *ExecutionProgress `json:"progress,omitempty"`
-	Operation *Operation         `json:"operation,omitempty"`
+	Operation *OperationEventSnapshot `json:"operation,omitempty"`
 }
 
 // SubscribeOperationEventsRequest subscribes to one operation. Events with a
