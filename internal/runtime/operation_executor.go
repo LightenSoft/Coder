@@ -412,27 +412,6 @@ func mapActivityEvent(value activityevents.Event) (engine.Event, bool) {
 	return engine.Event{Type: engine.EventToolActivity, Tool: tool}, true
 }
 
-/*REMOVE_DUPLICATE*/
-			tool.State = engine.ToolActivityFailed
-		}
-		tool.Error = activityevents.FormatText(value.Error)
-	case activityevents.EventCompleted:
-		tool.State = engine.ToolActivityCompleted
-		tool.ResultPreview = value.Result
-		tool.Succeeded = true
-	case activityevents.EventFailed:
-		tool.State = engine.ToolActivityFailed
-		tool.Error = activityevents.FormatText(value.Error)
-		tool.Succeeded = false
-	case activityevents.EventSuspended:
-		tool.State = engine.ToolActivitySuspended
-		tool.ResultPreview = value.Result
-	default:
-		return engine.Event{}, false
-	}
-	return engine.Event{Type: engine.EventToolActivity, Tool: tool}, true
-}
-
 type agentOperationReconciler struct {
 	agent agentRuntime
 }
