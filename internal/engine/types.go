@@ -285,7 +285,7 @@ const (
 	EventOperationUpdated    EventType = "operation.updated"
 	EventOperationCompleted EventType = "operation.completed"
 	EventOperationFailed     EventType = "operation.failed"
-	EventOperationCancelled  EventType = "operation.cancelled"
+	EventOperationCancelled EventType = "operation.cancelled"
 )
 
 // Event is a typed notification associated with one operation. Sequence is
