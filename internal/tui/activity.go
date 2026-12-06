@@ -62,6 +62,10 @@ func (m *Model) handleActivityEvent(event activityevents.Event) {
 	if event.Type == "" {
 		return
 	}
+	if event.Type == activityevents.EventGap {
+		m.addLog(m.theme.warning.Render("Some tool activity updates were dropped because the UI event buffer was full."))
+		return
+	}
 	if event.Type == activityevents.EventOutput {
 		m.appendExecutionOutput(event.CallID, event.Output)
 		return
