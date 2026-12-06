@@ -422,11 +422,26 @@ func TestRestoreContinuesEventSequenceAfterReservedRange(t *testing.T) {
 	if _, err := manager.ReconcileOperation(context.Background(), ReconcileOperationRequest{OperationID: "op_sequence"}); err != nil {
 		t.Fatal(err)
 	}
-	manager.mu.Lock()
-	reconciledSequence := manager.operations["op_sequence"].sequence
-	manager.mu.Unlock()
-	if reconciledSequence <= operationSequenceBlock {
-		t.Fatalf("reconciliation event sequence = %d, want greater than reserved range %d", reconciledSequence, operationSequenceBlock)
+	reconciled, err := manager.GetOperation(context.Background(), GetOperationRequest{OperationID: "op_sequence"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reconciled.EventCursor <= operationSequenceBlock {
+		t.Fatalf("reconciliation event cursor = %d, want greater than reserved range %d", reconciled.EventCursor, operationSequenceBlock)
+	}
+	if _, err := manager.SubscribeOperationEvents(context.Background(), SubscribeOperationEventsRequest{
+		OperationID: "op_sequence", AfterSequence: 0,
+	}); !IsCode(err, CodeCursorExpired) {
+		t.Fatalf("subscribe from expired pre-restart cursor error = %v, want CodeCursorExpired", err)
+	}
+	stream, err := manager.SubscribeOperationEvents(context.Background(), SubscribeOperationEventsRequest{
+		OperationID: "op_sequence", AfterSequence: reconciled.EventCursor,
+	})
+	if err != nil {
+		t.Fatalf("subscribe from recovered cursor: %v", err)
+	}
+	if _, ok := <-stream; ok {
+		t.Fatal("interrupted operation should close its event stream after reconciliation")
 	}
 	next, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
 		SessionID: testSessionID, IdempotencyKey: "sequence-next", Prompt: "new",
