@@ -268,11 +268,15 @@ func FormatOutputPreview(value string, maxBytes int) (preview string, originalBy
 	if maxBytes <= 0 || len(safe) <= maxBytes {
 		return safe, originalBytes, false
 	}
-	end := maxBytes
+	const marker = "… [truncated]"
+	if maxBytes <= len(marker) {
+		return marker[:maxBytes], originalBytes, true
+	}
+	end := maxBytes - len(marker)
 	for end > 0 && !utf8.ValidString(safe[:end]) {
 		end--
 	}
-	return safe[:end] + "… [truncated]", originalBytes, true
+	return safe[:end] + marker, originalBytes, true
 }
 
 // redactOutput handles structured JSON before falling back to the common text
