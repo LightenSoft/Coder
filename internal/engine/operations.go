@@ -187,7 +187,8 @@ func (m *OperationManager) restore() error {
 		if previous, ok := latest[record.Operation.ID]; ok {
 			if previous.IdempotencyKeyHash != record.IdempotencyKeyHash ||
 				previous.RequestFingerprint != record.RequestFingerprint ||
-				previous.Operation.SessionID != record.Operation.SessionID {
+				previous.Operation.SessionID != record.Operation.SessionID ||
+				previous.EventSequence > record.EventSequence {
 				return fmt.Errorf("operation %q changed its durable identity", record.Operation.ID)
 			}
 		}
@@ -205,6 +206,7 @@ func (m *OperationManager) restore() error {
 			replayFloor:     record.EventSequence,
 			subscribers:     make(map[uint64]*operationSubscriber),
 		}
+		entry.operation.EventCursor = entry.sequence
 		if !op.State.IsTerminal() && !hasSuccessfulReconciliation(op) && op.State != OperationStateNeedsReconciliation {
 			entry.operation.State = OperationStateNeedsReconciliation
 			entry.operation.EventCursor = entry.sequence
@@ -310,6 +312,7 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 			return Operation{}, NewServiceError(CodeConflict, "idempotency key was already used for a different submission", false, nil)
 		}
 		snapshot := cloneOperation(existing.operation)
+		snapshot.EventCursor = existing.sequence
 		m.mu.Unlock()
 		return snapshot, nil
 	}
@@ -431,11 +434,13 @@ func (m *OperationManager) CancelOperation(ctx context.Context, request CancelOp
 	}
 	if entry.operation.State.IsTerminal() {
 		snapshot := cloneOperation(entry.operation)
+		snapshot.EventCursor = entry.sequence
 		m.mu.Unlock()
 		return snapshot, nil
 	}
 	if entry.operation.State == OperationStateNeedsReconciliation || entry.operation.State == OperationStateInterrupted {
 		snapshot := cloneOperation(entry.operation)
+		snapshot.EventCursor = entry.sequence
 		m.mu.Unlock()
 		return snapshot, nil
 	}
@@ -703,6 +708,7 @@ func (m *OperationManager) run(operationID string, ctx context.Context) {
 		entry.operation.State = OperationStateNeedsReconciliation
 		entry.operation.UpdatedAt = m.clock()
 		entry.operation.Failure = NewServiceError(CodeUnavailable, "operation could not persist its running state", true, err)
+		entry.cancel = nil
 		_ = m.persistLocked(entry)
 		m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
 		m.closeSubscribersLocked(entry)
