@@ -169,6 +169,7 @@ type OperationReconciliation struct {
 // Operation is the authoritative, queryable state of one accepted request.
 // It intentionally excludes the original prompt and provider-specific history.
 type Operation struct {
+	EventCursor    uint64
 	ID             string
 	SessionID      string
 	Kind           OperationKind
@@ -286,6 +287,7 @@ const (
 	EventOperationCompleted EventType = "operation.completed"
 	EventOperationFailed    EventType = "operation.failed"
 	EventOperationCancelled EventType = "operation.cancelled"
+	EventOperationInterrupted EventType = "operation.interrupted"
 	EventStreamOverflow     EventType = "stream.overflow"
 )
 
