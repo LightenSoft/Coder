@@ -1,0 +1,314 @@
+package engine
+
+import "time"
+
+// ServiceState describes the lifecycle of an EngineService.
+type ServiceState string
+
+const (
+	ServiceStateStarting ServiceState = "starting"
+	ServiceStateReady    ServiceState = "ready"
+	ServiceStateDegraded ServiceState = "degraded"
+	ServiceStateStopping ServiceState = "stopping"
+	ServiceStateStopped  ServiceState = "stopped"
+	ServiceStateFailed   ServiceState = "failed"
+)
+
+// HealthSnapshot is a point-in-time view of engine readiness.
+type HealthSnapshot struct {
+	State                ServiceState
+	Version              string
+	Workspace            string
+	StartedAt            time.Time
+	ActiveOperationCount int
+}
+
+// SessionState is the activation state of a durable logical session.
+type SessionState string
+
+const (
+	SessionStateActive   SessionState = "active"
+	SessionStateInactive SessionState = "inactive"
+)
+
+// Session is a transport-neutral summary of a durable workspace session.
+type Session struct {
+	ID        string
+	Title     string
+	Workspace string
+	Model     string
+	State     SessionState
+	CreatedAt time.Time
+}
+
+// TranscriptRole identifies the author of a visible transcript entry.
+type TranscriptRole string
+
+const (
+	TranscriptRoleUser      TranscriptRole = "user"
+	TranscriptRoleAssistant TranscriptRole = "assistant"
+)
+
+// TranscriptEntry is a user-visible message, not provider protocol history.
+type TranscriptEntry struct {
+	Role      TranscriptRole
+	Content   string
+	CreatedAt time.Time
+}
+
+// RecoveryState describes the outcome of restoring a session's execution
+// journal. A needs-attention result means one or more tool effects are unknown.
+type RecoveryState string
+
+const (
+	RecoveryStateClean          RecoveryState = "clean"
+	RecoveryStateRecovered      RecoveryState = "recovered"
+	RecoveryStateNeedsAttention RecoveryState = "needs_attention"
+)
+
+// SessionRecovery reports what happened while restoring a durable session.
+type SessionRecovery struct {
+	State              RecoveryState
+	UncertainToolNames []string
+	Warnings           []string
+	RecoveredAt        time.Time
+}
+
+// ResumeSessionRequest identifies the durable session to activate.
+type ResumeSessionRequest struct {
+	SessionID string
+}
+
+// ResumeSessionResult contains the restored session and its visible transcript.
+type ResumeSessionResult struct {
+	Session    Session
+	Transcript []TranscriptEntry
+	Recovery   SessionRecovery
+}
+
+// CreateSessionRequest optionally selects the model recorded for the new
+// session. An empty Model asks the service to use its configured default.
+type CreateSessionRequest struct {
+	Model string
+}
+
+// CloseSessionRequest identifies the logical session to deactivate.
+type CloseSessionRequest struct {
+	SessionID string
+}
+
+// OperationKind identifies the kind of work submitted to the engine.
+type OperationKind string
+
+const (
+	OperationKindPrompt OperationKind = "prompt"
+)
+
+// OperationState is the lifecycle state of an accepted operation.
+type OperationState string
+
+const (
+	OperationStateQueued              OperationState = "queued"
+	OperationStateRunning             OperationState = "running"
+	OperationStateAwaitingApproval    OperationState = "awaiting_approval"
+	OperationStateCancelling          OperationState = "cancelling"
+	OperationStateSucceeded           OperationState = "succeeded"
+	OperationStateFailed              OperationState = "failed"
+	OperationStateCancelled           OperationState = "cancelled"
+	OperationStateInterrupted         OperationState = "interrupted"
+	OperationStateNeedsReconciliation OperationState = "needs_reconciliation"
+)
+
+// IsTerminal reports whether the operation has reached a final state.
+func (s OperationState) IsTerminal() bool {
+	switch s {
+	case OperationStateSucceeded, OperationStateFailed, OperationStateCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+// SubmitOperationRequest accepts a user prompt for an active session.
+// IdempotencyKey is mandatory and scoped to the service workspace.
+type SubmitOperationRequest struct {
+	SessionID      string
+	IdempotencyKey string
+	Prompt         string
+}
+
+// GetOperationRequest identifies an operation whose latest snapshot is wanted.
+type GetOperationRequest struct {
+	OperationID string
+}
+
+// CancelOperationRequest identifies an operation to cancel.
+type CancelOperationRequest struct {
+	OperationID string
+}
+
+// ReconcileOperationRequest identifies an interrupted operation to recover.
+type ReconcileOperationRequest struct {
+	OperationID string
+}
+
+// OperationResult is the successful, user-visible completion of an operation.
+type OperationResult struct {
+	FinalMessage string
+	Warnings     []string
+}
+
+// OperationReconciliation records the outcome of durable recovery.
+type OperationReconciliation struct {
+	State              RecoveryState
+	UncertainToolNames []string
+	Warnings           []string
+	ReconciledAt       time.Time
+}
+
+// Operation is the authoritative, queryable state of one accepted request.
+// It intentionally excludes the original prompt and provider-specific history.
+type Operation struct {
+	ID             string
+	SessionID      string
+	Kind           OperationKind
+	State          OperationState
+	SubmittedAt    time.Time
+	StartedAt      time.Time
+	UpdatedAt      time.Time
+	FinishedAt     time.Time
+	Result         *OperationResult
+	Failure        *ServiceError
+	Reconciliation *OperationReconciliation
+}
+
+// TextChannel differentiates visible assistant text from transient thinking
+// previews. Thinking is presentation-only and is not durable transcript data.
+type TextChannel string
+
+const (
+	TextChannelAssistant TextChannel = "assistant"
+	TextChannelThinking  TextChannel = "thinking"
+)
+
+// TextDelta carries an incremental text fragment for a running operation.
+type TextDelta struct {
+	Channel TextChannel
+	Text    string
+}
+
+// ToolActivityState is a presentation-neutral tool lifecycle state.
+type ToolActivityState string
+
+const (
+	ToolActivityStarted   ToolActivityState = "started"
+	ToolActivityOutput    ToolActivityState = "output"
+	ToolActivityCompleted ToolActivityState = "completed"
+	ToolActivityFailed    ToolActivityState = "failed"
+	ToolActivitySuspended ToolActivityState = "suspended"
+)
+
+// ToolActivity is a bounded, presentation-safe view of a tool invocation.
+// Arguments are a redacted preview; raw tool inputs remain inside the engine.
+type ToolActivity struct {
+	CallID           string
+	Name             string
+	Attempt          int
+	State            ToolActivityState
+	ArgumentsPreview string
+	Output           string
+	ResultPreview    string
+	Error            string
+	Succeeded        bool
+	OccurredAt       time.Time
+}
+
+// ApprovalState is the state of an approval request.
+type ApprovalState string
+
+const (
+	ApprovalStatePending  ApprovalState = "pending"
+	ApprovalStateApproved ApprovalState = "approved"
+	ApprovalStateRejected ApprovalState = "rejected"
+)
+
+// Approval is a host-facing approval request, without internal reply channels
+// or Agentic tool types.
+type Approval struct {
+	ID               string
+	OperationID      string
+	ToolCallID       string
+	ToolName         string
+	ArgumentsPreview string
+	RiskLevel        string
+	RiskReason       string
+	State            ApprovalState
+	RequestedAt      time.Time
+	ResolvedAt       time.Time
+}
+
+// ApprovalDecision is the user's explicit decision for a pending approval.
+type ApprovalDecision string
+
+const (
+	ApprovalDecisionApprove ApprovalDecision = "approve"
+	ApprovalDecisionReject  ApprovalDecision = "reject"
+)
+
+// ApprovalResponse resolves one approval request.
+type ApprovalResponse struct {
+	ApprovalID string
+	Decision   ApprovalDecision
+}
+
+// PlanUpdate is a notification that a durable plan or planning workflow changed.
+// Consumers should reload durable plan details rather than treating this as the
+// source of truth.
+type PlanUpdate struct {
+	SessionID        string
+	Revision         int
+	Status           string
+	WorkflowRevision int
+	WorkflowStage    string
+}
+
+// EventType identifies the payload carried by an operation event.
+type EventType string
+
+const (
+	EventAssistantDelta     EventType = "assistant.delta"
+	EventThinkingDelta      EventType = "thinking.delta"
+	EventToolActivity       EventType = "tool.activity"
+	EventApprovalRequested  EventType = "approval.requested"
+	EventApprovalResolved   EventType = "approval.resolved"
+	EventPlanUpdated        EventType = "plan.updated"
+	EventOperationUpdated   EventType = "operation.updated"
+	EventOperationCompleted EventType = "operation.completed"
+	EventOperationFailed    EventType = "operation.failed"
+	EventOperationCancelled EventType = "operation.cancelled"
+)
+
+// Event is a typed notification associated with one operation. Sequence is
+// monotonically increasing within that operation; it is not a global cursor.
+// Event payload fields are mutually exclusive and selected by Type.
+type Event struct {
+	Sequence    uint64
+	OperationID string
+	SessionID   string
+	Type        EventType
+	OccurredAt  time.Time
+
+	Text      *TextDelta
+	Tool      *ToolActivity
+	Approval  *Approval
+	Plan      *PlanUpdate
+	Operation *Operation
+}
+
+// SubscribeOperationEventsRequest subscribes to one operation. Events with a
+// sequence greater than AfterSequence are delivered. A cursor that has fallen
+// outside the implementation's retained event window returns CodeCursorExpired.
+type SubscribeOperationEventsRequest struct {
+	OperationID   string
+	AfterSequence uint64
+}

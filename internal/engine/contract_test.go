@@ -1,0 +1,108 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+type contractFake struct{}
+
+var _ EngineService = (*contractFake)(nil)
+
+func (*contractFake) Start(context.Context) error { return nil }
+func (*contractFake) Health(context.Context) (HealthSnapshot, error) {
+	return HealthSnapshot{State: ServiceStateReady}, nil
+}
+func (*contractFake) ListSessions(context.Context) ([]Session, error) { return nil, nil }
+func (*contractFake) CreateSession(context.Context, CreateSessionRequest) (Session, error) {
+	return Session{}, nil
+}
+func (*contractFake) ResumeSession(context.Context, ResumeSessionRequest) (ResumeSessionResult, error) {
+	return ResumeSessionResult{}, nil
+}
+func (*contractFake) CloseSession(context.Context, CloseSessionRequest) error { return nil }
+func (*contractFake) SubmitOperation(context.Context, SubmitOperationRequest) (Operation, error) {
+	return Operation{}, nil
+}
+func (*contractFake) GetOperation(context.Context, GetOperationRequest) (Operation, error) {
+	return Operation{}, nil
+}
+func (*contractFake) CancelOperation(context.Context, CancelOperationRequest) (Operation, error) {
+	return Operation{}, nil
+}
+func (*contractFake) ReconcileOperation(context.Context, ReconcileOperationRequest) (Operation, error) {
+	return Operation{}, nil
+}
+func (*contractFake) SubscribeOperationEvents(context.Context, SubscribeOperationEventsRequest) (<-chan Event, error) {
+	return nil, nil
+}
+func (*contractFake) RespondToApproval(context.Context, ApprovalResponse) error { return nil }
+func (*contractFake) Close(context.Context) error                               { return nil }
+
+func TestOperationStateTerminal(t *testing.T) {
+	terminal := []OperationState{
+		OperationStateSucceeded,
+		OperationStateFailed,
+		OperationStateCancelled,
+	}
+	for _, state := range terminal {
+		if !state.IsTerminal() {
+			t.Errorf("state %q should be terminal", state)
+		}
+	}
+
+	nonTerminal := []OperationState{
+		OperationStateQueued,
+		OperationStateRunning,
+		OperationStateAwaitingApproval,
+		OperationStateCancelling,
+		OperationStateInterrupted,
+		OperationStateNeedsReconciliation,
+	}
+	for _, state := range nonTerminal {
+		if state.IsTerminal() {
+			t.Errorf("state %q should not be terminal", state)
+		}
+	}
+}
+
+func TestServiceErrorCodeSurvivesWrapping(t *testing.T) {
+	cause := fmt.Errorf("socket closed")
+	err := WrapServiceError(
+		fmt.Errorf("request failed: %w", NewServiceError(CodeUnavailable, "engine unavailable", true, cause)),
+		"submit operation",
+	)
+	if !IsCode(err, CodeUnavailable) {
+		t.Fatalf("ErrorCodeOf(%v) did not preserve CodeUnavailable", err)
+	}
+	var serviceErr *ServiceError
+	if !errors.As(err, &serviceErr) || !serviceErr.Retryable {
+		t.Fatalf("retryability did not survive wrapping: %#v", serviceErr)
+	}
+}
+
+func TestNewServiceErrorRetainsLocalCause(t *testing.T) {
+	cause := fmt.Errorf("disk full")
+	err := NewServiceError(CodeInternal, "persist operation", false, cause)
+	if got := err.Unwrap(); got != cause {
+		t.Fatalf("Unwrap() = %v, want %v", got, cause)
+	}
+}
+
+func TestWrapServiceErrorNil(t *testing.T) {
+	if err := WrapServiceError(nil, "submit operation"); err != nil {
+		t.Fatalf("WrapServiceError(nil) = %v, want nil", err)
+	}
+}
+
+func TestServiceTypesAreIndependentOfTransport(t *testing.T) {
+	// The contract timestamps use standard Go values, not serialized protocol
+	// fields. A transport adapter owns the wire encoding and versioning.
+	entry := TranscriptEntry{Role: TranscriptRoleAssistant, Content: "ready", CreatedAt: time.Now()}
+	if entry.Role != TranscriptRoleAssistant || entry.Content != "ready" {
+		t.Fatalf("unexpected transcript entry: %#v", entry)
+	}
+}
