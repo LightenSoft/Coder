@@ -400,11 +400,13 @@ These instructions inform the agent; they do not grant tool permissions or bypas
 ## Development
 
 ```bash
-make fmt       # gofmt all Go files
-make test      # go test ./...
-make lint      # go vet ./...
-make build     # build ./cmd/coder
-make tidy      # go mod tidy
+make fmt         # gofmt all Go files
+make test        # go test ./...
+make lint        # go vet ./...
+make build       # build both coder and coder-engine
+make build-cli   # build only cmd/coder
+make build-engine # build only cmd/coder-engine
+make tidy        # go mod tidy
 ```
 
 The project uses GoReleaser configuration for Darwin/Linux AMD64/ARM64 archives. CI runs formatting-independent test, vet, and build checks on Linux and macOS.
