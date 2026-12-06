@@ -21,6 +21,7 @@ const (
 	maxIdempotencyKeyBytes  = 256
 	maxOperationPromptBytes = 1 << 20
 	defaultEventBufferSize  = 256
+	operationSequenceBlock  = 256
 )
 
 // OperationJournal persists operation snapshots in the same workspace scope
@@ -78,6 +79,7 @@ type operationEntry struct {
 	prompt           string
 	cancel           context.CancelFunc
 	sequence         uint64
+	sequenceLimit    uint64
 	events           []Event
 	replayAvailable  bool
 	subscribers      map[uint64]*operationSubscriber
@@ -197,6 +199,8 @@ func (m *OperationManager) restore() error {
 		entry := &operationEntry{
 			operation:       op,
 			idempotencyHash:  record.IdempotencyKeyHash,
+			sequence:        record.EventSequence,
+			sequenceLimit:   record.EventSequence,
 			fingerprint:     record.RequestFingerprint,
 			replayAvailable: false,
 			subscribers:     make(map[uint64]*operationSubscriber),
@@ -496,6 +500,7 @@ func (m *OperationManager) SubscribeOperationEvents(ctx context.Context, request
 		}
 	}
 	if entry.operation.State.IsTerminal() {
+		close(sub.done)
 		close(sub.events)
 		m.mu.Unlock()
 		return sub.events, nil
@@ -780,7 +785,7 @@ func (m *OperationManager) persistLocked(entry *operationEntry) error {
 	record := operationJournalRecord{
 		Version:            operationJournalVersion,
 		IdempotencyKeyHash: entry.idempotencyHash,
-		EventSequence:      entry.sequence,
+		EventSequence:      entry.sequenceLimit,
 		RequestFingerprint: entry.fingerprint,
 		Operation:          cloneOperation(entry.operation),
 	}
@@ -795,6 +800,15 @@ func (m *OperationManager) persistLocked(entry *operationEntry) error {
 }
 
 func (m *OperationManager) publishLocked(entry *operationEntry, event Event) {
+	if entry.sequence >= entry.sequenceLimit {
+		previousLimit := entry.sequenceLimit
+		entry.sequenceLimit = entry.sequence + operationSequenceBlock
+		if err := m.persistLocked(entry); err != nil {
+			entry.sequenceLimit = previousLimit
+			m.closeSubscribersLocked(entry)
+			return
+		}
+	}
 	entry.sequence++
 	event.Sequence = entry.sequence
 	event.OperationID = entry.operation.ID
@@ -864,6 +878,7 @@ func (m *OperationManager) closeSubscribersLocked(entry *operationEntry) {
 	for subscriberID, subscriber := range entry.subscribers {
 		if !subscriber.closed {
 			subscriber.closed = true
+			close(subscriber.done)
 			close(subscriber.events)
 		}
 		delete(entry.subscribers, subscriberID)
