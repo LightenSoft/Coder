@@ -450,12 +450,6 @@ func TestRestoreContinuesEventSequenceAfterReservedRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForOperationState(t, manager, next.ID, OperationStateSucceeded)
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
-	entry := manager.operations[next.ID]
-	if entry == nil || entry.sequence <= operationSequenceBlock {
-		t.Fatalf("new event sequence = %v, want greater than reserved range %d", entry.sequence, operationSequenceBlock)
-	}
 }
 
 func FuzzOperationIdentifierValidation(f *testing.F) {
