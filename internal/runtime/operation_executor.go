@@ -33,7 +33,7 @@ func (x agentOperationExecutor) ExecuteOperation(
 	if err != nil {
 		return result, err
 	}
-	if stream == nil {
+	if stream == nil || stream.Events == nil {
 		return result, errors.New("agent returned an empty execution stream")
 	}
 
