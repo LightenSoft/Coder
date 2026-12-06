@@ -343,6 +343,9 @@ func mapAgentStreamEvent(
 		if err == nil {
 			err = errors.New("agent stream reported an unspecified error")
 		}
+		if errors.Is(err, context.Canceled) {
+			return engine.Event{}, false, err
+		}
 		return engine.Event{
 			Type: engine.EventExecutionProgress,
 			Progress: &engine.ExecutionProgress{
@@ -364,7 +367,7 @@ func mapActivityEvent(value activityevents.Event) (engine.Event, bool) {
 			Type: engine.EventObservationGap,
 			Progress: &engine.ExecutionProgress{
 				Phase:   engine.ProgressActivityGap,
-				Message: "Some tool activity events were dropped because the bounded observer queue was full. Refresh the operation snapshot before relying on the activity history.",
+				Message: "Some tool activity notifications were dropped because the bounded observer queue was full. This activity telemetry is not durably retained; treat the activity history for this operation as incomplete.",
 			},
 		}, true
 	}
