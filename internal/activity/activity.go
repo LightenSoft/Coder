@@ -263,7 +263,7 @@ func FormatOutput(value string) string {
 // original byte count is returned so a host can distinguish an exact preview
 // from a truncated one without receiving unbounded tool output.
 func FormatOutputPreview(value string, maxBytes int) (preview string, originalBytes int, truncated bool) {
-	safe := redactText(value)
+	safe := redactOutput(value)
 	originalBytes = len(safe)
 	if maxBytes <= 0 || len(safe) <= maxBytes {
 		return safe, originalBytes, false
@@ -273,6 +273,23 @@ func FormatOutputPreview(value string, maxBytes int) (preview string, originalBy
 		end--
 	}
 	return safe[:end] + "… [truncated]", originalBytes, true
+}
+
+// redactOutput handles structured JSON before falling back to the common text
+// redactor. This catches sensitive keys whose values are quoted as JSON strings,
+// which the text assignment patterns intentionally do not interpret.
+func redactOutput(value string) string {
+	var decoded any
+	if err := json.Unmarshal([]byte(value), &decoded); err == nil {
+		switch decoded.(type) {
+		case map[string]any, []any:
+			redactValue(decoded)
+			if encoded, marshalErr := json.Marshal(decoded); marshalErr == nil {
+				return string(encoded)
+			}
+		}
+	}
+	return redactText(value)
 }
 
 // FormatText redacts common credential patterns and bounds raw activity text.
