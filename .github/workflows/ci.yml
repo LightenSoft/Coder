@@ -43,6 +43,9 @@ jobs:
       - name: Run tests
         run: go test ./...
 
+      - name: Run race tests for operation lifecycle
+        run: go test -race ./internal/engine ./internal/session ./internal/runtime
+
       - name: Run vet
         run: go vet ./...
 
