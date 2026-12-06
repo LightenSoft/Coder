@@ -17,8 +17,8 @@ func TestNewRejectsInvalidWorkspaceBeforeCreatingSessions(t *testing.T) {
 	cfg.Sessions.Directory = sessionsDir
 
 	_, err := New(context.Background(), Options{
-		Config: cfg,
-		ConfigPath: filepath.Join(root, "config.toml"),
+		Config:        cfg,
+		ConfigPath:    filepath.Join(root, "config.toml"),
 		WorkspaceRoot: filepath.Join(root, "missing-workspace"),
 	})
 	if err == nil || !strings.Contains(err.Error(), "workspace") {

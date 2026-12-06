@@ -15,8 +15,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/ubpat16/coder/internal/config"
-	applicationruntime "github.com/ubpat16/coder/internal/runtime"
 	"github.com/ubpat16/coder/internal/model"
+	applicationruntime "github.com/ubpat16/coder/internal/runtime"
 	"github.com/ubpat16/coder/internal/tui"
 )
 
