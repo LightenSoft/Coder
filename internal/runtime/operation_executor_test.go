@@ -3,11 +3,14 @@ package runtime
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	agentic "github.com/regularkevvv/agentic"
 
+	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/session"
 )
 
 type fakeAgentRuntime struct {
@@ -17,10 +20,14 @@ type fakeAgentRuntime struct {
 	recoverErr   error
 	runCalls     int
 	recoverCalls int
+	beforeRun    func()
 }
 
 func (f *fakeAgentRuntime) RunStream(context.Context, string, string, []agentic.Message) (*agentic.StreamResult, []string, error) {
 	f.runCalls++
+	if f.beforeRun != nil {
+		f.beforeRun()
+	}
 	return f.stream, append([]string(nil), f.uncertain...), f.runErr
 }
 
@@ -45,8 +52,10 @@ func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 		agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "Hello "},
 		agentic.StreamEvent{Type: agentic.StreamEventThinkingDelta, Delta: "Checking the project"},
 		agentic.StreamEvent{Type: agentic.StreamEventToolCallStart, ToolUse: &agentic.ToolUse{ID: "call-1", Name: "read_file"}},
+		agentic.StreamEvent{Type: agentic.StreamEventToolCallDelta, ToolCallID: "call-1", Delta: `{"api_key":"must-not-forward"}`},
 		agentic.StreamEvent{Type: agentic.StreamEventToolResult, ToolCallID: "call-1"},
 		agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "world"},
+		agentic.StreamEvent{Type: agentic.StreamEventDone, FinishReason: agentic.FinishReasonStop},
 	)
 	agent := &fakeAgentRuntime{stream: stream, uncertain: []string{"run_command"}}
 	executor := agentOperationExecutor{agent: agent}
@@ -72,8 +81,9 @@ func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 		engine.EventAssistantDelta,
 		engine.EventThinkingDelta,
 		engine.EventToolActivity,
-		engine.EventToolActivity,
+		engine.EventToolResultCommitted,
 		engine.EventAssistantDelta,
+		engine.EventExecutionProgress,
 	}
 	if len(events) != len(wantTypes) {
 		t.Fatalf("emitted %d events, want %d", len(events), len(wantTypes))
@@ -89,13 +99,20 @@ func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 	if events[1].Text == nil || events[1].Text.Channel != engine.TextChannelThinking {
 		t.Fatal("thinking delta was not mapped to thinking channel")
 	}
-	if events[2].Tool == nil || events[2].Tool.State != engine.ToolActivityStarted ||
+	if events[2].Tool == nil || events[2].Tool.State != engine.ToolActivityPlanned ||
 		events[2].Tool.CallID != "call-1" || events[2].Tool.Name != "read_file" {
 		t.Fatalf("tool start event = %#v", events[2].Tool)
 	}
-	if events[3].Tool == nil || events[3].Tool.State != engine.ToolActivityCompleted ||
+	if events[3].Tool == nil || events[3].Tool.State != engine.ToolActivityResultCommitted ||
 		events[3].Tool.CallID != "call-1" {
 		t.Fatalf("tool result event = %#v", events[3].Tool)
+	}
+	if events[4].Type != engine.EventAssistantDelta {
+		t.Fatalf("event[4].Type = %q, want assistant delta", events[4].Type)
+	}
+	if events[5].Progress == nil || events[5].Progress.Phase != engine.ProgressRunCompleted ||
+		events[5].Progress.FinishReason != string(agentic.FinishReasonStop) {
+		t.Fatalf("completion progress = %#v", events[5].Progress)
 	}
 }
 
@@ -214,5 +231,106 @@ func TestAgentRuntimeHolderUsesCurrentEngineAfterModelSwitch(t *testing.T) {
 	}
 	if second.recoverCalls != 1 || first.recoverCalls != 0 {
 		t.Fatalf("recovery calls old/new = %d/%d, want 0/1", first.recoverCalls, second.recoverCalls)
+	}
+}
+
+func TestAgentOperationExecutorMapsToolActivityAndPlanEvents(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := activityevents.NewBroker()
+	largeOutput := "password=hidden " + strings.Repeat("界", 7000)
+	agent := &fakeAgentRuntime{
+		stream: makeAgentStream(
+			agentic.StreamEvent{Type: agentic.StreamEventDone, FinishReason: agentic.FinishReasonStop},
+		),
+		beforeRun: func() {
+			broker.Publish(context.Background(), activityevents.Event{
+				Type: activityevents.EventStarted, SessionID: sessionID, CallID: "command-1",
+				Name: "run_command", Attempt: 2, Arguments: `{"command":"go test ./..."}`,
+			})
+			broker.Publish(context.Background(), activityevents.Event{
+				Type: activityevents.EventOutput, SessionID: sessionID, CallID: "command-1",
+				Name: "run_command", Output: largeOutput,
+			})
+			broker.Publish(context.Background(), activityevents.Event{
+				Type: activityevents.EventExecutionFinished, SessionID: sessionID, CallID: "command-1",
+				Name: "run_command", Output: "test output", Succeeded: true,
+			})
+			broker.Publish(context.Background(), activityevents.Event{
+				Type: activityevents.EventCompleted, SessionID: sessionID, CallID: "command-1",
+				Name: "run_command", Result: `{"succeeded":true}`, Succeeded: true,
+			})
+			_, createErr := store.CreatePlan(sessionID, session.Plan{
+				Title: "Implementation", Objective: "Complete the task",
+				Tasks: []session.PlanTask{{Title: "Add the engine event mapping"}},
+			})
+			if createErr != nil {
+				t.Errorf("CreatePlan() error = %v", createErr)
+			}
+		},
+	}
+	executor := agentOperationExecutor{agent: agent, activity: broker, sessions: store}
+	var events []engine.Event
+	_, err = executor.ExecuteOperation(context.Background(), engine.Operation{
+		ID: "op_events", SessionID: sessionID,
+	}, "prompt", func(event engine.Event) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatalf("ExecuteOperation() error = %v", err)
+	}
+
+	var planFound, startedFound, outputFound, executionFinishedFound, completedFound bool
+	for _, event := range events {
+		switch {
+		case event.Type == engine.EventPlanUpdated:
+			planFound = event.Plan != nil && event.Plan.SessionID == sessionID && event.Plan.Revision == 1
+		case event.Type == engine.EventToolActivity && event.Tool != nil && event.Tool.State == engine.ToolActivityStarted:
+			startedFound = event.Tool.CallID == "command-1" && event.Tool.Attempt == 2 &&
+				strings.Contains(event.Tool.ArgumentsPreview, "go test")
+		case event.Type == engine.EventToolActivity && event.Tool != nil && event.Tool.State == engine.ToolActivityOutput:
+			outputFound = event.Tool.OutputTruncated && event.Tool.OutputBytes > maxToolOutputPreviewBytes &&
+				!strings.Contains(event.Tool.Output, "hidden")
+		case event.Type == engine.EventToolActivity && event.Tool != nil &&
+			event.Tool.State == engine.ToolActivityCompleted && event.Tool.Output != "":
+			executionFinishedFound = event.Tool.Succeeded && event.Tool.Output == "test output"
+		case event.Type == engine.EventToolActivity && event.Tool != nil &&
+			event.Tool.State == engine.ToolActivityCompleted && event.Tool.ResultPreview != "":
+			completedFound = event.Tool.CallID == "command-1"
+		}
+	}
+	for name, found := range map[string]bool{
+		"plan update": planFound,
+		"tool started": startedFound,
+		"bounded tool output": outputFound,
+		"command execution finished": executionFinishedFound,
+		"tool result": completedFound,
+	} {
+		if !found {
+			t.Errorf("missing mapped %s event", name)
+		}
+	}
+}
+
+func TestAgentStreamMapperIgnoresUnknownAndRawArgumentEvents(t *testing.T) {
+	toolNames := make(map[string]string)
+	rawArguments := `{"password":"do-not-forward"}`
+	argumentEvent, mapped, err := mapAgentStreamEvent(agentic.StreamEvent{
+		Type: agentic.StreamEventToolCallDelta, ToolCallID: "call-1", Delta: rawArguments,
+	}, toolNames)
+	if err != nil || mapped || argumentEvent.Type != "" {
+		t.Fatalf("raw argument event mapping = %#v, mapped=%v, err=%v", argumentEvent, mapped, err)
+	}
+	unknown, mapped, err := mapAgentStreamEvent(agentic.StreamEvent{
+		Type: agentic.StreamEventType(255),
+	}, toolNames)
+	if err != nil || mapped || unknown.Type != "" {
+		t.Fatalf("unknown event mapping = %#v, mapped=%v, err=%v", unknown, mapped, err)
 	}
 }
