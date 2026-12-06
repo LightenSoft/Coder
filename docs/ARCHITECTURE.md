@@ -5,20 +5,20 @@ Coder follows a small composition-root architecture. Packages depend inward on s
 ```text
 cmd/coder
   └── internal/app             CLI startup, model discovery/selection, TUI adapter
-       └── internal/runtime    reusable service composition and lifecycle
-            ├── internal/config      TOML schema, defaults, validation
+       ├── internal/config      TOML schema, defaults, validation
        ├── internal/model       OpenAI-compatible model discovery/provider adapter
-       ├── internal/agent       Agentic runtime, prompts, history processors
        ├── internal/tui         Bubble Tea state machine and interaction
-       ├── internal/approval    approval request/reply broker
-       ├── internal/activity    presentation-only tool lifecycle events
-       ├── internal/observability optional OpenTelemetry providers and metrics
-       ├── internal/session     Session transcript, durable plans, and storage
-       ├── internal/instructions layered AGENTS.md discovery
-       ├── internal/tools       tool schemas, registration, orchestration
-       ├── internal/websearch   provider-neutral web search/fetch interface and Tavily adapter
-       ├── internal/workspace   workspace root and path boundary checks
-       └── internal/ssh         OpenSSH client wrapper
+       └── internal/runtime    reusable service composition and lifecycle
+            ├── internal/agent       Agentic runtime, prompts, history processors
+            ├── internal/approval    approval request/reply broker
+            ├── internal/activity    presentation-only tool lifecycle events
+            ├── internal/observability optional OpenTelemetry providers and metrics
+            ├── internal/session     Session transcript, durable plans, and storage
+            ├── internal/workspace   workspace root and path boundary checks
+            ├── internal/tools       tool schemas, registration, orchestration
+            ├── internal/instructions layered AGENTS.md discovery
+            ├── internal/websearch   provider-neutral web search/fetch interface and Tavily adapter
+            └── internal/ssh         OpenSSH client wrapper
 ```
 
 ## Application runtime boundary
