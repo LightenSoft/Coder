@@ -81,7 +81,7 @@ type operationEntry struct {
 	sequence         uint64
 	sequenceLimit    uint64
 	events           []Event
-	replayAvailable  bool
+	replayFloor      uint64
 	subscribers      map[uint64]*operationSubscriber
 	reconcileMu      sync.Mutex
 }
@@ -202,11 +202,12 @@ func (m *OperationManager) restore() error {
 			sequence:        record.EventSequence,
 			sequenceLimit:   record.EventSequence,
 			fingerprint:     record.RequestFingerprint,
-			replayAvailable: false,
+			replayFloor:     record.EventSequence,
 			subscribers:     make(map[uint64]*operationSubscriber),
 		}
 		if !op.State.IsTerminal() && !hasSuccessfulReconciliation(op) && op.State != OperationStateNeedsReconciliation {
 			entry.operation.State = OperationStateNeedsReconciliation
+			entry.operation.EventCursor = entry.sequence
 			entry.operation.UpdatedAt = m.clock()
 			if err := m.persistLocked(entry); err != nil {
 				return fmt.Errorf("mark interrupted operation %q for reconciliation: %w", op.ID, err)
@@ -348,7 +349,7 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 		idempotencyHash: hashIdempotencyKey(request.IdempotencyKey),
 		fingerprint:     fingerprint,
 		prompt:          request.Prompt,
-		replayAvailable: true,
+		replayFloor:     0,
 		subscribers:     make(map[uint64]*operationSubscriber),
 	}
 	if err := ctx.Err(); err != nil {
@@ -402,7 +403,9 @@ func (m *OperationManager) GetOperation(ctx context.Context, request GetOperatio
 	if entry == nil {
 		return Operation{}, NewServiceError(CodeNotFound, "operation was not found", false, nil)
 	}
-	return cloneOperation(entry.operation), nil
+	snapshot := cloneOperation(entry.operation)
+	snapshot.EventCursor = entry.sequence
+	return snapshot, nil
 }
 
 // CancelOperation is idempotent. It returns a cancelling snapshot while
@@ -449,6 +452,7 @@ func (m *OperationManager) CancelOperation(ctx context.Context, request CancelOp
 	}
 	cancel := entry.cancel
 	snapshot := cloneOperation(entry.operation)
+	snapshot.EventCursor = entry.sequence
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -477,7 +481,7 @@ func (m *OperationManager) SubscribeOperationEvents(ctx context.Context, request
 		m.mu.Unlock()
 		return nil, NewServiceError(CodeNotFound, "operation was not found", false, nil)
 	}
-	if !entry.replayAvailable && request.AfterSequence > 0 {
+	if request.AfterSequence < entry.replayFloor {
 		m.mu.Unlock()
 		return nil, NewServiceError(CodeCursorExpired, "event history is unavailable after engine restart; refresh the operation snapshot", false, nil)
 	}
@@ -499,7 +503,7 @@ func (m *OperationManager) SubscribeOperationEvents(ctx context.Context, request
 			sub.events <- cloneEvent(event)
 		}
 	}
-	if entry.operation.State.IsTerminal() {
+	if entry.operation.State.IsTerminal() || hasSuccessfulReconciliation(entry.operation) {
 		close(sub.done)
 		close(sub.events)
 		m.mu.Unlock()
@@ -543,6 +547,7 @@ func (m *OperationManager) ReconcileOperation(ctx context.Context, request Recon
 	}
 	if entry.operation.State.IsTerminal() || hasSuccessfulReconciliation(entry.operation) {
 		snapshot := cloneOperation(entry.operation)
+		snapshot.EventCursor = entry.sequence
 		m.mu.Unlock()
 		return snapshot, nil
 	}
@@ -611,7 +616,13 @@ func (m *OperationManager) ReconcileOperation(ctx context.Context, request Recon
 		delete(m.activeBySession, entry.operation.SessionID)
 	}
 	m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
-	return cloneOperation(entry.operation), nil
+	if hasSuccessfulReconciliation(entry.operation) {
+		m.publishLocked(entry, Event{Type: EventOperationInterrupted, Operation: operationPointer(entry.operation)})
+		m.closeSubscribersLocked(entry)
+	}
+	snapshot := cloneOperation(entry.operation)
+	snapshot.EventCursor = entry.sequence
+	return snapshot, nil
 }
 
 // Close stops accepting work, requests cancellation of running operations,
@@ -810,6 +821,7 @@ func (m *OperationManager) publishLocked(entry *operationEntry, event Event) {
 		}
 	}
 	entry.sequence++
+	entry.operation.EventCursor = entry.sequence
 	event.Sequence = entry.sequence
 	event.OperationID = entry.operation.ID
 	event.SessionID = entry.operation.SessionID
@@ -817,6 +829,7 @@ func (m *OperationManager) publishLocked(entry *operationEntry, event Event) {
 		event.OccurredAt = m.clock()
 	}
 	if event.Operation != nil {
+		event.Operation.EventCursor = entry.sequence
 		event.Operation = operationPointer(*event.Operation)
 	}
 
