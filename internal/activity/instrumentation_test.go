@@ -107,7 +107,7 @@ func TestInstrumentationIncludesDurableSessionIDInToolEvents(t *testing.T) {
 	ctx := session.WithID(context.Background(), sessionID)
 
 	toolCtx, span := instrumentation.StartTool(ctx, agentic.ToolOperation{
-		Call: agentic.ToolUse{ID: "call-session", Name: "read_file"},
+		Call:    agentic.ToolUse{ID: "call-session", Name: "read_file"},
 		Attempt: 1,
 	})
 	if span == nil {
