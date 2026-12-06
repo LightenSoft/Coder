@@ -65,25 +65,25 @@ type OperationManagerOptions struct {
 }
 
 type operationJournalRecord struct {
-	Version          int       `json:"version"`
+	Version            int       `json:"version"`
 	IdempotencyKeyHash string    `json:"idempotency_key_hash"`
-	EventSequence     uint64    `json:"event_sequence"`
-	RequestFingerprint string  `json:"request_fingerprint"`
-	Operation        Operation `json:"operation"`
+	EventSequence      uint64    `json:"event_sequence"`
+	RequestFingerprint string    `json:"request_fingerprint"`
+	Operation          Operation `json:"operation"`
 }
 
 type operationEntry struct {
-	operation        Operation
-	idempotencyHash   string
-	fingerprint      string
-	prompt           string
-	cancel           context.CancelFunc
-	sequence         uint64
-	sequenceLimit    uint64
-	events           []Event
-	replayFloor      uint64
-	subscribers      map[uint64]*operationSubscriber
-	reconcileMu      sync.Mutex
+	operation       Operation
+	idempotencyHash string
+	fingerprint     string
+	prompt          string
+	cancel          context.CancelFunc
+	sequence        uint64
+	sequenceLimit   uint64
+	events          []Event
+	replayFloor     uint64
+	subscribers     map[uint64]*operationSubscriber
+	reconcileMu     sync.Mutex
 }
 
 type operationSubscriber struct {
@@ -96,23 +96,23 @@ type operationSubscriber struct {
 // individual transport connections. It serializes acceptance, idempotency,
 // state transitions, event ordering and bounded subscriber delivery.
 type OperationManager struct {
-	journal   OperationJournal
-	executor  OperationExecutor
+	journal    OperationJournal
+	executor   OperationExecutor
 	reconciler OperationReconciler
-	ctx       context.Context
-	cancel    context.CancelFunc
-	timeout   time.Duration
-	eventSize int
-	newID     func() (string, error)
-	now       func() time.Time
+	ctx        context.Context
+	cancel     context.CancelFunc
+	timeout    time.Duration
+	eventSize  int
+	newID      func() (string, error)
+	now        func() time.Time
 
-	mu             sync.Mutex
-	closed         bool
-	operations     map[string]*operationEntry
-	idempotency    map[string]string
+	mu              sync.Mutex
+	closed          bool
+	operations      map[string]*operationEntry
+	idempotency     map[string]string
 	activeBySession map[string]string
-	nextSubscriber uint64
-	wg             sync.WaitGroup
+	nextSubscriber  uint64
+	wg              sync.WaitGroup
 }
 
 // NewOperationManager restores the workspace operation journal before
@@ -199,7 +199,7 @@ func (m *OperationManager) restore() error {
 		op := cloneOperation(record.Operation)
 		entry := &operationEntry{
 			operation:       op,
-			idempotencyHash:  record.IdempotencyKeyHash,
+			idempotencyHash: record.IdempotencyKeyHash,
 			sequence:        record.EventSequence,
 			sequenceLimit:   record.EventSequence,
 			fingerprint:     record.RequestFingerprint,
