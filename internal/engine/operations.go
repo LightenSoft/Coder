@@ -1150,7 +1150,7 @@ func cloneEvent(event Event) Event {
 		event.Progress = &value
 	}
 	if event.Operation != nil {
-		event.Operation = operationPointer(*event.Operation)
+		event.Operation = cloneOperationEventSnapshot(event.Operation)
 	}
 	return event
 }
