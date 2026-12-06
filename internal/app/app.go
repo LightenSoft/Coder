@@ -18,6 +18,7 @@ import (
 	"github.com/ubpat16/coder/internal/model"
 	applicationruntime "github.com/ubpat16/coder/internal/runtime"
 	"github.com/ubpat16/coder/internal/tui"
+	"github.com/ubpat16/coder/internal/workspace"
 )
 
 type Options struct {
@@ -61,6 +62,13 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if !isAbsolute(workspaceRoot) {
 		workspaceRoot = join(cwd, workspaceRoot)
 	}
+	// Preserve CLI startup behavior: reject an invalid workspace before model
+	// discovery, interactive selection, or configuration persistence.
+	resolvedWorkspace, err := workspace.New(workspaceRoot)
+	if err != nil {
+		return err
+	}
+	workspaceRoot = resolvedWorkspace.Root
 
 	available := discoverModels(ctx)
 	cfg, err = chooseModel(cfg, opts, available, configPath)
