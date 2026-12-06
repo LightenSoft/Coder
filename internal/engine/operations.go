@@ -189,7 +189,7 @@ func (m *OperationManager) restore() error {
 				previous.RequestFingerprint != record.RequestFingerprint ||
 				previous.Operation.SessionID != record.Operation.SessionID ||
 				previous.EventSequence > record.EventSequence {
-				return fmt.Errorf("operation %q changed its durable identity", record.Operation.ID)
+				return fmt.Errorf("operation %q changed identity or moved its event sequence backwards", record.Operation.ID)
 			}
 		}
 		latest[record.Operation.ID] = record
@@ -574,6 +574,7 @@ func (m *OperationManager) ReconcileOperation(ctx context.Context, request Recon
 	}
 	if entry.operation.State.IsTerminal() || hasSuccessfulReconciliation(entry.operation) {
 		snapshot := cloneOperation(entry.operation)
+		snapshot.EventCursor = entry.sequence
 		m.mu.Unlock()
 		return snapshot, nil
 	}
