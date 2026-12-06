@@ -380,16 +380,17 @@ func mapActivityEvent(value activityevents.Event) (engine.Event, bool) {
 	case activityevents.EventStarted:
 		tool.State = engine.ToolActivityStarted
 		tool.ArgumentsPreview = value.Arguments
-	case activityevents.EventOutput, activityevents.EventExecutionFinished:
+	case activityevents.EventOutput:
+		// Raw output chunks can split a credential pattern across adjacent
+		// events. The terminal UI keeps its legacy chunk stream; the sidecar
+		// contract receives a redacted bounded snapshot at execution_finished.
+		return engine.Event{}, false
+	case activityevents.EventExecutionFinished:
 		tool.Output, tool.OutputBytes, tool.OutputTruncated = activityevents.FormatOutputPreview(
 			value.Output,
 			maxToolOutputPreviewBytes,
 		)
-		if value.Type == activityevents.EventOutput {
-			tool.State = engine.ToolActivityOutput
-		} else {
-			tool.State = engine.ToolActivityExecutionFinished
-		}
+		tool.State = engine.ToolActivityExecutionFinished
 		tool.Error = activityevents.FormatText(value.Error)
 	case activityevents.EventCompleted:
 		tool.State = engine.ToolActivityCompleted
