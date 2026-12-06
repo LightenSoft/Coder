@@ -286,6 +286,7 @@ const (
 	EventOperationCompleted EventType = "operation.completed"
 	EventOperationFailed    EventType = "operation.failed"
 	EventOperationCancelled EventType = "operation.cancelled"
+	EventStreamOverflow     EventType = "stream.overflow"
 )
 
 // Event is a typed notification associated with one operation. Sequence is
