@@ -18,6 +18,7 @@ import (
 	"github.com/ubpat16/coder/internal/commandsafety"
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/cost"
+	enginecontract "github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/observability"
 	"github.com/ubpat16/coder/internal/session"
 	"github.com/ubpat16/coder/internal/storage"
@@ -49,6 +50,7 @@ type Runtime struct {
 	Activity                  *activity.Broker
 	PlanEvents                <-chan session.PlanEvent
 	Engine                    *agent.Engine
+	Operations                *enginecontract.OperationManager
 	CostService               *cost.Service
 	CostExportDir             string
 	AutoDetectCommandProfiles bool
@@ -170,6 +172,17 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 			r.Config.Model.Model, r.Config.Model.BaseURL, err,
 		)
 	}
+	r.Operations, err = enginecontract.NewOperationManager(
+		appContext,
+		store,
+		agentOperationExecutor{agent: r.Engine},
+		enginecontract.OperationManagerOptions{
+			Reconciler: agentOperationReconciler{agent: r.Engine},
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("initialize operation manager: %w", err)
+	}
 	return r, nil
 }
 
@@ -201,6 +214,13 @@ func (r *Runtime) Close(runErr error) {
 			r.appSpan.SetStatus(codes.Error, "application run failed")
 		} else if r.appSpan != nil {
 			r.appSpan.SetAttributes(attribute.String("coder.outcome", "completed"))
+		}
+		if r.Operations != nil {
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 8*time.Second)
+			if closeErr := r.Operations.Close(closeCtx); closeErr != nil {
+				slog.Warn("engine operation shutdown incomplete", "error_type", fmt.Sprintf("%T", closeErr))
+			}
+			closeCancel()
 		}
 		if r.cancelApp != nil {
 			r.cancelApp()
