@@ -146,18 +146,18 @@ func NewOperationManager(ctx context.Context, journal OperationJournal, executor
 
 	managerCtx, cancel := context.WithCancel(ctx)
 	manager := &OperationManager{
-		journal:          journal,
-		executor:         executor,
-		reconciler:       opts.Reconciler,
-		ctx:              managerCtx,
-		cancel:           cancel,
-		timeout:          opts.OperationTimeout,
-		eventSize:        opts.EventBufferSize,
-		newID:            opts.NewOperationID,
-		now:              opts.Now,
-		operations:       make(map[string]*operationEntry),
-		idempotency:      make(map[string]string),
-		activeBySession:  make(map[string]string),
+		journal:         journal,
+		executor:        executor,
+		reconciler:      opts.Reconciler,
+		ctx:             managerCtx,
+		cancel:          cancel,
+		timeout:         opts.OperationTimeout,
+		eventSize:       opts.EventBufferSize,
+		newID:           opts.NewOperationID,
+		now:             opts.Now,
+		operations:      make(map[string]*operationEntry),
+		idempotency:     make(map[string]string),
+		activeBySession: make(map[string]string),
 	}
 	if err := manager.restore(); err != nil {
 		cancel()
