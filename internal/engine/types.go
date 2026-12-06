@@ -205,7 +205,8 @@ type ToolActivityState string
 
 const (
 	ToolActivityPlanned   ToolActivityState = "planned"
-	ToolActivityResultCommitted ToolActivityState = "result_committed"
+	ToolActivityResultCommitted  ToolActivityState = "result_committed"
+	ToolActivityExecutionFinished ToolActivityState = "execution_finished"
 	ToolActivityStarted   ToolActivityState = "started"
 	ToolActivityOutput    ToolActivityState = "output"
 	ToolActivityCompleted ToolActivityState = "completed"
@@ -286,6 +287,7 @@ const (
 	ProgressRunCompleted ProgressPhase = "run_completed"
 	ProgressRunFailed    ProgressPhase = "run_failed"
 	ProgressActivityGap  ProgressPhase = "activity_gap"
+	ProgressPlanSnapshotUnavailable ProgressPhase = "plan_snapshot_unavailable"
 )
 
 // ExecutionProgress carries a bounded milestone, not a live UI presentation
