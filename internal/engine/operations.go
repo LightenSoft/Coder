@@ -837,6 +837,9 @@ func (m *OperationManager) publishLocked(entry *operationEntry, event Event) {
 	if event.OccurredAt.IsZero() {
 		event.OccurredAt = m.clock()
 	}
+	if event.Tool != nil && event.Tool.OccurredAt.IsZero() {
+		event.Tool.OccurredAt = event.OccurredAt
+	}
 	if event.Operation != nil {
 		event.Operation.EventCursor = entry.sequence
 		event.Operation = operationPointer(*event.Operation)
