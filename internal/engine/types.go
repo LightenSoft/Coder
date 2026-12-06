@@ -285,6 +285,7 @@ type ProgressPhase string
 const (
 	ProgressRunCompleted ProgressPhase = "run_completed"
 	ProgressRunFailed    ProgressPhase = "run_failed"
+	ProgressActivityGap  ProgressPhase = "activity_gap"
 )
 
 // ExecutionProgress carries a bounded milestone, not a live UI presentation
