@@ -67,10 +67,10 @@ func (x agentOperationExecutor) ExecuteOperation(
 			emit(engine.Event{
 				Type: engine.EventToolActivity,
 				Tool: &engine.ToolActivity{
-					CallID: value.ToolUse.ID,
-					Name:   value.ToolUse.Name,
+					CallID:  value.ToolUse.ID,
+					Name:    value.ToolUse.Name,
 					Attempt: 1,
-					State:  engine.ToolActivityStarted,
+					State:   engine.ToolActivityStarted,
 				},
 			})
 		case agentic.StreamEventToolResult:
@@ -80,10 +80,10 @@ func (x agentOperationExecutor) ExecuteOperation(
 			emit(engine.Event{
 				Type: engine.EventToolActivity,
 				Tool: &engine.ToolActivity{
-					CallID: value.ToolCallID,
-					Name:   toolNames[value.ToolCallID],
+					CallID:  value.ToolCallID,
+					Name:    toolNames[value.ToolCallID],
 					Attempt: 1,
-					State:  engine.ToolActivityCompleted,
+					State:   engine.ToolActivityCompleted,
 				},
 			})
 		case agentic.StreamEventError:
