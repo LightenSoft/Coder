@@ -173,3 +173,46 @@ func TestAgentOperationReconcilerPropagatesContextCancellation(t *testing.T) {
 		t.Fatalf("ReconcileOperation() error = %v, want context cancellation", err)
 	}
 }
+
+func TestAgentRuntimeHolderUsesCurrentEngineAfterModelSwitch(t *testing.T) {
+	holder := &agentRuntimeHolder{}
+	first := &fakeAgentRuntime{stream: makeAgentStream(
+		agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "first"},
+	)}
+	second := &fakeAgentRuntime{stream: makeAgentStream(
+		agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "second"},
+	)}
+	holder.Set(first)
+	executor := agentOperationExecutor{agent: holder}
+
+	firstResult, err := executor.ExecuteOperation(context.Background(), engine.Operation{
+		SessionID: "0123456789abcdef01234567",
+	}, "prompt one", func(engine.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstResult.FinalMessage != "first" || first.runCalls != 1 {
+		t.Fatalf("first engine result/calls = %q/%d", firstResult.FinalMessage, first.runCalls)
+	}
+
+	holder.Set(second)
+	secondResult, err := executor.ExecuteOperation(context.Background(), engine.Operation{
+		SessionID: "0123456789abcdef01234567",
+	}, "prompt two", func(engine.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secondResult.FinalMessage != "second" || second.runCalls != 1 {
+		t.Fatalf("second engine result/calls = %q/%d", secondResult.FinalMessage, second.runCalls)
+	}
+	if first.runCalls != 1 {
+		t.Fatalf("old engine received %d calls after replacement", first.runCalls)
+	}
+
+	if _, _, err := holder.RecoverSession(context.Background(), "0123456789abcdef01234567", nil); err != nil {
+		t.Fatal(err)
+	}
+	if second.recoverCalls != 1 || first.recoverCalls != 0 {
+		t.Fatalf("recovery calls old/new = %d/%d, want 0/1", first.recoverCalls, second.recoverCalls)
+	}
+}
