@@ -7,9 +7,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type EventType string
@@ -21,6 +24,7 @@ const (
 	EventCompleted         EventType = "completed"
 	EventFailed            EventType = "failed"
 	EventSuspended         EventType = "suspended"
+	EventGap               EventType = "event_gap"
 )
 
 const maxPayloadRunes = 6000
@@ -29,6 +33,7 @@ const maxPayloadRunes = 6000
 // event with the model-emitted tool call without adding it to chat history.
 type Event struct {
 	Type      EventType
+	SessionID string
 	CallID    string
 	Name      string
 	Attempt   int
@@ -42,12 +47,83 @@ type Event struct {
 
 // Broker is a buffered, single-consumer event stream shared by tool handlers
 // and the TUI. The buffer prevents normal UI render latency from stalling tools.
+const (
+	defaultSubscriberBuffer = 256
+	maxSubscriberBuffer     = 4096
+)
+
+// Broker preserves the legacy TUI event channel and offers bounded,
+// session-scoped observer subscriptions for independent engine consumers.
 type Broker struct {
 	events chan Event
+
+	mu          sync.Mutex
+	nextSubID   uint64
+	subscribers map[uint64]activitySubscriber
+}
+
+type activitySubscriber struct {
+	sessionID string
+	events    chan Event
 }
 
 func NewBroker() *Broker {
-	return &Broker{events: make(chan Event, 256)}
+	return &Broker{
+		events:      make(chan Event, 256),
+		subscribers: make(map[uint64]activitySubscriber),
+	}
+}
+
+// Subscribe adds an independent, bounded observer without competing with the
+// legacy Events consumer. A slow observer receives one EventGap marker and is
+// closed; publishing never waits for observer consumption.
+func (b *Broker) Subscribe(sessionID string, bufferSize int) (<-chan Event, func(), error) {
+	if b == nil {
+		return nil, nil, fmt.Errorf("activity broker is nil")
+	}
+	if !validSessionID(sessionID) {
+		return nil, nil, fmt.Errorf("valid session ID is required")
+	}
+	if bufferSize <= 0 {
+		bufferSize = defaultSubscriberBuffer
+	}
+	if bufferSize > maxSubscriberBuffer {
+		return nil, nil, fmt.Errorf("activity subscriber buffer must not exceed %d", maxSubscriberBuffer)
+	}
+
+	ch := make(chan Event, bufferSize)
+	b.mu.Lock()
+	b.nextSubID++
+	id := b.nextSubID
+	b.subscribers[id] = activitySubscriber{sessionID: sessionID, events: ch}
+	b.mu.Unlock()
+
+	var once sync.Once
+	unsubscribe := func() {
+		once.Do(func() {
+			b.mu.Lock()
+			if sub, ok := b.subscribers[id]; ok {
+				delete(b.subscribers, id)
+				close(sub.events)
+			}
+			b.mu.Unlock()
+		})
+	}
+	return ch, unsubscribe, nil
+}
+
+func validSessionID(value string) bool {
+	if len(value) != 24 {
+		return false
+	}
+	for _, character := range value {
+		if !((character >= '0' && character <= '9') ||
+			(character >= 'a' && character <= 'f') ||
+			(character >= 'A' && character <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *Broker) Events() <-chan Event {
@@ -67,6 +143,31 @@ func (b *Broker) Publish(ctx context.Context, event Event) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	b.mu.Lock()
+	for id, subscriber := range b.subscribers {
+		if subscriber.sessionID != event.SessionID {
+			continue
+		}
+		select {
+		case subscriber.events <- event:
+		default:
+			for {
+				select {
+				case <-subscriber.events:
+				default:
+					goto subscriberDrained
+				}
+			}
+		subscriberDrained:
+			gap := Event{Type: EventGap, SessionID: subscriber.sessionID, At: time.Now().UTC()}
+			subscriber.events <- gap
+			close(subscriber.events)
+			delete(b.subscribers, id)
+		}
+	}
+	b.mu.Unlock()
+
 	select {
 	case b.events <- event:
 	case <-ctx.Done():
@@ -134,6 +235,22 @@ func isSensitiveKey(key string) bool {
 // so terminal output retains its original line structure in the transient UI.
 func FormatOutput(value string) string {
 	return redactText(value)
+}
+
+// FormatOutputPreview redacts and bounds one transient output chunk. The
+// original byte count is returned so a host can distinguish an exact preview
+// from a truncated one without receiving unbounded tool output.
+func FormatOutputPreview(value string, maxBytes int) (preview string, originalBytes int, truncated bool) {
+	safe := redactText(value)
+	originalBytes = len(safe)
+	if maxBytes <= 0 || len(safe) <= maxBytes {
+		return safe, originalBytes, false
+	}
+	end := maxBytes
+	for end > 0 && !utf8.ValidString(safe[:end]) {
+		end--
+	}
+	return safe[:end] + "… [truncated]", originalBytes, true
 }
 
 // FormatText redacts common credential patterns and bounds raw activity text.
