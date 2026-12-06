@@ -352,6 +352,7 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 		idempotencyHash: hashIdempotencyKey(request.IdempotencyKey),
 		fingerprint:     fingerprint,
 		prompt:          request.Prompt,
+		sequenceLimit:   operationSequenceBlock,
 		replayFloor:     0,
 		subscribers:     make(map[uint64]*operationSubscriber),
 	}
