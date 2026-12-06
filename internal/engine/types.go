@@ -208,7 +208,6 @@ const (
 	ToolActivityResultCommitted  ToolActivityState = "result_committed"
 	ToolActivityExecutionFinished ToolActivityState = "execution_finished"
 	ToolActivityStarted   ToolActivityState = "started"
-	ToolActivityOutput    ToolActivityState = "output"
 	ToolActivityCompleted ToolActivityState = "completed"
 	ToolActivityFailed    ToolActivityState = "failed"
 	ToolActivitySuspended ToolActivityState = "suspended"
