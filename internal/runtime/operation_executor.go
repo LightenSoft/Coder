@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	agentic "github.com/regularkevvv/agentic"
 
@@ -16,6 +17,51 @@ import (
 type agentRuntime interface {
 	RunStream(context.Context, string, string, []agentic.Message) (*agentic.StreamResult, []string, error)
 	RecoverSession(context.Context, string, []agentic.Message) ([]agentic.Message, []string, error)
+}
+
+// agentRuntimeHolder keeps the operation service pointed at the currently
+// selected model engine. Model switching replaces the target atomically;
+// already-running operations retain the engine they started with.
+type agentRuntimeHolder struct {
+	mu     sync.RWMutex
+	engine agentRuntime
+}
+
+func (h *agentRuntimeHolder) Set(engine agentRuntime) {
+	h.mu.Lock()
+	h.engine = engine
+	h.mu.Unlock()
+}
+
+func (h *agentRuntimeHolder) current() agentRuntime {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.engine
+}
+
+func (h *agentRuntimeHolder) RunStream(
+	ctx context.Context,
+	conversationID string,
+	prompt string,
+	history []agentic.Message,
+) (*agentic.StreamResult, []string, error) {
+	engine := h.current()
+	if engine == nil {
+		return nil, nil, errors.New("no active agent engine is configured")
+	}
+	return engine.RunStream(ctx, conversationID, prompt, history)
+}
+
+func (h *agentRuntimeHolder) RecoverSession(
+	ctx context.Context,
+	conversationID string,
+	history []agentic.Message,
+) ([]agentic.Message, []string, error) {
+	engine := h.current()
+	if engine == nil {
+		return nil, nil, errors.New("no active agent engine is configured")
+	}
+	return engine.RecoverSession(ctx, conversationID, history)
 }
 
 type agentOperationExecutor struct {
