@@ -336,3 +336,44 @@ func TestAgentStreamMapperIgnoresUnknownAndRawArgumentEvents(t *testing.T) {
 		t.Fatalf("unknown event mapping = %#v, mapped=%v, err=%v", unknown, mapped, err)
 	}
 }
+
+func TestMapPlanEventReloadsCurrentDurableSnapshot(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := store.CreatePlan(sessionID, session.Plan{
+		Title: "Initial title",
+		Objective: "A stable objective",
+		Tasks: []session.PlanTask{{Title: "Implement"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := store.UpdatePlan(sessionID, func(plan *session.Plan) error {
+		plan.Title = "Current title"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A buffered PlanEvent may be coalesced or stale. The adapter must reload
+	// both durable documents instead of forwarding the notification's fields.
+	event, ok := mapPlanEvent(store, session.PlanEvent{
+		SessionID: sessionID,
+		Revision:  created.Revision,
+		Status:    created.Status,
+	})
+	if !ok || event.Type != engine.EventPlanUpdated || event.Plan == nil {
+		t.Fatalf("mapped event = %#v, ok=%v", event, ok)
+	}
+	if event.Plan.Revision != updated.Revision || event.Plan.Status != string(updated.Status) {
+		t.Fatalf("plan snapshot = %#v, want revision %d status %s",
+			event.Plan, updated.Revision, updated.Status)
+	}
+}
