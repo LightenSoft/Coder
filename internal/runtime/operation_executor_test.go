@@ -53,7 +53,7 @@ func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 		agentic.StreamEvent{Type: agentic.StreamEventThinkingDelta, Delta: "Checking the project"},
 		agentic.StreamEvent{Type: agentic.StreamEventToolCallStart, ToolUse: &agentic.ToolUse{ID: "call-1", Name: "read_file"}},
 		agentic.StreamEvent{Type: agentic.StreamEventToolCallDelta, ToolCallID: "call-1", Delta: `{"api_key":"must-not-forward"}`},
-		agentic.StreamEvent{Type: agentic.StreamEventToolResult, ToolCallID: "call-1"},
+		agentic.StreamEvent{Type: agentic.StreamEventToolResult, ToolCallID: "call-1", Delta: "result=password=must-not-leak"},
 		agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "world"},
 		agentic.StreamEvent{Type: agentic.StreamEventDone, FinishReason: agentic.FinishReasonStop},
 	)
@@ -104,7 +104,10 @@ func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 		t.Fatalf("tool start event = %#v", events[2].Tool)
 	}
 	if events[3].Tool == nil || events[3].Tool.State != engine.ToolActivityResultCommitted ||
-		events[3].Tool.CallID != "call-1" {
+		events[3].Tool.CallID != "call-1" ||
+		events[3].Tool.OutputTruncated ||
+		strings.Contains(events[3].Tool.ResultPreview, "must-not-leak") ||
+		!strings.Contains(events[3].Tool.ResultPreview, "[REDACTED]") {
 		t.Fatalf("tool result event = %#v", events[3].Tool)
 	}
 	if events[4].Type != engine.EventAssistantDelta {
@@ -286,7 +289,7 @@ func TestAgentOperationExecutorMapsToolActivityAndPlanEvents(t *testing.T) {
 		t.Fatalf("ExecuteOperation() error = %v", err)
 	}
 
-	var planFound, startedFound, outputFound, executionFinishedFound, completedFound bool
+	var planFound, startedFound, outputFound, executionFinishedFound, completedFound, executionFinishedFound bool
 	for _, event := range events {
 		switch {
 		case event.Type == engine.EventPlanUpdated:
@@ -298,7 +301,7 @@ func TestAgentOperationExecutorMapsToolActivityAndPlanEvents(t *testing.T) {
 			outputFound = event.Tool.OutputTruncated && event.Tool.OutputBytes > maxToolOutputPreviewBytes &&
 				!strings.Contains(event.Tool.Output, "hidden")
 		case event.Type == engine.EventToolActivity && event.Tool != nil &&
-			event.Tool.State == engine.ToolActivityCompleted && event.Tool.Output != "":
+			event.Tool.State == engine.ToolActivityExecutionFinished:
 			executionFinishedFound = event.Tool.Succeeded && event.Tool.Output == "test output"
 		case event.Type == engine.EventToolActivity && event.Tool != nil &&
 			event.Tool.State == engine.ToolActivityCompleted && event.Tool.ResultPreview != "":
