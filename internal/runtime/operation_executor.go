@@ -9,7 +9,9 @@ import (
 
 	agentic "github.com/regularkevvv/agentic"
 
+	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/session"
 )
 
 // agentRuntime is the narrow execution surface required by the operation
@@ -64,8 +66,15 @@ func (h *agentRuntimeHolder) RecoverSession(
 	return engine.RecoverSession(ctx, conversationID, history)
 }
 
+const (
+	operationActivityBufferSize = 256
+	maxToolOutputPreviewBytes    = 16 * 1024
+)
+
 type agentOperationExecutor struct {
-	agent agentRuntime
+	agent     agentRuntime
+	activity  *activityevents.Broker
+	sessions  *session.Store
 }
 
 func (x agentOperationExecutor) ExecuteOperation(
@@ -74,6 +83,28 @@ func (x agentOperationExecutor) ExecuteOperation(
 	prompt string,
 	emit func(engine.Event),
 ) (engine.OperationResult, error) {
+	var activityEvents <-chan activityevents.Event
+	var unsubscribeActivity func()
+	if x.activity != nil {
+		events, unsubscribe, err := x.activity.Subscribe(operation.SessionID, operationActivityBufferSize)
+		if err != nil {
+			return engine.OperationResult{}, fmt.Errorf("subscribe to tool activity: %w", err)
+		}
+		activityEvents, unsubscribeActivity = events, unsubscribe
+	}
+	if unsubscribeActivity != nil {
+		defer unsubscribeActivity()
+	}
+
+	var planEvents <-chan session.PlanEvent
+	var unsubscribePlans func()
+	if x.sessions != nil {
+		planEvents, unsubscribePlans = x.sessions.SubscribePlanEvents()
+	}
+	if unsubscribePlans != nil {
+		defer unsubscribePlans()
+	}
+
 	stream, uncertainTools, err := x.agent.RunStream(ctx, operation.SessionID, prompt, nil)
 	result := engine.OperationResult{Warnings: append([]string(nil), uncertainTools...)}
 	if err != nil {
@@ -86,59 +117,67 @@ func (x agentOperationExecutor) ExecuteOperation(
 	var assistantText strings.Builder
 	toolNames := make(map[string]string)
 	var streamErr error
-	for value := range stream.Events {
-		switch value.Type {
-		case agentic.StreamEventTextDelta:
-			if value.Delta == "" {
+	streamEvents := stream.Events
+	ctxDone := ctx.Done()
+
+	for streamEvents != nil {
+		select {
+		case value, ok := <-streamEvents:
+			if !ok {
+				streamEvents = nil
 				continue
 			}
-			assistantText.WriteString(value.Delta)
-			emit(engine.Event{
-				Type: engine.EventAssistantDelta,
-				Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: value.Delta},
-			})
-		case agentic.StreamEventThinkingDelta:
-			if value.Delta == "" {
+			event, mapped, eventErr := mapAgentStreamEvent(value, toolNames)
+			if mapped {
+				emit(event)
+			}
+			if eventErr != nil {
+				streamErr = eventErr
+			}
+			if value.Type == agentic.StreamEventTextDelta {
+				assistantText.WriteString(value.Delta)
+			}
+
+		case value, ok := <-activityEvents:
+			if !ok {
+				activityEvents = nil
 				continue
 			}
-			emit(engine.Event{
-				Type: engine.EventThinkingDelta,
-				Text: &engine.TextDelta{Channel: engine.TextChannelThinking, Text: value.Delta},
-			})
-		case agentic.StreamEventToolCallStart:
-			if value.ToolUse == nil || value.ToolUse.ID == "" {
+			if event, mapped := mapActivityEvent(value); mapped {
+				emit(event)
+			}
+
+		case value, ok := <-planEvents:
+			if !ok {
+				planEvents = nil
 				continue
 			}
-			toolNames[value.ToolUse.ID] = value.ToolUse.Name
-			emit(engine.Event{
-				Type: engine.EventToolActivity,
-				Tool: &engine.ToolActivity{
-					CallID:  value.ToolUse.ID,
-					Name:    value.ToolUse.Name,
-					Attempt: 1,
-					State:   engine.ToolActivityStarted,
-				},
-			})
-		case agentic.StreamEventToolResult:
-			if value.ToolCallID == "" {
-				continue
+			if value.SessionID == operation.SessionID {
+				emit(engine.Event{
+					Type: engine.EventPlanUpdated,
+					Plan: &engine.PlanUpdate{
+						SessionID:        value.SessionID,
+						Revision:         value.Revision,
+						Status:           string(value.Status),
+						WorkflowRevision: value.WorkflowRevision,
+						WorkflowStage:    string(value.WorkflowStage),
+					},
+				})
 			}
-			emit(engine.Event{
-				Type: engine.EventToolActivity,
-				Tool: &engine.ToolActivity{
-					CallID:  value.ToolCallID,
-					Name:    toolNames[value.ToolCallID],
-					Attempt: 1,
-					State:   engine.ToolActivityCompleted,
-				},
-			})
-		case agentic.StreamEventError:
-			streamErr = value.Error
-			if streamErr == nil {
-				streamErr = errors.New("agent stream reported an unspecified error")
-			}
+
+		case <-ctxDone:
+			// Continue draining the agent stream so its terminal result and
+			// final tool/plan notifications remain ordered before completion.
+			ctxDone = nil
 		}
 	}
+
+	// The Agentic stream closes only after its prompt and durable snapshot have
+	// settled. Drain already-published side-channel notifications before
+	// unsubscribing so the last tool result and plan revision are not lost.
+	drainActivityEvents(activityEvents, emit)
+	drainPlanEvents(planEvents, operation.SessionID, emit)
+
 	result.FinalMessage = assistantText.String()
 	if streamErr != nil {
 		return result, streamErr
@@ -150,6 +189,182 @@ func (x agentOperationExecutor) ExecuteOperation(
 		return result, fmt.Errorf("agent execution ended with status %d", snapshot.Status)
 	}
 	return result, nil
+}
+
+func drainActivityEvents(events <-chan activityevents.Event, emit func(engine.Event)) {
+	for events != nil {
+		select {
+		case value, ok := <-events:
+			if !ok {
+				return
+			}
+			if event, mapped := mapActivityEvent(value); mapped {
+				emit(event)
+			}
+		default:
+			return
+		}
+	}
+}
+
+func drainPlanEvents(events <-chan session.PlanEvent, sessionID string, emit func(engine.Event)) {
+	for events != nil {
+		select {
+		case value, ok := <-events:
+			if !ok {
+				return
+			}
+			if value.SessionID != sessionID {
+				continue
+			}
+			emit(engine.Event{
+				Type: engine.EventPlanUpdated,
+				Plan: &engine.PlanUpdate{
+					SessionID:        value.SessionID,
+					Revision:         value.Revision,
+					Status:           string(value.Status),
+					WorkflowRevision: value.WorkflowRevision,
+					WorkflowStage:    string(value.WorkflowStage),
+				},
+			})
+		default:
+			return
+		}
+	}
+}
+
+func mapAgentStreamEvent(
+	value agentic.StreamEvent,
+	toolNames map[string]string,
+) (engine.Event, bool, error) {
+	switch value.Type {
+	case agentic.StreamEventTextDelta:
+		if value.Delta == "" {
+			return engine.Event{}, false, nil
+		}
+		return engine.Event{
+			Type: engine.EventAssistantDelta,
+			Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: value.Delta},
+		}, true, nil
+
+	case agentic.StreamEventThinkingDelta:
+		if value.Delta == "" {
+			return engine.Event{}, false, nil
+		}
+		return engine.Event{
+			Type: engine.EventThinkingDelta,
+			Text: &engine.TextDelta{Channel: engine.TextChannelThinking, Text: value.Delta},
+		}, true, nil
+
+	case agentic.StreamEventToolCallStart:
+		if value.ToolUse == nil || value.ToolUse.ID == "" {
+			return engine.Event{}, false, nil
+		}
+		toolNames[value.ToolUse.ID] = value.ToolUse.Name
+		return engine.Event{
+			Type: engine.EventToolActivity,
+			Tool: &engine.ToolActivity{
+				CallID: value.ToolUse.ID,
+				Name:   value.ToolUse.Name,
+				State:  engine.ToolActivityPlanned,
+			},
+		}, true, nil
+
+	case agentic.StreamEventToolCallDelta:
+		// Raw JSON argument fragments are intentionally not forwarded. The
+		// activity instrumentation provides a redacted ArgumentsPreview when
+		// the admitted tool handler starts.
+		return engine.Event{}, false, nil
+
+	case agentic.StreamEventToolResult:
+		if value.ToolCallID == "" {
+			return engine.Event{}, false, nil
+		}
+		return engine.Event{
+			Type: engine.EventToolResultCommitted,
+			Tool: &engine.ToolActivity{
+				CallID: value.ToolCallID,
+				Name:   toolNames[value.ToolCallID],
+				State:  engine.ToolActivityResultCommitted,
+			},
+		}, true, nil
+
+	case agentic.StreamEventDone:
+		progress := &engine.ExecutionProgress{
+			Phase:        engine.ProgressRunCompleted,
+			FinishReason: string(value.FinishReason),
+		}
+		return engine.Event{Type: engine.EventExecutionProgress, Progress: progress}, true, nil
+
+	case agentic.StreamEventError:
+		err := value.Error
+		if err == nil {
+			err = errors.New("agent stream reported an unspecified error")
+		}
+		return engine.Event{
+			Type: engine.EventExecutionProgress,
+			Progress: &engine.ExecutionProgress{
+				Phase:   engine.ProgressRunFailed,
+				Message: activityevents.FormatText(err.Error()),
+			},
+		}, true, err
+
+	default:
+		// Unknown Agentic stream events are ignored. The engine's operation
+		// terminal events remain authoritative for completion and failure.
+		return engine.Event{}, false, nil
+	}
+}
+
+func mapActivityEvent(value activityevents.Event) (engine.Event, bool) {
+	if value.Type == activityevents.EventGap {
+		return engine.Event{
+			Type: engine.EventObservationGap,
+			Progress: &engine.ExecutionProgress{
+				Message: "Some tool activity events were dropped because the bounded observer queue was full. Refresh the operation snapshot before relying on the activity history.",
+			},
+		}, true
+	}
+
+	tool := &engine.ToolActivity{
+		CallID:     value.CallID,
+		Name:       value.Name,
+		Attempt:    value.Attempt,
+		Succeeded:  value.Succeeded,
+		OccurredAt: value.At,
+	}
+	switch value.Type {
+	case activityevents.EventStarted:
+		tool.State = engine.ToolActivityStarted
+		tool.ArgumentsPreview = value.Arguments
+	case activityevents.EventOutput, activityevents.EventExecutionFinished:
+		tool.Output, tool.OutputBytes, tool.OutputTruncated = activityevents.FormatOutputPreview(
+			value.Output,
+			maxToolOutputPreviewBytes,
+		)
+		if value.Type == activityevents.EventOutput {
+			tool.State = engine.ToolActivityOutput
+		} else if value.Succeeded {
+			tool.State = engine.ToolActivityCompleted
+		} else {
+			tool.State = engine.ToolActivityFailed
+		}
+		tool.Error = activityevents.FormatText(value.Error)
+	case activityevents.EventCompleted:
+		tool.State = engine.ToolActivityCompleted
+		tool.ResultPreview = value.Result
+		tool.Succeeded = true
+	case activityevents.EventFailed:
+		tool.State = engine.ToolActivityFailed
+		tool.Error = activityevents.FormatText(value.Error)
+		tool.Succeeded = false
+	case activityevents.EventSuspended:
+		tool.State = engine.ToolActivitySuspended
+		tool.ResultPreview = value.Result
+	default:
+		return engine.Event{}, false
+	}
+	return engine.Event{Type: engine.EventToolActivity, Tool: tool}, true
 }
 
 type agentOperationReconciler struct {
@@ -167,7 +382,7 @@ func (x agentOperationReconciler) ReconcileOperation(
 		}
 		return engine.OperationReconciliation{
 			State:    engine.RecoveryStateNeedsAttention,
-			Warnings: []string{err.Error()},
+			Warnings: []string{activityevents.FormatText(err.Error())},
 		}, nil
 	}
 	if len(uncertainTools) > 0 {
