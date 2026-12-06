@@ -276,15 +276,15 @@ type PlanUpdate struct {
 type EventType string
 
 const (
-	EventAssistantDelta      EventType = "assistant.delta"
-	EventThinkingDelta       EventType = "thinking.delta"
-	EventToolActivity        EventType = "tool.activity"
-	EventApprovalRequested   EventType = "approval.requested"
-	EventApprovalResolved    EventType = "approval.resolved"
-	EventPlanUpdated         EventType = "plan.updated"
-	EventOperationUpdated    EventType = "operation.updated"
+	EventAssistantDelta     EventType = "assistant.delta"
+	EventThinkingDelta      EventType = "thinking.delta"
+	EventToolActivity       EventType = "tool.activity"
+	EventApprovalRequested  EventType = "approval.requested"
+	EventApprovalResolved   EventType = "approval.resolved"
+	EventPlanUpdated        EventType = "plan.updated"
+	EventOperationUpdated   EventType = "operation.updated"
 	EventOperationCompleted EventType = "operation.completed"
-	EventOperationFailed     EventType = "operation.failed"
+	EventOperationFailed    EventType = "operation.failed"
 	EventOperationCancelled EventType = "operation.cancelled"
 )
 
