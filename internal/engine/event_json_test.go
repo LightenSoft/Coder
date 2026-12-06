@@ -9,20 +9,20 @@ import (
 
 func TestEventDTOUsesStableSnakeCaseWireFields(t *testing.T) {
 	event := Event{
-		EventID: "op_1:7",
-		Sequence: 7,
+		EventID:     "op_1:7",
+		Sequence:    7,
 		OperationID: "op_1",
-		SessionID: "0123456789abcdef01234567",
-		Type: EventToolActivity,
-		OccurredAt: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC),
+		SessionID:   "0123456789abcdef01234567",
+		Type:        EventToolActivity,
+		OccurredAt:  time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC),
 		Tool: &ToolActivity{
-			CallID: "call-1",
-			Name: "run_command",
-			Attempt: 2,
-			State: ToolActivityExecutionFinished,
-			Output: "completed",
+			CallID:      "call-1",
+			Name:        "run_command",
+			Attempt:     2,
+			State:       ToolActivityExecutionFinished,
+			Output:      "completed",
 			OutputBytes: 9,
-			Succeeded: true,
+			Succeeded:   true,
 		},
 	}
 	encoded, err := json.Marshal(event)
