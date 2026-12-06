@@ -12,7 +12,7 @@ Operation terminal events (`operation.completed`, `operation.failed`, `operation
 
 ## Wire-shape smoke test
 
-The JSON envelope for an engine event uses snake-case field names (`event_id`, `operation_id`, `session_id`, `occurred_at` and the one selected payload field). The operation manager supplies event identity and correlation metadata; adapters should not construct these values themselves.
+The JSON envelope for an engine event and its operation snapshot payload use snake-case field names (`event_id`, `operation_id`, `session_id`, `occurred_at` and the one selected payload field). The operation manager supplies event identity and correlation metadata; adapters should not construct these values themselves.
 
 ## Event mapping
 
