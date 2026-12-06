@@ -51,6 +51,7 @@ type Runtime struct {
 	PlanEvents                <-chan session.PlanEvent
 	Engine                    *agent.Engine
 	Operations                *enginecontract.OperationManager
+	agentProvider             *agentRuntimeHolder
 	CostService               *cost.Service
 	CostExportDir             string
 	AutoDetectCommandProfiles bool
@@ -94,6 +95,7 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 		telemetry:                 telemetry,
 		appSpan:                   appSpan,
 		cancelApp:                 cancelApp,
+		agentProvider:             &agentRuntimeHolder{},
 	}
 	defer func() {
 		if err != nil {
@@ -175,9 +177,9 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 	r.Operations, err = enginecontract.NewOperationManager(
 		appContext,
 		store,
-		agentOperationExecutor{agent: r.Engine},
+		agentOperationExecutor{agent: r.agentProvider},
 		enginecontract.OperationManagerOptions{
-			Reconciler: agentOperationReconciler{agent: r.Engine},
+			Reconciler: agentOperationReconciler{agent: r.agentProvider},
 		},
 	)
 	if err != nil {
@@ -193,10 +195,18 @@ func (r *Runtime) NewAgent(cfg config.Config) (*agent.Engine, error) {
 	if r == nil || r.Workspace == nil || r.Sessions == nil || r.Approval == nil || r.Activity == nil {
 		return nil, fmt.Errorf("application runtime is not fully initialized")
 	}
-	return agent.New(
+	engine, err := agent.New(
 		cfg, r.Workspace, r.Approval, r.Activity,
 		r.Sessions.HarnessDirectory(), r.Sessions, r.telemetry, r.usageCapture,
 	)
+	if err != nil {
+		return nil, err
+	}
+	r.Engine = engine
+	if r.agentProvider != nil {
+		r.agentProvider.Set(engine)
+	}
+	return engine, nil
 }
 
 // Close stops subscriptions and active work before draining usage persistence
