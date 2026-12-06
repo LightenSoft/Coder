@@ -19,6 +19,12 @@ cmd/coder
             ├── internal/instructions layered AGENTS.md discovery
             ├── internal/websearch   provider-neutral web search/fetch interface and Tavily adapter
             └── internal/ssh         OpenSSH client wrapper
+
+cmd/coder-engine
+  └── internal/headless        non-interactive process host
+       ├── internal/config      TOML loading and validation
+       ├── internal/workspace   canonical workspace boundary
+       └── internal/runtime    same shared composition shown above
 ```
 
 ## Application runtime boundary
@@ -35,12 +41,15 @@ The runtime never reads from stdin, selects a model interactively, or imports
 Bubble Tea. Hosts may request a new agent instance against the same runtime
 services when switching models. The runtime closes subscriptions, cancels
 active work, drains usage persistence, and shuts down telemetry in one place.
-This is the boundary used by the future local sidecar; the TUI remains one host,
-not part of the engine runtime.
+This is the boundary used by the local sidecar. internal/headless constructs
+the same runtime for cmd/coder-engine without importing or initializing Bubble
+Tea. The TUI remains one host, not part of the engine runtime.
 
 ## Dependency direction
 
 - `cmd/coder` parses flags and calls `app.Run`.
+- `cmd/coder-engine` parses sidecar flags and calls `headless.Run`; it handles process signals and has no dependency on `tui`.
+- `headless` loads an already-selected model configuration, validates the workspace, composes `runtime`, and writes a single startup-ready record to stdout. The versioned NDJSON protocol is added in P3-04.
 - `app` owns CLI-specific configuration loading, local model discovery/selection, and Bubble Tea presentation.
 - `runtime` composes the reusable workspace, session store, agent, approval/activity brokers, plan-event subscription, telemetry, and usage/cost services. It owns their shutdown lifecycle and has no terminal UI dependency.
 - A headless host can construct the same runtime from resolved configuration without invoking terminal prompts or importing Bubble Tea.

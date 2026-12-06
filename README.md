@@ -115,6 +115,20 @@ coder --select-model
 The default configuration path is `~/.coder/config.toml`. An example is in [`configs/coder.example.toml`](configs/coder.example.toml).
 Startup flags override and persist the corresponding `[model]` settings in the configuration file, matching the existing provider/model selection behavior. `--api-key-env` names the environment variable that contains the credential; pass the variable name, never the secret value itself. Supported model flags are `--provider`, `--model`, `--base-url`, and `--api-key-env`.
 
+## Headless sidecar
+
+The separate `coder-engine` executable starts the shared application runtime
+without a terminal UI or interactive model discovery. Configure
+`model.provider`, `model.base_url`, and `model.model` first:
+
+    make build-engine
+    ./bin/coder-engine --config ~/.coder/config.toml --workspace /path/to/project
+
+It writes one JSON readiness line to stdout, sends diagnostics to stderr, and
+waits for SIGINT/SIGTERM. The executable currently provides process startup and
+lifecycle only; the versioned NDJSON engine protocol is introduced in P3-04.
+See docs/HEADLESS_ENGINE.md.
+
 ## Configuration
 
 ```toml
@@ -386,11 +400,13 @@ These instructions inform the agent; they do not grant tool permissions or bypas
 ## Development
 
 ```bash
-make fmt       # gofmt all Go files
-make test      # go test ./...
-make lint      # go vet ./...
-make build     # build ./cmd/coder
-make tidy      # go mod tidy
+make fmt         # gofmt all Go files
+make test        # go test ./...
+make lint        # go vet ./...
+make build       # build both coder and coder-engine
+make build-cli   # build only cmd/coder
+make build-engine # build only cmd/coder-engine
+make tidy        # go mod tidy
 ```
 
 The project uses GoReleaser configuration for Darwin/Linux AMD64/ARM64 archives. CI runs formatting-independent test, vet, and build checks on Linux and macOS.
