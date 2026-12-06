@@ -279,18 +279,18 @@ type PlanUpdate struct {
 type EventType string
 
 const (
-	EventAssistantDelta     EventType = "assistant.delta"
-	EventThinkingDelta      EventType = "thinking.delta"
-	EventToolActivity       EventType = "tool.activity"
-	EventApprovalRequested  EventType = "approval.requested"
-	EventApprovalResolved   EventType = "approval.resolved"
-	EventPlanUpdated        EventType = "plan.updated"
-	EventOperationUpdated   EventType = "operation.updated"
-	EventOperationCompleted EventType = "operation.completed"
-	EventOperationFailed    EventType = "operation.failed"
-	EventOperationCancelled EventType = "operation.cancelled"
+	EventAssistantDelta       EventType = "assistant.delta"
+	EventThinkingDelta        EventType = "thinking.delta"
+	EventToolActivity         EventType = "tool.activity"
+	EventApprovalRequested    EventType = "approval.requested"
+	EventApprovalResolved     EventType = "approval.resolved"
+	EventPlanUpdated          EventType = "plan.updated"
+	EventOperationUpdated     EventType = "operation.updated"
+	EventOperationCompleted   EventType = "operation.completed"
+	EventOperationFailed      EventType = "operation.failed"
+	EventOperationCancelled   EventType = "operation.cancelled"
 	EventOperationInterrupted EventType = "operation.interrupted"
-	EventStreamOverflow     EventType = "stream.overflow" // Subscriber must refresh its operation snapshot.
+	EventStreamOverflow       EventType = "stream.overflow" // Subscriber must refresh its operation snapshot.
 )
 
 // Event is a typed notification associated with one operation. Sequence is
