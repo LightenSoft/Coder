@@ -24,6 +24,12 @@ func TestEventDTOUsesStableSnakeCaseWireFields(t *testing.T) {
 			OutputBytes: 9,
 			Succeeded:   true,
 		},
+		Operation: &OperationEventSnapshot{
+			EventCursor: 7,
+			ID:          "op_1",
+			SessionID:   "0123456789abcdef01234567",
+			State:       OperationStateSucceeded,
+		},
 	}
 	encoded, err := json.Marshal(event)
 	if err != nil {
@@ -39,6 +45,8 @@ func TestEventDTOUsesStableSnakeCaseWireFields(t *testing.T) {
 		"\"call_id\"",
 		"\"output_bytes\"",
 		"\"execution_finished\"",
+		"\"event_cursor\"",
+		"\"session_id\"",
 	} {
 		if !strings.Contains(text, field) {
 			t.Errorf("event JSON missing %s: %s", field, text)
