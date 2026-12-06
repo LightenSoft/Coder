@@ -321,6 +321,7 @@ func mapActivityEvent(value activityevents.Event) (engine.Event, bool) {
 		return engine.Event{
 			Type: engine.EventObservationGap,
 			Progress: &engine.ExecutionProgress{
+				Phase:   engine.ProgressActivityGap,
 				Message: "Some tool activity events were dropped because the bounded observer queue was full. Refresh the operation snapshot before relying on the activity history.",
 			},
 		}, true
