@@ -422,6 +422,12 @@ func TestRestoreContinuesEventSequenceAfterReservedRange(t *testing.T) {
 	if _, err := manager.ReconcileOperation(context.Background(), ReconcileOperationRequest{OperationID: "op_sequence"}); err != nil {
 		t.Fatal(err)
 	}
+	manager.mu.Lock()
+	reconciledSequence := manager.operations["op_sequence"].sequence
+	manager.mu.Unlock()
+	if reconciledSequence <= operationSequenceBlock {
+		t.Fatalf("reconciliation event sequence = %d, want greater than reserved range %d", reconciledSequence, operationSequenceBlock)
+	}
 	next, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
 		SessionID: testSessionID, IdempotencyKey: "sequence-next", Prompt: "new",
 	})
