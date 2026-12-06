@@ -66,9 +66,10 @@ type EngineService interface {
 	ReconcileOperation(ctx context.Context, request ReconcileOperationRequest) (Operation, error)
 
 	// SubscribeOperationEvents returns events for one operation, optionally
-	// resuming after a previously observed sequence. The channel is closed when
-	// ctx is cancelled or the service shuts down. Event cursors are scoped to
-	// one operation.
+	// resuming after a previously observed sequence. The channel closes on
+	// terminal completion, context cancellation, service shutdown or overflow.
+	// After overflow or process restart, callers refresh GetOperation and resume
+	// from its EventCursor. Event cursors are scoped to one operation.
 	SubscribeOperationEvents(ctx context.Context, request SubscribeOperationEventsRequest) (<-chan Event, error)
 
 	// RespondToApproval resolves one pending tool approval. Repeating the same
