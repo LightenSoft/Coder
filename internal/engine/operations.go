@@ -65,14 +65,15 @@ type OperationManagerOptions struct {
 
 type operationJournalRecord struct {
 	Version          int       `json:"version"`
-	IdempotencyKey   string    `json:"idempotency_key"`
+	IdempotencyKeyHash string    `json:"idempotency_key_hash"`
+	EventSequence     uint64    `json:"event_sequence"`
 	RequestFingerprint string  `json:"request_fingerprint"`
 	Operation        Operation `json:"operation"`
 }
 
 type operationEntry struct {
 	operation        Operation
-	idempotencyKey   string
+	idempotencyHash   string
 	fingerprint      string
 	prompt           string
 	cancel           context.CancelFunc
@@ -85,6 +86,7 @@ type operationEntry struct {
 
 type operationSubscriber struct {
 	events chan Event
+	done   chan struct{}
 	closed bool
 }
 
@@ -126,6 +128,9 @@ func NewOperationManager(ctx context.Context, journal OperationJournal, executor
 	}
 	if opts.EventBufferSize <= 0 {
 		opts.EventBufferSize = defaultEventBufferSize
+	}
+	if opts.OperationTimeout < 0 {
+		return nil, fmt.Errorf("operation timeout must not be negative")
 	}
 	if opts.EventBufferSize > 4096 {
 		return nil, fmt.Errorf("event buffer size must not exceed 4096")
@@ -178,7 +183,7 @@ func (m *OperationManager) restore() error {
 			return fmt.Errorf("invalid operation journal record %d: %w", index, err)
 		}
 		if previous, ok := latest[record.Operation.ID]; ok {
-			if previous.IdempotencyKey != record.IdempotencyKey ||
+			if previous.IdempotencyKeyHash != record.IdempotencyKeyHash ||
 				previous.RequestFingerprint != record.RequestFingerprint ||
 				previous.Operation.SessionID != record.Operation.SessionID {
 				return fmt.Errorf("operation %q changed its durable identity", record.Operation.ID)
@@ -191,7 +196,7 @@ func (m *OperationManager) restore() error {
 		op := cloneOperation(record.Operation)
 		entry := &operationEntry{
 			operation:       op,
-			idempotencyKey:  record.IdempotencyKey,
+			idempotencyHash:  record.IdempotencyKeyHash,
 			fingerprint:     record.RequestFingerprint,
 			replayAvailable: false,
 			subscribers:     make(map[uint64]*operationSubscriber),
@@ -204,15 +209,15 @@ func (m *OperationManager) restore() error {
 			}
 		}
 
-		if previousID, exists := m.idempotency[entry.idempotencyKey]; exists && previousID != op.ID {
+		if previousID, exists := m.idempotency[entry.idempotencyHash]; exists && previousID != op.ID {
 			previous := m.operations[previousID]
 			if previous == nil || previous.fingerprint != entry.fingerprint {
-				return fmt.Errorf("idempotency key %q is associated with conflicting submissions", entry.idempotencyKey)
+				return fmt.Errorf("idempotency key %q is associated with conflicting submissions", entry.idempotencyHash)
 			}
-			return fmt.Errorf("idempotency key %q is associated with multiple operations", entry.idempotencyKey)
+			return fmt.Errorf("idempotency key %q is associated with multiple operations", entry.idempotencyHash)
 		}
 		m.operations[op.ID] = entry
-		m.idempotency[entry.idempotencyKey] = op.ID
+		m.idempotency[entry.idempotencyHash] = op.ID
 		if blocksSession(entry.operation) {
 			if activeID := m.activeBySession[op.SessionID]; activeID != "" && activeID != op.ID {
 				return fmt.Errorf("session %q has multiple unresolved operations", op.SessionID)
@@ -249,7 +254,7 @@ func validateJournalRecord(record operationJournalRecord) error {
 	if err := validateSessionID(record.Operation.SessionID); err != nil {
 		return err
 	}
-	if err := validateIdempotencyKey(record.IdempotencyKey); err != nil {
+	if err := validateIdempotencyKeyHash(record.IdempotencyKeyHash); err != nil {
 		return err
 	}
 	if len(record.RequestFingerprint) != sha256.Size*2 {
@@ -288,7 +293,8 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 		m.mu.Unlock()
 		return Operation{}, NewServiceError(CodeUnavailable, "operation manager is stopping", true, nil)
 	}
-	if existingID := m.idempotency[request.IdempotencyKey]; existingID != "" {
+	idempotencyHash := hashIdempotencyKey(request.IdempotencyKey)
+	if existingID := m.idempotency[idempotencyHash]; existingID != "" {
 		existing := m.operations[existingID]
 		if existing == nil {
 			m.mu.Unlock()
@@ -335,7 +341,7 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 			SubmittedAt: now,
 			UpdatedAt:   now,
 		},
-		idempotencyKey:  request.IdempotencyKey,
+		idempotencyHash: hashIdempotencyKey(request.IdempotencyKey),
 		fingerprint:     fingerprint,
 		prompt:          request.Prompt,
 		replayAvailable: true,
@@ -359,14 +365,17 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 	}
 	entry.cancel = operationCancel
 	m.operations[id] = entry
-	m.idempotency[entry.idempotencyKey] = id
+	m.idempotency[entry.idempotencyHash] = id
 	m.activeBySession[entry.operation.SessionID] = id
 	m.wg.Add(1)
 	m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
 	snapshot := cloneOperation(entry.operation)
 	m.mu.Unlock()
 
-	go m.run(id, operationCtx)
+	go func() {
+		defer operationCancel()
+		m.run(id, operationCtx)
+	}()
 	return snapshot, nil
 }
 
@@ -480,7 +489,7 @@ func (m *OperationManager) SubscribeOperationEvents(ctx context.Context, request
 		}
 	}
 
-	sub := &operationSubscriber{events: make(chan Event, m.eventSize)}
+	sub := &operationSubscriber{events: make(chan Event, m.eventSize), done: make(chan struct{})}
 	for _, event := range entry.events {
 		if event.Sequence > request.AfterSequence {
 			sub.events <- cloneEvent(event)
@@ -500,6 +509,7 @@ func (m *OperationManager) SubscribeOperationEvents(ctx context.Context, request
 		select {
 		case <-ctx.Done():
 		case <-m.ctx.Done():
+		case <-sub.done:
 		}
 		m.removeSubscriber(request.OperationID, subscriberID)
 	}()
@@ -769,7 +779,8 @@ func (m *OperationManager) finish(operationID string, result OperationResult, ru
 func (m *OperationManager) persistLocked(entry *operationEntry) error {
 	record := operationJournalRecord{
 		Version:            operationJournalVersion,
-		IdempotencyKey:     entry.idempotencyKey,
+		IdempotencyKeyHash: entry.idempotencyHash,
+		EventSequence:      entry.sequence,
 		RequestFingerprint: entry.fingerprint,
 		Operation:          cloneOperation(entry.operation),
 	}
@@ -825,6 +836,7 @@ func (m *OperationManager) publishLocked(entry *operationEntry, event Event) {
 			}
 			subscriber.events <- overflow
 			subscriber.closed = true
+			close(subscriber.done)
 			close(subscriber.events)
 			delete(entry.subscribers, subscriberID)
 		}
@@ -844,6 +856,7 @@ func (m *OperationManager) removeSubscriber(operationID string, subscriberID uin
 	}
 	subscriber.closed = true
 	delete(entry.subscribers, subscriberID)
+	close(subscriber.done)
 	close(subscriber.events)
 }
 
@@ -875,10 +888,13 @@ func newOperationID() (string, error) {
 }
 
 func validateSessionID(value string) error {
-	if strings.TrimSpace(value) == "" || len(value) > 128 {
-		return errors.New("session ID must contain 1 to 128 bytes")
+	if len(value) != 24 {
+		return errors.New("session ID must contain exactly 24 hexadecimal characters")
 	}
-	return validateNoControlCharacters("session ID", value)
+	if _, err := hex.DecodeString(value); err != nil {
+		return errors.New("session ID must contain exactly 24 hexadecimal characters")
+	}
+	return nil
 }
 
 func validateOperationID(value string) error {
@@ -893,6 +909,21 @@ func validateIdempotencyKey(value string) error {
 		return fmt.Errorf("idempotency key must contain 1 to %d bytes", maxIdempotencyKeyBytes)
 	}
 	return validateNoControlCharacters("idempotency key", value)
+}
+
+func hashIdempotencyKey(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func validateIdempotencyKeyHash(value string) error {
+	if len(value) != sha256.Size*2 {
+		return errors.New("idempotency key hash has an invalid length")
+	}
+	if _, err := hex.DecodeString(value); err != nil {
+		return errors.New("idempotency key hash is not hexadecimal")
+	}
+	return nil
 }
 
 func validateNoControlCharacters(field, value string) error {
