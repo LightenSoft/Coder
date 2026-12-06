@@ -168,6 +168,9 @@ type OperationReconciliation struct {
 
 // Operation is the authoritative, queryable state of one accepted request.
 // It intentionally excludes the original prompt and provider-specific history.
+// Operation is the authoritative snapshot for one accepted request. EventCursor
+// is the latest safe resume cursor; it may jump forward after a process restart
+// because sequence ranges are reserved durably before they are used.
 type Operation struct {
 	EventCursor    uint64
 	ID             string
