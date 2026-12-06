@@ -308,11 +308,11 @@ func TestAgentOperationExecutorMapsToolActivityAndPlanEvents(t *testing.T) {
 		}
 	}
 	for name, found := range map[string]bool{
-		"plan update": planFound,
-		"tool started": startedFound,
-		"bounded tool output": outputFound,
+		"plan update":                planFound,
+		"tool started":               startedFound,
+		"bounded tool output":        outputFound,
 		"command execution finished": executionFinishedFound,
-		"tool result": completedFound,
+		"tool result":                completedFound,
 	} {
 		if !found {
 			t.Errorf("missing mapped %s event", name)
@@ -347,9 +347,9 @@ func TestMapPlanEventReloadsCurrentDurableSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := store.CreatePlan(sessionID, session.Plan{
-		Title: "Initial title",
+		Title:     "Initial title",
 		Objective: "A stable objective",
-		Tasks: []session.PlanTask{{Title: "Implement"}},
+		Tasks:     []session.PlanTask{{Title: "Implement"}},
 	})
 	if err != nil {
 		t.Fatal(err)
