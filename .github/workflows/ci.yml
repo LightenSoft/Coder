@@ -46,5 +46,16 @@ jobs:
       - name: Run vet
         run: go vet ./...
 
+      - name: Verify headless dependency boundary
+        run: |
+          if go list -deps ./cmd/coder-engine | grep -E 'internal/tui|charm.land/bubbletea'; then
+            echo "coder-engine must not depend on the terminal UI"
+            exit 1
+          fi
+
+      - name: Build headless engine
+        run: go build ./cmd/coder-engine
+
       - name: Build CLI
         run: go build ./cmd/coder
+
