@@ -831,6 +831,7 @@ func (m *OperationManager) publishLocked(entry *operationEntry, event Event) {
 	entry.sequence++
 	entry.operation.EventCursor = entry.sequence
 	event.Sequence = entry.sequence
+	event.EventID = fmt.Sprintf("%s:%d", entry.operation.ID, entry.sequence)
 	event.OperationID = entry.operation.ID
 	event.SessionID = entry.operation.SessionID
 	if event.OccurredAt.IsZero() {
@@ -863,6 +864,7 @@ func (m *OperationManager) publishLocked(entry *operationEntry, event Event) {
 			}
 		drained:
 			overflow := Event{
+				EventID:     fmt.Sprintf("%s:%d:overflow:%d", entry.operation.ID, event.Sequence, subscriberID),
 				Sequence:    event.Sequence,
 				OperationID: entry.operation.ID,
 				SessionID:   entry.operation.SessionID,
@@ -1085,6 +1087,10 @@ func cloneEvent(event Event) Event {
 	if event.Plan != nil {
 		value := *event.Plan
 		event.Plan = &value
+	}
+	if event.Progress != nil {
+		value := *event.Progress
+		event.Progress = &value
 	}
 	if event.Operation != nil {
 		event.Operation = operationPointer(*event.Operation)
