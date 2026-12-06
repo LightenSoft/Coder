@@ -68,13 +68,13 @@ func (h *agentRuntimeHolder) RecoverSession(
 
 const (
 	operationActivityBufferSize = 256
-	maxToolOutputPreviewBytes    = 16 * 1024
+	maxToolOutputPreviewBytes   = 16 * 1024
 )
 
 type agentOperationExecutor struct {
-	agent     agentRuntime
-	activity  *activityevents.Broker
-	sessions  *session.Store
+	agent    agentRuntime
+	activity *activityevents.Broker
+	sessions *session.Store
 }
 
 func (x agentOperationExecutor) ExecuteOperation(
