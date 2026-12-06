@@ -129,7 +129,7 @@ func TestFormatOutputPreviewRedactsAndBoundsUTF8Output(t *testing.T) {
 	if !truncated || originalBytes <= 48 {
 		t.Fatalf("preview metadata = bytes:%d truncated:%v", originalBytes, truncated)
 	}
-	if len(got) > 48+len("… [truncated]") {
+	if len(got) > 48 {
 		t.Fatalf("preview length = %d, want bounded output", len(got))
 	}
 	if strings.Contains(got, "must-not-leak") {
