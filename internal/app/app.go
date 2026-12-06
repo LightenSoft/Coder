@@ -15,22 +15,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-
-	"github.com/ubpat16/coder/internal/activity"
-	"github.com/ubpat16/coder/internal/agent"
-	"github.com/ubpat16/coder/internal/approval"
-	"github.com/ubpat16/coder/internal/commandsafety"
 	"github.com/ubpat16/coder/internal/config"
-	"github.com/ubpat16/coder/internal/cost"
+	applicationruntime "github.com/ubpat16/coder/internal/runtime"
 	"github.com/ubpat16/coder/internal/model"
-	"github.com/ubpat16/coder/internal/observability"
-	"github.com/ubpat16/coder/internal/session"
-	"github.com/ubpat16/coder/internal/storage"
 	"github.com/ubpat16/coder/internal/tui"
-	"github.com/ubpat16/coder/internal/usage"
-	"github.com/ubpat16/coder/internal/workspace"
 )
 
 type Options struct {
@@ -43,7 +31,12 @@ type Options struct {
 	Version     string
 }
 
+// Run is the CLI/TUI adapter. It owns interactive model discovery and terminal
+// presentation; reusable application services live in internal/runtime.
 func Run(ctx context.Context, opts Options) (runErr error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	restoreLogging, err := configureLogging()
 	if err != nil {
 		return fmt.Errorf("configure file logging: %w", err)
@@ -54,33 +47,6 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 			// so this cleanup diagnostic cannot interfere with the TUI.
 			fmt.Fprintln(os.Stderr, "coder: close log file:", closeErr)
 		}
-	}()
-
-	telemetry, telemetryErr := observability.New(ctx, opts.Version)
-	if telemetryErr != nil {
-		slog.Warn("OpenTelemetry initialization failed; continuing without telemetry", "error_type", fmt.Sprintf("%T", telemetryErr))
-		telemetry = observability.Disabled()
-	}
-	shutdownTelemetry := func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if shutdownErr := telemetry.Shutdown(shutdownCtx); shutdownErr != nil {
-			slog.Warn("OpenTelemetry shutdown failed", "error_type", fmt.Sprintf("%T", shutdownErr))
-		}
-	}
-	defer shutdownTelemetry()
-
-	appContext, cancelApp := context.WithCancel(ctx)
-	ctx, appSpan := telemetry.StartSpan(appContext, "coder.app.run")
-	defer func() {
-		if runErr != nil {
-			appSpan.SetAttributes(attribute.String("coder.outcome", "failed"))
-			appSpan.SetStatus(codes.Error, "application run failed")
-		} else {
-			appSpan.SetAttributes(attribute.String("coder.outcome", "completed"))
-		}
-		cancelApp()
-		appSpan.End()
 	}()
 
 	cfg, configPath, err := loadConfig(opts.ConfigPath)
@@ -96,10 +62,6 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if !isAbsolute(workspaceRoot) {
 		workspaceRoot = join(cwd, workspaceRoot)
 	}
-	w, err := workspace.New(workspaceRoot)
-	if err != nil {
-		return err
-	}
 
 	available := discoverModels(ctx)
 	cfg, err = chooseModel(cfg, opts, available, configPath)
@@ -110,84 +72,18 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		return fmt.Errorf("save configuration: %w", err)
 	}
 
-	// Resolve project command profiles after saving user configuration so the
-	// detected workspace result is runtime state, not persisted as a manual
-	// override for the next project opened by Coder.
-	autoDetectCommandProfiles := cfg.Workspace.AutoDetectCommandProfiles
-	cfg.Workspace.AutoApproveCommandProfiles = commandsafety.ResolveProfiles(
-		w.Root, cfg.Workspace.AutoApproveCommandProfiles, autoDetectCommandProfiles,
-	)
-	// The active list is now resolved for this workspace. Mark this runtime
-	// copy as manual so agent/tool construction does not repeat the scan.
-	cfg.Workspace.AutoDetectCommandProfiles = false
-
-	sessionsDir, err := config.ExpandPath(cfg.Sessions.Directory)
-	if err != nil {
-		return fmt.Errorf("resolve sessions directory: %w", err)
-	}
-	store, err := session.NewStore(sessionsDir, w.Root)
+	runtime, err := applicationruntime.New(ctx, applicationruntime.Options{
+		Config: cfg, ConfigPath: configPath, WorkspaceRoot: workspaceRoot, Version: opts.Version,
+	})
 	if err != nil {
 		return err
 	}
-
-	// Cost tracking is optional and best-effort. A local database or pricing
-	// registry failure must never prevent Coder from starting or running tasks.
-	configDir := filepath.Dir(configPath)
-	pricingRegistry, pricingErr := cost.LoadRegistry(filepath.Join(configDir, "pricing.toml"))
-	if pricingErr != nil {
-		slog.Warn("model pricing registry unavailable; cloud usage will remain unpriced", "error_type", fmt.Sprintf("%T", pricingErr))
-		pricingRegistry, _ = cost.NewRegistry(nil)
-	}
-	usageCapture := usage.Capture{Estimator: cost.NewCalculator(pricingRegistry)}
-	var costService *cost.Service
-	usageDB, usageDBErr := storage.NewSQLiteUsageStore(filepath.Join(configDir, "usage.sqlite3"))
-	if usageDBErr != nil {
-		slog.Warn("cost tracking storage unavailable; continuing without usage persistence", "error_type", fmt.Sprintf("%T", usageDBErr))
-	} else {
-		usageRecorder := storage.NewAsyncUsageRecorder(usageDB, 1024)
-		usageCapture.Recorder = usageRecorder
-		costService = cost.NewService(usageDB, usageRecorder.Flush)
-		defer func() {
-			// Stop any remaining provider work before closing the recorder queue.
-			cancelApp()
-			closeCtx, closeCancel := context.WithTimeout(context.Background(), 6*time.Second)
-			defer closeCancel()
-			if closeErr := usageRecorder.Close(closeCtx); closeErr != nil {
-				slog.Warn("model usage recorder shutdown incomplete", "error_type", fmt.Sprintf("%T", closeErr))
-				// Do not close a database connection that the worker may still be
-				// using. Process shutdown will reclaim it if the queue did not drain.
-				return
-			}
-			if closeErr := usageDB.Close(); closeErr != nil {
-				slog.Warn("model usage database close failed", "error_type", fmt.Sprintf("%T", closeErr))
-			}
-		}()
-	}
-	activeSession, hasActiveSession, err := store.ActiveSession()
-	if err != nil {
-		return fmt.Errorf("find current session: %w", err)
-	}
-	sessionID := ""
-	if hasActiveSession {
-		sessionID = activeSession.ID
-	} else {
-		sessionID, err = store.New(cfg.Model.Provider + "/" + cfg.Model.Model)
-		if err != nil {
-			return fmt.Errorf("create session: %w", err)
-		}
-	}
-
-	broker := approval.NewBroker()
-	activityBroker := activity.NewBroker()
-	planEvents, unsubscribePlanEvents := store.SubscribePlanEvents()
-	defer unsubscribePlanEvents()
-	engine, err := agent.New(cfg, w, broker, activityBroker, store.HarnessDirectory(), store, telemetry, usageCapture)
-	if err != nil {
-		return fmt.Errorf("initialize agent with model %q at %s: %w\n\nCheck that the model server is running, the model is loaded, the configured model ID is correct, and any enabled tool integrations are configured", cfg.Model.Model, cfg.Model.BaseURL, err)
-	}
+	defer func() {
+		runtime.Close(runErr)
+	}()
 
 	switcher := func(provider, modelID string) (tui.ChatEngine, error) {
-		next := cfg
+		next := runtime.Config
 		next.Model.Provider = normalizeProvider(provider)
 		next.Model.Model = modelID
 		switch next.Model.Provider {
@@ -202,7 +98,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		default:
 			return nil, fmt.Errorf("unsupported provider %q", provider)
 		}
-		return agent.New(next, w, broker, activityBroker, store.HarnessDirectory(), store, telemetry, usageCapture)
+		return runtime.NewAgent(next)
 	}
 
 	availableLabels := make([]string, 0, len(available))
@@ -210,24 +106,26 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		availableLabels = append(availableLabels, item.Provider+" / "+item.ID)
 	}
 	program := tea.NewProgram(tui.New(tui.Options{
-		AppContext: ctx,
-		Engine:     engine, Broker: broker, Activity: activityBroker, PlanEvents: planEvents, Sessions: store, SessionID: sessionID,
-		Workspace: w.Root, Provider: cfg.Model.Provider, Model: cfg.Model.Model,
-		ResumeAvailable: hasActiveSession,
-		ConfigPath:      configPath, Available: availableLabels, SwitchModel: switcher,
-		Planning: cfg.Agent.Planning == "automatic", AutoApproveFileMutations: cfg.Workspace.AutoApproveFileMutations,
-		ApprovalPolicy:             cfg.Workspace.EffectiveApprovalPolicy(),
-		AutoApproveSafeCommands:    cfg.Workspace.AutoApproveSafeCommands,
-		AutoApproveCommandCount:    len(cfg.Workspace.AutoApproveCommandAllowlist),
-		AutoApproveCommandProfiles: append([]string(nil), cfg.Workspace.AutoApproveCommandProfiles...),
-		AutoDetectCommandProfiles:  autoDetectCommandProfiles,
-		Verbose:                    cfg.TUI.Verbose,
-		CompactToolActivity:        cfg.TUI.CompactToolActivity,
-		NotificationsEnabled:       cfg.TUI.Notifications,
-		Theme:                      cfg.TUI.Theme,
-		CostService:                costService,
-		CostExportDir:              filepath.Join(configDir, "exports"),
-	}), tea.WithContext(ctx))
+		AppContext: runtime.AppContext,
+		Engine:     runtime.Engine, Broker: runtime.Approval, Activity: runtime.Activity,
+		PlanEvents: runtime.PlanEvents, Sessions: runtime.Sessions, SessionID: runtime.SessionID,
+		Workspace: runtime.Workspace.Root, Provider: runtime.Config.Model.Provider, Model: runtime.Config.Model.Model,
+		ResumeAvailable: runtime.HasActiveSession,
+		ConfigPath:      runtime.ConfigPath, Available: availableLabels, SwitchModel: switcher,
+		Planning: runtime.Config.Agent.Planning == "automatic",
+		AutoApproveFileMutations: runtime.Config.Workspace.AutoApproveFileMutations,
+		ApprovalPolicy: runtime.Config.Workspace.EffectiveApprovalPolicy(),
+		AutoApproveSafeCommands: runtime.Config.Workspace.AutoApproveSafeCommands,
+		AutoApproveCommandCount: len(runtime.Config.Workspace.AutoApproveCommandAllowlist),
+		AutoApproveCommandProfiles: append([]string(nil), runtime.Config.Workspace.AutoApproveCommandProfiles...),
+		AutoDetectCommandProfiles: runtime.AutoDetectCommandProfiles,
+		Verbose: runtime.Config.TUI.Verbose,
+		CompactToolActivity: runtime.Config.TUI.CompactToolActivity,
+		NotificationsEnabled: runtime.Config.TUI.Notifications,
+		Theme: runtime.Config.TUI.Theme,
+		CostService: runtime.CostService,
+		CostExportDir: runtime.CostExportDir,
+	}), tea.WithContext(runtime.AppContext))
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("run terminal interface: %w", err)
 	}
