@@ -203,6 +203,19 @@ type InitializeResult struct {
 	Capabilities    []string   "json:\"capabilities\""
 }
 
+// DecodeInitializeParams strictly decodes the initialize request payload. Unknown
+// nested fields are rejected so both protocol peers apply the same schema rules.
+func DecodeInitializeParams(raw json.RawMessage) (InitializeParams, error) {
+	if err := validateJSONObject("initialize params", raw, false); err != nil {
+		return InitializeParams{}, err
+	}
+	var params InitializeParams
+	if err := decodeStrict(raw, &params); err != nil {
+		return InitializeParams{}, invalid("initialize params are invalid", err)
+	}
+	return params, nil
+}
+
 // Negotiate selects the highest mutually supported minor version and returns
 // the intersection of capabilities. Unknown optional capabilities are ignored;
 // an unknown required capability rejects initialization.
