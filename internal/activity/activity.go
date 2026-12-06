@@ -169,8 +169,30 @@ func (b *Broker) Publish(ctx context.Context, event Event) {
 	b.mu.Unlock()
 
 	select {
-	case b.events <- event:
 	case <-ctx.Done():
+		return
+	default:
+	}
+
+	// Preserve a bounded, non-blocking legacy stream for the TUI. If it falls
+	// behind, discard stale presentation events and leave an explicit gap marker
+	// plus the newest event. Engine observers have their own session-scoped queue.
+	select {
+	case b.events <- event:
+	default:
+		for {
+			select {
+			case <-b.events:
+			default:
+				goto primaryDrained
+			}
+		}
+	primaryDrained:
+		b.events <- Event{Type: EventGap, SessionID: event.SessionID, At: time.Now().UTC()}
+		select {
+		case b.events <- event:
+		default:
+		}
 	}
 }
 
