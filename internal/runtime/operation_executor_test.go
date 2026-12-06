@@ -263,7 +263,7 @@ func TestAgentOperationExecutorMapsToolActivityAndPlanEvents(t *testing.T) {
 			})
 			broker.Publish(context.Background(), activityevents.Event{
 				Type: activityevents.EventExecutionFinished, SessionID: sessionID, CallID: "command-1",
-				Name: "run_command", Output: "test output", Succeeded: true,
+				Name: "run_command", Output: largeOutput, Succeeded: true,
 			})
 			broker.Publish(context.Background(), activityevents.Event{
 				Type: activityevents.EventCompleted, SessionID: sessionID, CallID: "command-1",
@@ -289,7 +289,7 @@ func TestAgentOperationExecutorMapsToolActivityAndPlanEvents(t *testing.T) {
 		t.Fatalf("ExecuteOperation() error = %v", err)
 	}
 
-	var planFound, startedFound, outputFound, executionFinishedFound, completedFound, executionFinishedFound bool
+	var planFound, startedFound, outputFound, executionFinishedFound, completedFound bool
 	for _, event := range events {
 		switch {
 		case event.Type == engine.EventPlanUpdated:
@@ -297,12 +297,11 @@ func TestAgentOperationExecutorMapsToolActivityAndPlanEvents(t *testing.T) {
 		case event.Type == engine.EventToolActivity && event.Tool != nil && event.Tool.State == engine.ToolActivityStarted:
 			startedFound = event.Tool.CallID == "command-1" && event.Tool.Attempt == 2 &&
 				strings.Contains(event.Tool.ArgumentsPreview, "go test")
-		case event.Type == engine.EventToolActivity && event.Tool != nil && event.Tool.State == engine.ToolActivityOutput:
-			outputFound = event.Tool.OutputTruncated && event.Tool.OutputBytes > maxToolOutputPreviewBytes &&
-				!strings.Contains(event.Tool.Output, "hidden")
 		case event.Type == engine.EventToolActivity && event.Tool != nil &&
 			event.Tool.State == engine.ToolActivityExecutionFinished:
-			executionFinishedFound = event.Tool.Succeeded && event.Tool.Output == "test output"
+			outputFound = event.Tool.OutputTruncated && event.Tool.OutputBytes > maxToolOutputPreviewBytes &&
+				!strings.Contains(event.Tool.Output, "hidden")
+			executionFinishedFound = event.Tool.Succeeded && strings.Contains(event.Tool.Output, "[truncated]")
 		case event.Type == engine.EventToolActivity && event.Tool != nil &&
 			event.Tool.State == engine.ToolActivityCompleted && event.Tool.ResultPreview != "":
 			completedFound = event.Tool.CallID == "command-1"
