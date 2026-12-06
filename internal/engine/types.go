@@ -222,6 +222,8 @@ type ToolActivity struct {
 	Attempt          int               `json:"attempt,omitempty"`
 	State            ToolActivityState `json:"state"`
 	ArgumentsPreview string            `json:"arguments_preview,omitempty"`
+	// Output is redacted, bounded text. OutputBytes is the byte length of the
+	// full redacted text before preview truncation.
 	Output           string            `json:"output,omitempty"`
 	OutputBytes      int               `json:"output_bytes,omitempty"`
 	OutputTruncated  bool              `json:"output_truncated,omitempty"`
