@@ -4,26 +4,46 @@ Coder follows a small composition-root architecture. Packages depend inward on s
 
 ```text
 cmd/coder
-  └── internal/app             composition root, startup, discovery, config
+  └── internal/app             CLI startup, model discovery/selection, TUI adapter
        ├── internal/config      TOML schema, defaults, validation
        ├── internal/model       OpenAI-compatible model discovery/provider adapter
-       ├── internal/agent       Agentic runtime, prompts, history processors
        ├── internal/tui         Bubble Tea state machine and interaction
-       ├── internal/approval    approval request/reply broker
-       ├── internal/activity    presentation-only tool lifecycle events
-       ├── internal/observability optional OpenTelemetry providers and metrics
-       ├── internal/session     Session transcript, durable plans, and storage
-       ├── internal/instructions layered AGENTS.md discovery
-       ├── internal/tools       tool schemas, registration, orchestration
-       ├── internal/websearch   provider-neutral web search/fetch interface and Tavily adapter
-       ├── internal/workspace   workspace root and path boundary checks
-       └── internal/ssh         OpenSSH client wrapper
+       └── internal/runtime    reusable service composition and lifecycle
+            ├── internal/agent       Agentic runtime, prompts, history processors
+            ├── internal/approval    approval request/reply broker
+            ├── internal/activity    presentation-only tool lifecycle events
+            ├── internal/observability optional OpenTelemetry providers and metrics
+            ├── internal/session     Session transcript, durable plans, and storage
+            ├── internal/workspace   workspace root and path boundary checks
+            ├── internal/tools       tool schemas, registration, orchestration
+            ├── internal/instructions layered AGENTS.md discovery
+            ├── internal/websearch   provider-neutral web search/fetch interface and Tavily adapter
+            └── internal/ssh         OpenSSH client wrapper
 ```
+
+## Application runtime boundary
+
+`internal/app` is the interactive CLI adapter: it resolves user-facing model
+selection, persists the selected configuration, and adapts the shared runtime
+to Bubble Tea. `internal/runtime` receives an already-resolved configuration
+and canonical workspace root, then owns the reusable application services:
+workspace boundary, session store and active session, agent engine, approval
+and Activity brokers, plan-event subscription, observability provider, and
+usage/cost persistence.
+
+The runtime never reads from stdin, selects a model interactively, or imports
+Bubble Tea. Hosts may request a new agent instance against the same runtime
+services when switching models. The runtime closes subscriptions, cancels
+active work, drains usage persistence, and shuts down telemetry in one place.
+This is the boundary used by the future local sidecar; the TUI remains one host,
+not part of the engine runtime.
 
 ## Dependency direction
 
 - `cmd/coder` parses flags and calls `app.Run`.
-- `app` wires configuration, discovery, workspace, persistence, approval, agent, and TUI.
+- `app` owns CLI-specific configuration loading, local model discovery/selection, and Bubble Tea presentation.
+- `runtime` composes the reusable workspace, session store, agent, approval/activity brokers, plan-event subscription, telemetry, and usage/cost services. It owns their shutdown lifecycle and has no terminal UI dependency.
+- A headless host can construct the same runtime from resolved configuration without invoking terminal prompts or importing Bubble Tea.
 - `agent` depends on `model`, `tools`, `instructions`, `approval`, and `workspace`.
 - `tools` depends on workspace/config/approval/SSH/web-search abstractions. It does not import the TUI.
 - `websearch` owns the provider contract and external search/extraction clients; it does not know about Agentic or the TUI.
@@ -114,7 +134,7 @@ The integration uses Agentic's experimental `harness` module at v0.8.0. Keep the
 
 ## Observability boundary
 
-OpenTelemetry is configured at the application composition root. The `internal/observability` package uses standard OTLP/HTTP exporters and Agentic's optional OpenTelemetry adapter, so Logfire is a backend choice rather than an application dependency. A local `.logfire/logfire_credentials.json` created by `uvx logfire-cli init` is discovered automatically; explicit OTLP configuration takes precedence, and custom/self-hosted Logfire endpoints require `LOGFIRE_BASE_URL`. Agentic content capture remains disabled, and Coder-owned spans contain only low-cardinality outcomes, model/provider identity, recovery state, and timing metadata. In-flight model gauges are periodically sampled for visibility during long generations; they never write to, or advance, the durable execution journal.
+OpenTelemetry is configured and its process lifecycle is owned by `internal/runtime`. The `internal/observability` package uses standard OTLP/HTTP exporters and Agentic's optional OpenTelemetry adapter, so Logfire is a backend choice rather than an application dependency. A local `.logfire/logfire_credentials.json` created by `uvx logfire-cli init` is discovered automatically; explicit OTLP configuration takes precedence, and custom/self-hosted Logfire endpoints require `LOGFIRE_BASE_URL`. Agentic content capture remains disabled, and Coder-owned spans contain only low-cardinality outcomes, model/provider identity, recovery state, and timing metadata. In-flight model gauges are periodically sampled for visibility during long generations; they never write to, or advance, the durable execution journal.
 
 ## Maintainability rules
 
