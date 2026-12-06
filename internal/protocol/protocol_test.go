@@ -90,6 +90,22 @@ func TestDecodeMessageRejectsUnsupportedVersions(t *testing.T) {
 	}
 }
 
+func TestDecodeInitializeParamsRejectsUnknownNestedFields(t *testing.T) {
+	valid := json.RawMessage("{\"client\":{\"name\":\"coder-ide\",\"version\":\"dev\"},\"supported_versions\":[{\"major\":1,\"minor\":0}],\"capabilities\":[]}")
+	params, err := DecodeInitializeParams(valid)
+	if err != nil {
+		t.Fatalf("DecodeInitializeParams() error = %v", err)
+	}
+	if params.Client.Name != "coder-ide" || len(params.SupportedVersions) != 1 {
+		t.Fatalf("decoded initialize params = %+v", params)
+	}
+
+	unknown := json.RawMessage("{\"client\":{\"name\":\"coder-ide\",\"version\":\"dev\",\"future\":true},\"supported_versions\":[{\"major\":1,\"minor\":0}],\"capabilities\":[]}")
+	if _, err := DecodeInitializeParams(unknown); !errors.Is(err, ErrInvalidMessage) {
+		t.Fatalf("DecodeInitializeParams() error = %v, want ErrInvalidMessage", err)
+	}
+}
+
 func TestNegotiateVersionsAndCapabilities(t *testing.T) {
 	params := InitializeParams{
 		Client:            ClientInfo{Name: "coder-ide", Version: "dev"},
