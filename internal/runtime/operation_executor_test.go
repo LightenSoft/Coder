@@ -377,3 +377,38 @@ func TestMapPlanEventReloadsCurrentDurableSnapshot(t *testing.T) {
 			event.Plan, updated.Revision, updated.Status)
 	}
 }
+
+func TestMapActivityEventCoalescesRawOutputUntilExecutionFinished(t *testing.T) {
+	rawChunk := "password=split-sec"
+	if event, mapped := mapActivityEvent(activityevents.Event{
+		Type: activityevents.EventOutput, SessionID: "0123456789abcdef01234567",
+		CallID: "call-1", Output: rawChunk,
+	}); mapped || event.Type != "" {
+		t.Fatalf("raw output chunk was mapped before completion: %#v", event)
+	}
+
+	event, mapped := mapActivityEvent(activityevents.Event{
+		Type: activityevents.EventExecutionFinished, SessionID: "0123456789abcdef01234567",
+		CallID: "call-1", Output: rawChunk + "ret-value", Succeeded: true,
+	})
+	if !mapped || event.Type != engine.EventToolActivity || event.Tool == nil {
+		t.Fatalf("execution-finished event = %#v, mapped=%v", event, mapped)
+	}
+	if strings.Contains(event.Tool.Output, "split-sec") || strings.Contains(event.Tool.Output, "ret-value") ||
+		!strings.Contains(event.Tool.Output, "[REDACTED]") {
+		t.Fatalf("execution output preview leaked a chunk-split secret: %q", event.Tool.Output)
+	}
+	if event.Tool.State != engine.ToolActivityExecutionFinished || !event.Tool.Succeeded {
+		t.Fatalf("execution result = %#v", event.Tool)
+	}
+}
+
+func TestMapActivityGapIsExplicit(t *testing.T) {
+	event, mapped := mapActivityEvent(activityevents.Event{
+		Type: activityevents.EventGap, SessionID: "0123456789abcdef01234567",
+	})
+	if !mapped || event.Type != engine.EventObservationGap || event.Progress == nil ||
+		event.Progress.Phase != engine.ProgressActivityGap {
+		t.Fatalf("activity gap event = %#v, mapped=%v", event, mapped)
+	}
+}
