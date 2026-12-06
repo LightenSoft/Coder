@@ -139,3 +139,21 @@ func TestFormatOutputPreviewRedactsAndBoundsUTF8Output(t *testing.T) {
 		t.Fatalf("preview missing truncation marker: %q", got)
 	}
 }
+
+func TestFormatOutputPreviewRedactsSensitiveJSONValues(t *testing.T) {
+	input := `{"password":"json-secret","nested":{"access_token":"access-secret"},"visible":"safe"}`
+	got, _, truncated := FormatOutputPreview(input, 1024)
+	if truncated {
+		t.Fatal("small JSON preview should not be truncated")
+	}
+	for _, secret := range []string{"json-secret", "access-secret"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("structured output leaked %q: %s", secret, got)
+		}
+	}
+	for _, expected := range []string{"[REDACTED]", "safe"} {
+		if !strings.Contains(got, expected) {
+			t.Errorf("structured output missing %q: %s", expected, got)
+		}
+	}
+}
