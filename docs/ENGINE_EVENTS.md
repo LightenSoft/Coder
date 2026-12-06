@@ -1,0 +1,44 @@
+# Engine event DTOs
+
+This document defines how the Go runtime projects Agentic execution, tool activity and durable planning notifications into renderer-independent `engine.Event` values. It describes the application event stream; the NDJSON envelope has its own transport-wide event sequence.
+
+## Identity, ordering and timestamps
+
+Every event emitted by an accepted operation is assigned its `OperationID`, `SessionID`, UTC `OccurredAt`, monotonically increasing per-operation `Sequence`, and stable `EventID` (`operation_id:sequence`). The sidecar transport adds its own process-wide envelope sequence when it writes an event frame. Consumers should use `EventID` for deduplication and `Sequence` for resuming the operation stream.
+
+The operation manager serializes all mapped event sources through one publish path. Agentic stream order is preserved; activity and plan channels preserve their own source order. Events from independent sources are ordered by the order in which the adapter receives them. A plan event is a notification, not a snapshot: the adapter reloads the current plan and planning workflow from the session store because their notification channel intentionally coalesces rapid updates.
+
+Operation terminal events (`operation.completed`, `operation.failed`, `operation.cancelled`) remain authoritative. `execution.progress` reports an Agentic completion/failure milestone but does not replace the operation's terminal snapshot.
+
+## Event mapping
+
+| Source / current TUI behavior | Engine event / DTO | Notes |
+| --- | --- | --- |
+| Agentic text delta | `assistant.delta` / `TextDelta` | User-visible assistant content; ordered as received |
+| Agentic thinking delta | `thinking.delta` / `TextDelta` | Transient thinking preview; not durable transcript data |
+| Agentic tool-call preview | `tool.activity` / `ToolActivity(planned)` | Includes call ID and name only; raw arguments are not forwarded |
+| Activity instrumentation tool start | `tool.activity` / `ToolActivity(started)` | Includes attempt and redacted argument preview |
+| Activity command output chunks | Coalesced into final `tool.activity(execution_finished)` | Raw chunks are not forwarded to the sidecar because secret values can span chunk boundaries. The existing TUI continues receiving its live local chunk stream |
+| Activity command execution result | `tool.activity(execution_finished)` | Carries redacted output preview, output byte count, truncation flag, success and sanitized error |
+| Agentic committed tool result | `tool.result_committed` / `ToolActivity(result_committed)` | Carries a redacted, bounded result preview and byte/truncation metadata |
+| Activity tool handler completion/failure/suspension | `tool.activity` / corresponding terminal `ToolActivity` state | Distinguishes handler completion from process execution completion |
+| Durable plan or planning workflow notification | `plan.updated` / `PlanUpdate` | Contains the latest available plan and workflow revisions/status; clients reload detailed plan data through the session API |
+| Agentic stream done/error | `execution.progress` | Milestone only; operation state remains authoritative |
+| Activity observer overflow | `observation.gap` | Activity telemetry for that operation is incomplete; this telemetry is not durably retained |
+| Operation event subscriber overflow | `stream.overflow` | Subscriber channel closes; refresh operation state and resume from its current cursor |
+
+Unknown Agentic stream event types are ignored. Raw streamed tool-argument fragments are intentionally not exposed; the admitted tool-start event provides a redacted argument preview instead.
+
+## Bounded output and privacy
+
+Tool output previews crossing the engine event boundary are redacted and capped at 16 KiB per event. `OutputBytes` is the size of the complete redacted text before preview truncation; `OutputTruncated` explicitly reports that the preview is incomplete. Structured tool results use the existing activity formatter, which redacts common sensitive fields and applies its own 6,000-rune preview cap.
+
+There is no durable output-artifact retrieval endpoint in this phase. A truncated event is a preview, not an implicit promise that the original output can be fetched later. Activity notifications are transient telemetry and are not written to the durable session journal. If the observer queue emits `observation.gap`, consumers must treat that operation's activity history as incomplete.
+
+## Explicit non-goals
+
+- Approval request/response state remains on the existing approval broker and is implemented in P3-07 (#42); the current TUI approval pane is not driven by Agentic text or tool activity events.
+- Terminal-only state such as scroll positions, viewport batching, command-pane dismissal, progress narration formatting, local elapsed-time ticks and key handling is not an engine event.
+- Provider-specific thinking signatures and opaque tool argument deltas are not forwarded as renderer-facing DTOs.
+- This phase does not add a durable tool-output archive or output retrieval API.
+- The existing TUI continues consuming its current StreamResult, activity broker and plan-event subscriptions; no React or terminal presentation type is imported by the engine contract.
