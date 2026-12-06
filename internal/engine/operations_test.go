@@ -254,10 +254,12 @@ func TestSubscribeOperationEventsReportsOverflowForSlowConsumer(t *testing.T) {
 	journal := &memoryOperationJournal{}
 	started := make(chan struct{}, 1)
 	emitNow := make(chan struct{})
+	emitted := make(chan struct{})
 	executor := OperationExecutorFunc(func(_ context.Context, _ Operation, _ string, emit func(Event)) (OperationResult, error) {
 		started <- struct{}{}
 		<-emitNow
 		emit(Event{Type: EventAssistantDelta, Text: &TextDelta{Channel: TextChannelAssistant, Text: "one"}})
+		close(emitted)
 		return OperationResult{FinalMessage: "done"}, nil
 	})
 	manager := testManager(t, journal, executor, OperationManagerOptions{EventBufferSize: 1})
@@ -275,6 +277,11 @@ func TestSubscribeOperationEventsReportsOverflowForSlowConsumer(t *testing.T) {
 		t.Fatalf("SubscribeOperationEvents() error = %v", err)
 	}
 	close(emitNow)
+	select {
+	case <-emitted:
+	case <-time.After(time.Second):
+		t.Fatal("executor did not publish its event")
+	}
 	event, ok := <-stream
 	if !ok {
 		t.Fatal("stream closed without an overflow marker")
