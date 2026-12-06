@@ -367,11 +367,11 @@ type Event struct {
 	Type        EventType `json:"type"`
 	OccurredAt  time.Time `json:"occurred_at"`
 
-	Text      *TextDelta         `json:"text,omitempty"`
-	Tool      *ToolActivity      `json:"tool,omitempty"`
-	Approval  *Approval          `json:"approval,omitempty"`
-	Plan      *PlanUpdate        `json:"plan,omitempty"`
-	Progress  *ExecutionProgress `json:"progress,omitempty"`
+	Text      *TextDelta              `json:"text,omitempty"`
+	Tool      *ToolActivity           `json:"tool,omitempty"`
+	Approval  *Approval               `json:"approval,omitempty"`
+	Plan      *PlanUpdate             `json:"plan,omitempty"`
+	Progress  *ExecutionProgress      `json:"progress,omitempty"`
 	Operation *OperationEventSnapshot `json:"operation,omitempty"`
 }
 
