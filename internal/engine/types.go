@@ -223,13 +223,13 @@ type ToolActivity struct {
 	ArgumentsPreview string            `json:"arguments_preview,omitempty"`
 	// Output is redacted, bounded text. OutputBytes is the byte length of the
 	// full redacted text before preview truncation.
-	Output           string    `json:"output,omitempty"`
-	OutputBytes      int       `json:"output_bytes,omitempty"`
-	OutputTruncated  bool      `json:"output_truncated,omitempty"`
-	ResultPreview    string    `json:"result_preview,omitempty"`
-	Error            string    `json:"error,omitempty"`
-	Succeeded        bool      `json:"succeeded"`
-	OccurredAt       time.Time `json:"occurred_at"`
+	Output          string    `json:"output,omitempty"`
+	OutputBytes     int       `json:"output_bytes,omitempty"`
+	OutputTruncated bool      `json:"output_truncated,omitempty"`
+	ResultPreview   string    `json:"result_preview,omitempty"`
+	Error           string    `json:"error,omitempty"`
+	Succeeded       bool      `json:"succeeded"`
+	OccurredAt      time.Time `json:"occurred_at"`
 }
 
 // ApprovalState is the state of an approval request.
@@ -285,9 +285,9 @@ type PlanUpdate struct {
 type ProgressPhase string
 
 const (
-	ProgressRunCompleted ProgressPhase = "run_completed"
-	ProgressRunFailed    ProgressPhase = "run_failed"
-	ProgressActivityGap  ProgressPhase = "activity_gap"
+	ProgressRunCompleted            ProgressPhase = "run_completed"
+	ProgressRunFailed               ProgressPhase = "run_failed"
+	ProgressActivityGap             ProgressPhase = "activity_gap"
 	ProgressPlanSnapshotUnavailable ProgressPhase = "plan_snapshot_unavailable"
 )
 
