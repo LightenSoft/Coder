@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	agentic "github.com/regularkevvv/agentic"
+
+	"github.com/ubpat16/coder/internal/session"
 )
 
 var _ agentic.Instrumentation = (*Instrumentation)(nil)
@@ -95,5 +97,30 @@ func TestInstrumentationWithoutBrokerIsSafe(t *testing.T) {
 	}
 	if got := CallIDFromContext(ctx); got != "" {
 		t.Fatalf("call ID without broker = %q, want empty", got)
+	}
+}
+
+func TestInstrumentationIncludesDurableSessionIDInToolEvents(t *testing.T) {
+	broker := NewBroker()
+	instrumentation := NewInstrumentation(broker)
+	sessionID := "0123456789abcdef01234567"
+	ctx := session.WithID(context.Background(), sessionID)
+
+	toolCtx, span := instrumentation.StartTool(ctx, agentic.ToolOperation{
+		Call: agentic.ToolUse{ID: "call-session", Name: "read_file"},
+		Attempt: 1,
+	})
+	if span == nil {
+		t.Fatal("expected tool span")
+	}
+	if got := <-broker.Events(); got.SessionID != sessionID {
+		t.Fatalf("started event session ID = %q, want %q", got.SessionID, sessionID)
+	}
+	span.End(agentic.ToolOperationResult{})
+	if got := <-broker.Events(); got.SessionID != sessionID {
+		t.Fatalf("completed event session ID = %q, want %q", got.SessionID, sessionID)
+	}
+	if got := session.IDFromContext(toolCtx); !got {
+		t.Fatal("tool context lost the durable session ID")
 	}
 }
