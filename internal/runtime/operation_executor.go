@@ -117,6 +117,7 @@ func (x agentOperationExecutor) ExecuteOperation(
 	var assistantText strings.Builder
 	toolNames := make(map[string]string)
 	var streamErr error
+	var terminalProgress *engine.Event
 	streamEvents := stream.Events
 	ctxDone := ctx.Done()
 
@@ -129,7 +130,13 @@ func (x agentOperationExecutor) ExecuteOperation(
 			}
 			event, mapped, eventErr := mapAgentStreamEvent(value, toolNames)
 			if mapped {
-				emit(event)
+				if event.Type == engine.EventExecutionProgress &&
+					event.Progress != nil &&
+					(event.Progress.Phase == engine.ProgressRunCompleted || event.Progress.Phase == engine.ProgressRunFailed) {
+					terminalProgress = &event
+				} else {
+					emit(event)
+				}
 			}
 			if eventErr != nil {
 				streamErr = eventErr
@@ -153,16 +160,9 @@ func (x agentOperationExecutor) ExecuteOperation(
 				continue
 			}
 			if value.SessionID == operation.SessionID {
-				emit(engine.Event{
-					Type: engine.EventPlanUpdated,
-					Plan: &engine.PlanUpdate{
-						SessionID:        value.SessionID,
-						Revision:         value.Revision,
-						Status:           string(value.Status),
-						WorkflowRevision: value.WorkflowRevision,
-						WorkflowStage:    string(value.WorkflowStage),
-					},
-				})
+				if event, ok := mapPlanEvent(x.sessions, value); ok {
+					emit(event)
+				}
 			}
 
 		case <-ctxDone:
@@ -176,7 +176,10 @@ func (x agentOperationExecutor) ExecuteOperation(
 	// settled. Drain already-published side-channel notifications before
 	// unsubscribing so the last tool result and plan revision are not lost.
 	drainActivityEvents(activityEvents, emit)
-	drainPlanEvents(planEvents, operation.SessionID, emit)
+	drainPlanEvents(planEvents, operation.SessionID, x.sessions, emit)
+	if terminalProgress != nil {
+		emit(*terminalProgress)
+	}
 
 	result.FinalMessage = assistantText.String()
 	if streamErr != nil {
@@ -207,7 +210,7 @@ func drainActivityEvents(events <-chan activityevents.Event, emit func(engine.Ev
 	}
 }
 
-func drainPlanEvents(events <-chan session.PlanEvent, sessionID string, emit func(engine.Event)) {
+func drainPlanEvents(events <-chan session.PlanEvent, sessionID string, store *session.Store, emit func(engine.Event)) {
 	for events != nil {
 		select {
 		case value, ok := <-events:
@@ -217,20 +220,55 @@ func drainPlanEvents(events <-chan session.PlanEvent, sessionID string, emit fun
 			if value.SessionID != sessionID {
 				continue
 			}
-			emit(engine.Event{
-				Type: engine.EventPlanUpdated,
-				Plan: &engine.PlanUpdate{
-					SessionID:        value.SessionID,
-					Revision:         value.Revision,
-					Status:           string(value.Status),
-					WorkflowRevision: value.WorkflowRevision,
-					WorkflowStage:    string(value.WorkflowStage),
-				},
-			})
+			if event, mapped := mapPlanEvent(store, value); mapped {
+				emit(event)
+			}
 		default:
 			return
 		}
 	}
+}
+
+// mapPlanEvent reloads both durable plan documents. Plan notifications are
+// intentionally coalesced by Store, so forwarding their individual fields
+// could omit the plan or workflow update that was displaced in the queue.
+func mapPlanEvent(store *session.Store, notification session.PlanEvent) (engine.Event, bool) {
+	update := &engine.PlanUpdate{SessionID: notification.SessionID}
+	found := false
+
+	plan, planErr := store.LoadPlan(notification.SessionID)
+	if planErr == nil {
+		update.Revision = plan.Revision
+		update.Status = string(plan.Status)
+		found = true
+	} else if !errors.Is(planErr, session.ErrPlanNotFound) {
+		return engine.Event{
+			Type: engine.EventExecutionProgress,
+			Progress: &engine.ExecutionProgress{
+				Phase:   engine.ProgressPlanSnapshotUnavailable,
+				Message: activityevents.FormatText(planErr.Error()),
+			},
+		}, true
+	}
+
+	workflow, workflowErr := store.LoadPlanningWorkflow(notification.SessionID)
+	if workflowErr == nil {
+		update.WorkflowRevision = workflow.Revision
+		update.WorkflowStage = string(workflow.Stage)
+		found = true
+	} else if !errors.Is(workflowErr, session.ErrPlanningNotFound) {
+		return engine.Event{
+			Type: engine.EventExecutionProgress,
+			Progress: &engine.ExecutionProgress{
+				Phase:   engine.ProgressPlanSnapshotUnavailable,
+				Message: activityevents.FormatText(workflowErr.Error()),
+			},
+		}, true
+	}
+	if !found {
+		return engine.Event{}, false
+	}
+	return engine.Event{Type: engine.EventPlanUpdated, Plan: update}, true
 }
 
 func mapAgentStreamEvent(
@@ -280,12 +318,16 @@ func mapAgentStreamEvent(
 		if value.ToolCallID == "" {
 			return engine.Event{}, false, nil
 		}
+		result, originalBytes, truncated := activityevents.FormatOutputPreview(value.Delta, maxToolOutputPreviewBytes)
 		return engine.Event{
 			Type: engine.EventToolResultCommitted,
 			Tool: &engine.ToolActivity{
-				CallID: value.ToolCallID,
-				Name:   toolNames[value.ToolCallID],
-				State:  engine.ToolActivityResultCommitted,
+				CallID:          value.ToolCallID,
+				Name:            toolNames[value.ToolCallID],
+				State:           engine.ToolActivityResultCommitted,
+				ResultPreview:   result,
+				OutputBytes:     originalBytes,
+				OutputTruncated: truncated,
 			},
 		}, true, nil
 
@@ -345,9 +387,28 @@ func mapActivityEvent(value activityevents.Event) (engine.Event, bool) {
 		)
 		if value.Type == activityevents.EventOutput {
 			tool.State = engine.ToolActivityOutput
-		} else if value.Succeeded {
-			tool.State = engine.ToolActivityCompleted
 		} else {
+			tool.State = engine.ToolActivityExecutionFinished
+		}
+		tool.Error = activityevents.FormatText(value.Error)
+	case activityevents.EventCompleted:
+		tool.State = engine.ToolActivityCompleted
+		tool.ResultPreview = value.Result
+		tool.Succeeded = true
+	case activityevents.EventFailed:
+		tool.State = engine.ToolActivityFailed
+		tool.Error = activityevents.FormatText(value.Error)
+		tool.Succeeded = false
+	case activityevents.EventSuspended:
+		tool.State = engine.ToolActivitySuspended
+		tool.ResultPreview = value.Result
+	default:
+		return engine.Event{}, false
+	}
+	return engine.Event{Type: engine.EventToolActivity, Tool: tool}, true
+}
+
+/*REMOVE_DUPLICATE*/
 			tool.State = engine.ToolActivityFailed
 		}
 		tool.Error = activityevents.FormatText(value.Error)
