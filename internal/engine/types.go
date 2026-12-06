@@ -205,6 +205,7 @@ type ToolActivityState string
 
 const (
 	ToolActivityPlanned   ToolActivityState = "planned"
+	ToolActivityResultCommitted ToolActivityState = "result_committed"
 	ToolActivityStarted   ToolActivityState = "started"
 	ToolActivityOutput    ToolActivityState = "output"
 	ToolActivityCompleted ToolActivityState = "completed"
