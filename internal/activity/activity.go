@@ -270,7 +270,11 @@ func FormatOutputPreview(value string, maxBytes int) (preview string, originalBy
 	}
 	const marker = "… [truncated]"
 	if maxBytes <= len(marker) {
-		return marker[:maxBytes], originalBytes, true
+		end := maxBytes
+		for end > 0 && !utf8.ValidString(marker[:end]) {
+			end--
+		}
+		return marker[:end], originalBytes, true
 	}
 	end := maxBytes - len(marker)
 	for end > 0 && !utf8.ValidString(safe[:end]) {
