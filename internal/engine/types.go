@@ -166,9 +166,12 @@ type OperationReconciliation struct {
 	ReconciledAt       time.Time
 }
 
-// Operation is the authoritative, queryable state of one accepted request.
-// It intentionally excludes the original prompt and provider-specific history.
+// Operation is the authoritative snapshot for one accepted request. It excludes
+// the original prompt and provider-specific history. EventCursor
+// is the latest safe resume cursor; it may jump forward after a process restart
+// because sequence ranges are reserved durably before they are used.
 type Operation struct {
+	EventCursor    uint64
 	ID             string
 	SessionID      string
 	Kind           OperationKind
@@ -276,16 +279,18 @@ type PlanUpdate struct {
 type EventType string
 
 const (
-	EventAssistantDelta     EventType = "assistant.delta"
-	EventThinkingDelta      EventType = "thinking.delta"
-	EventToolActivity       EventType = "tool.activity"
-	EventApprovalRequested  EventType = "approval.requested"
-	EventApprovalResolved   EventType = "approval.resolved"
-	EventPlanUpdated        EventType = "plan.updated"
-	EventOperationUpdated   EventType = "operation.updated"
-	EventOperationCompleted EventType = "operation.completed"
-	EventOperationFailed    EventType = "operation.failed"
-	EventOperationCancelled EventType = "operation.cancelled"
+	EventAssistantDelta       EventType = "assistant.delta"
+	EventThinkingDelta        EventType = "thinking.delta"
+	EventToolActivity         EventType = "tool.activity"
+	EventApprovalRequested    EventType = "approval.requested"
+	EventApprovalResolved     EventType = "approval.resolved"
+	EventPlanUpdated          EventType = "plan.updated"
+	EventOperationUpdated     EventType = "operation.updated"
+	EventOperationCompleted   EventType = "operation.completed"
+	EventOperationFailed      EventType = "operation.failed"
+	EventOperationCancelled   EventType = "operation.cancelled"
+	EventOperationInterrupted EventType = "operation.interrupted"
+	EventStreamOverflow       EventType = "stream.overflow" // Subscriber must refresh its operation snapshot.
 )
 
 // Event is a typed notification associated with one operation. Sequence is

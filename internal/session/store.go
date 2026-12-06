@@ -31,6 +31,7 @@ type Record struct {
 	History           json.RawMessage `json:"history,omitempty"`
 	ConversationID    string          `json:"conversation_id,omitempty"`
 	TranscriptVersion int             `json:"transcript_version,omitempty"`
+	EngineData        json.RawMessage `json:"engine_data,omitempty"`
 }
 
 // Transcript contains visible chat records and the format version declared by
@@ -249,6 +250,87 @@ func (s *Store) Append(id string, record Record) error {
 		return fmt.Errorf("sync session: %w", err)
 	}
 	return f.Close()
+}
+
+// AppendOperationRecord adds one versioned engine operation snapshot to the
+// owning session's append-only journal. The operation manager owns the record
+// schema; the session store treats its payload as opaque JSON.
+func (s *Store) AppendOperationRecord(sessionID string, data json.RawMessage) error {
+	if !validID(sessionID) {
+		return fmt.Errorf("invalid session id")
+	}
+	if !json.Valid(data) || len(data) > 16*1024*1024 {
+		return fmt.Errorf("operation record must be valid JSON and no larger than 16 MiB")
+	}
+	path := filepath.Join(s.dir, sessionID+".jsonl")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("find session %q: %w", sessionID, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("session %q journal is not a regular file", sessionID)
+	}
+	return s.Append(sessionID, Record{
+		Type:       "engine_operation",
+		EngineData: append(json.RawMessage(nil), data...),
+	})
+}
+
+// LoadOperationRecords returns all opaque engine operation records for this
+// workspace. Malformed session records fail closed so an idempotency key
+// cannot be forgotten and accidentally start duplicate work after restart.
+func (s *Store) LoadOperationRecords() ([]json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, fmt.Errorf("list workspace session records: %w", err)
+	}
+	var records []json.RawMessage
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		path := filepath.Join(s.dir, entry.Name())
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("open session journal %q: %w", entry.Name(), err)
+		}
+		scanner := bufio.NewScanner(file)
+		scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+		line := 0
+		for scanner.Scan() {
+			line++
+			var record Record
+			if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+				_ = file.Close()
+				return nil, fmt.Errorf("decode session journal %s:%d: %w", entry.Name(), line, err)
+			}
+			if record.Type != "engine_operation" {
+				continue
+			}
+			sessionID := strings.TrimSuffix(entry.Name(), ".jsonl")
+			if !validID(sessionID) || record.SessionID != sessionID {
+				_ = file.Close()
+				return nil, fmt.Errorf("session journal %s:%d has a mismatched session ID", entry.Name(), line)
+			}
+			if !json.Valid(record.EngineData) {
+				_ = file.Close()
+				return nil, fmt.Errorf("session journal %s:%d has an invalid engine operation payload", entry.Name(), line)
+			}
+			records = append(records, append(json.RawMessage(nil), record.EngineData...))
+		}
+		scanErr := scanner.Err()
+		closeErr := file.Close()
+		if scanErr != nil {
+			return nil, fmt.Errorf("read session journal %q: %w", entry.Name(), scanErr)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("close session journal %q: %w", entry.Name(), closeErr)
+		}
+	}
+	return records, nil
 }
 
 func (s *Store) SaveHistory(id string, history []byte) error {

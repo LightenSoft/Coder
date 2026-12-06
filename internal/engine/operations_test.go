@@ -1,0 +1,512 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const testSessionID = "0123456789abcdef01234567"
+
+type memoryOperationJournal struct {
+	mu      sync.Mutex
+	records []json.RawMessage
+}
+
+func (j *memoryOperationJournal) LoadOperationRecords() ([]json.RawMessage, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	records := make([]json.RawMessage, len(j.records))
+	for i := range j.records {
+		records[i] = append(json.RawMessage(nil), j.records[i]...)
+	}
+	return records, nil
+}
+
+func (j *memoryOperationJournal) AppendOperationRecord(_ string, record json.RawMessage) error {
+	if !json.Valid(record) {
+		return errors.New("invalid JSON")
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.records = append(j.records, append(json.RawMessage(nil), record...))
+	return nil
+}
+
+type testOperationReconciler struct {
+	result OperationReconciliation
+	calls  atomic.Int32
+}
+
+func (r *testOperationReconciler) ReconcileOperation(_ context.Context, _ Operation) (OperationReconciliation, error) {
+	r.calls.Add(1)
+	return r.result, nil
+}
+
+func testManager(t *testing.T, journal OperationJournal, executor OperationExecutor, options OperationManagerOptions) *OperationManager {
+	t.Helper()
+	manager, err := NewOperationManager(context.Background(), journal, executor, options)
+	if err != nil {
+		t.Fatalf("NewOperationManager() error = %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := manager.Close(ctx); err != nil {
+			t.Errorf("OperationManager.Close() error = %v", err)
+		}
+	})
+	return manager
+}
+
+func waitForOperationState(t *testing.T, manager *OperationManager, id string, want OperationState) Operation {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		operation, err := manager.GetOperation(context.Background(), GetOperationRequest{OperationID: id})
+		if err == nil && operation.State == want {
+			return operation
+		}
+		time.Sleep(time.Millisecond * 5)
+	}
+	operation, err := manager.GetOperation(context.Background(), GetOperationRequest{OperationID: id})
+	if err != nil {
+		t.Fatalf("GetOperation() error = %v", err)
+	}
+	t.Fatalf("operation state = %q, want %q", operation.State, want)
+	return Operation{}
+}
+
+func TestSubmitOperationDeduplicatesConcurrentRetries(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	executor := OperationExecutorFunc(func(ctx context.Context, _ Operation, _ string, _ func(Event)) (OperationResult, error) {
+		calls.Add(1)
+		started <- struct{}{}
+		select {
+		case <-release:
+			return OperationResult{FinalMessage: "done"}, nil
+		case <-ctx.Done():
+			return OperationResult{}, ctx.Err()
+		}
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{EventBufferSize: 8})
+
+	const callers = 16
+	results := make(chan Operation, callers)
+	errorsSeen := make(chan error, callers)
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			operation, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+				SessionID:      testSessionID,
+				IdempotencyKey: "submit-001",
+				Prompt:         "inspect the repository",
+			})
+			if err != nil {
+				errorsSeen <- err
+				return
+			}
+			results <- operation
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errorsSeen)
+	for err := range errorsSeen {
+		t.Errorf("SubmitOperation() error = %v", err)
+	}
+	var operationID string
+	for result := range results {
+		if operationID == "" {
+			operationID = result.ID
+		} else if result.ID != operationID {
+			t.Fatalf("concurrent retries returned operation IDs %q and %q", operationID, result.ID)
+		}
+	}
+	if operationID == "" {
+		t.Fatal("no operation was accepted")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("accepted operation did not start")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("executor calls = %d, want exactly one", got)
+	}
+	close(release)
+	waitForOperationState(t, manager, operationID, OperationStateSucceeded)
+}
+
+func TestSubmitOperationContextEndsAfterAcceptance(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	started := make(chan struct{}, 1)
+	finished := make(chan struct{})
+	executor := OperationExecutorFunc(func(ctx context.Context, _ Operation, _ string, _ func(Event)) (OperationResult, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		close(finished)
+		return OperationResult{}, ctx.Err()
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{})
+
+	submitCtx, cancelSubmit := context.WithCancel(context.Background())
+	operation, err := manager.SubmitOperation(submitCtx, SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "submit-context", Prompt: "keep running",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+	cancelSubmit()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("operation did not start after submission context was cancelled")
+	}
+	select {
+	case <-finished:
+		t.Fatal("submission context cancellation cancelled accepted work")
+	case <-time.After(30 * time.Millisecond):
+	}
+	if _, err := manager.CancelOperation(context.Background(), CancelOperationRequest{OperationID: operation.ID}); err != nil {
+		t.Fatalf("CancelOperation() error = %v", err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("explicit cancellation did not reach executor")
+	}
+	waitForOperationState(t, manager, operation.ID, OperationStateCancelled)
+}
+
+func TestSubmitOperationRejectsIdempotencyKeyReuseWithDifferentInput(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	release := make(chan struct{})
+	executor := OperationExecutorFunc(func(ctx context.Context, _ Operation, _ string, _ func(Event)) (OperationResult, error) {
+		select {
+		case <-release:
+			return OperationResult{}, nil
+		case <-ctx.Done():
+			return OperationResult{}, ctx.Err()
+		}
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{})
+	first, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "stable-key", Prompt: "first prompt",
+	})
+	if err != nil {
+		t.Fatalf("first SubmitOperation() error = %v", err)
+	}
+	_, err = manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "stable-key", Prompt: "different prompt",
+	})
+	if !IsCode(err, CodeConflict) {
+		t.Fatalf("second SubmitOperation() error = %v, want CodeConflict", err)
+	}
+	close(release)
+	waitForOperationState(t, manager, first.ID, OperationStateSucceeded)
+}
+
+func TestCancelOperationIsIdempotentAndReportsTerminalOutcome(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	started := make(chan struct{}, 1)
+	executor := OperationExecutorFunc(func(ctx context.Context, _ Operation, _ string, _ func(Event)) (OperationResult, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return OperationResult{}, ctx.Err()
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{})
+	operation, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "cancel-key", Prompt: "wait for cancellation",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	first, err := manager.CancelOperation(context.Background(), CancelOperationRequest{OperationID: operation.ID})
+	if err != nil {
+		t.Fatalf("CancelOperation() error = %v", err)
+	}
+	if first.State != OperationStateCancelling && first.State != OperationStateCancelled {
+		t.Fatalf("first cancellation state = %q, want cancelling or cancelled", first.State)
+	}
+	terminal := waitForOperationState(t, manager, operation.ID, OperationStateCancelled)
+	second, err := manager.CancelOperation(context.Background(), CancelOperationRequest{OperationID: operation.ID})
+	if err != nil {
+		t.Fatalf("repeated CancelOperation() error = %v", err)
+	}
+	if second.State != terminal.State {
+		t.Fatalf("repeated cancellation state = %q, want terminal %q", second.State, terminal.State)
+	}
+}
+
+func TestSubscribeOperationEventsReportsOverflowForSlowConsumer(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	started := make(chan struct{}, 1)
+	emitNow := make(chan struct{})
+	emitted := make(chan struct{})
+	executor := OperationExecutorFunc(func(_ context.Context, _ Operation, _ string, emit func(Event)) (OperationResult, error) {
+		started <- struct{}{}
+		<-emitNow
+		emit(Event{Type: EventAssistantDelta, Text: &TextDelta{Channel: TextChannelAssistant, Text: "one"}})
+		close(emitted)
+		return OperationResult{FinalMessage: "done"}, nil
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{EventBufferSize: 1})
+	operation, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "slow-consumer", Prompt: "emit",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	stream, err := manager.SubscribeOperationEvents(context.Background(), SubscribeOperationEventsRequest{
+		OperationID: operation.ID, AfterSequence: 1,
+	})
+	if err != nil {
+		t.Fatalf("SubscribeOperationEvents() error = %v", err)
+	}
+	close(emitNow)
+	select {
+	case <-emitted:
+	case <-time.After(time.Second):
+		t.Fatal("executor did not publish its event")
+	}
+	event, ok := <-stream
+	if !ok {
+		t.Fatal("stream closed without an overflow marker")
+	}
+	if event.Type != EventStreamOverflow {
+		t.Fatalf("event type = %q, want %q", event.Type, EventStreamOverflow)
+	}
+	if _, ok := <-stream; ok {
+		t.Fatal("overflowed subscriber stream should close")
+	}
+	waitForOperationState(t, manager, operation.ID, OperationStateSucceeded)
+}
+
+func TestSubscribeOperationEventsPreservesOrderAndTerminalEvent(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	started := make(chan struct{}, 1)
+	emitNow := make(chan struct{})
+	executor := OperationExecutorFunc(func(_ context.Context, _ Operation, _ string, emit func(Event)) (OperationResult, error) {
+		started <- struct{}{}
+		<-emitNow
+		emit(Event{Type: EventAssistantDelta, Text: &TextDelta{Channel: TextChannelAssistant, Text: "a"}})
+		emit(Event{Type: EventAssistantDelta, Text: &TextDelta{Channel: TextChannelAssistant, Text: "b"}})
+		return OperationResult{FinalMessage: "ab"}, nil
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{EventBufferSize: 8})
+	operation, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "ordered-stream", Prompt: "emit",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	stream, err := manager.SubscribeOperationEvents(context.Background(), SubscribeOperationEventsRequest{
+		OperationID: operation.ID, AfterSequence: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(emitNow)
+
+	var last uint64
+	var sawTerminal bool
+	for event := range stream {
+		if event.Sequence <= last {
+			t.Fatalf("event sequence %d did not increase after %d", event.Sequence, last)
+		}
+		last = event.Sequence
+		if event.OperationID != operation.ID || event.SessionID != testSessionID {
+			t.Fatalf("event correlation = %s/%s", event.OperationID, event.SessionID)
+		}
+		if event.Type == EventOperationCompleted {
+			sawTerminal = true
+		}
+	}
+	if !sawTerminal {
+		t.Fatal("stream closed without a terminal completion event")
+	}
+}
+
+func TestRestoreMarksUncertainOperationAndDoesNotReplay(t *testing.T) {
+	request := SubmitOperationRequest{SessionID: testSessionID, IdempotencyKey: "crashed-submit", Prompt: "maybe applied"}
+	record := operationJournalRecord{
+		Version:            operationJournalVersion,
+		IdempotencyKeyHash: hashIdempotencyKey(request.IdempotencyKey),
+		EventSequence:      operationSequenceBlock,
+		RequestFingerprint: requestFingerprint(request),
+		Operation: Operation{
+			ID: "op_crashed", SessionID: testSessionID, Kind: OperationKindPrompt,
+			State: OperationStateRunning, SubmittedAt: time.Now().Add(-time.Minute),
+			StartedAt: time.Now().Add(-time.Minute), UpdatedAt: time.Now().Add(-time.Second),
+		},
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &memoryOperationJournal{records: []json.RawMessage{raw}}
+	var executionCalls atomic.Int32
+	executor := OperationExecutorFunc(func(_ context.Context, _ Operation, _ string, _ func(Event)) (OperationResult, error) {
+		executionCalls.Add(1)
+		return OperationResult{FinalMessage: "new work"}, nil
+	})
+	reconciler := &testOperationReconciler{result: OperationReconciliation{
+		State: RecoveryStateRecovered, Warnings: []string{"tool effects were inspected"},
+	}}
+	manager := testManager(t, journal, executor, OperationManagerOptions{Reconciler: reconciler})
+
+	recovered, err := manager.GetOperation(context.Background(), GetOperationRequest{OperationID: "op_crashed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.State != OperationStateNeedsReconciliation {
+		t.Fatalf("restored state = %q, want needs_reconciliation", recovered.State)
+	}
+	retry, err := manager.SubmitOperation(context.Background(), request)
+	if err != nil {
+		t.Fatalf("retry SubmitOperation() error = %v", err)
+	}
+	if retry.ID != recovered.ID || retry.State != OperationStateNeedsReconciliation {
+		t.Fatalf("retry returned %#v, want the recovered operation", retry)
+	}
+	if got := executionCalls.Load(); got != 0 {
+		t.Fatalf("restored uncertain operation was replayed %d times", got)
+	}
+
+	reconciled, err := manager.ReconcileOperation(context.Background(), ReconcileOperationRequest{OperationID: recovered.ID})
+	if err != nil {
+		t.Fatalf("ReconcileOperation() error = %v", err)
+	}
+	if reconciled.State != OperationStateInterrupted || reconciled.Reconciliation == nil ||
+		reconciled.Reconciliation.State != RecoveryStateRecovered {
+		t.Fatalf("reconciliation result = %#v", reconciled)
+	}
+
+	next, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "after-reconcile", Prompt: "continue safely",
+	})
+	if err != nil {
+		t.Fatalf("submit after safe reconciliation: %v", err)
+	}
+	waitForOperationState(t, manager, next.ID, OperationStateSucceeded)
+	if got := executionCalls.Load(); got != 1 {
+		t.Fatalf("executor calls = %d, want one new operation after reconciliation", got)
+	}
+}
+
+func TestRestoreContinuesEventSequenceAfterReservedRange(t *testing.T) {
+	request := SubmitOperationRequest{SessionID: testSessionID, IdempotencyKey: "sequence-key", Prompt: "sequence"}
+	record := operationJournalRecord{
+		Version: operationJournalVersion, IdempotencyKeyHash: hashIdempotencyKey(request.IdempotencyKey),
+		EventSequence: operationSequenceBlock, RequestFingerprint: requestFingerprint(request),
+		Operation: Operation{
+			ID: "op_sequence", SessionID: testSessionID, Kind: OperationKindPrompt,
+			State: OperationStateNeedsReconciliation, SubmittedAt: time.Now(), UpdatedAt: time.Now(),
+		},
+	}
+	raw, _ := json.Marshal(record)
+	journal := &memoryOperationJournal{records: []json.RawMessage{raw}}
+	reconciler := &testOperationReconciler{result: OperationReconciliation{State: RecoveryStateClean}}
+	executor := OperationExecutorFunc(func(_ context.Context, _ Operation, _ string, emit func(Event)) (OperationResult, error) {
+		emit(Event{Type: EventAssistantDelta, Text: &TextDelta{Channel: TextChannelAssistant, Text: "continued"}})
+		return OperationResult{FinalMessage: "continued"}, nil
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{Reconciler: reconciler})
+	if _, err := manager.ReconcileOperation(context.Background(), ReconcileOperationRequest{OperationID: "op_sequence"}); err != nil {
+		t.Fatal(err)
+	}
+	reconciled, err := manager.GetOperation(context.Background(), GetOperationRequest{OperationID: "op_sequence"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reconciled.EventCursor <= operationSequenceBlock {
+		t.Fatalf("reconciliation event cursor = %d, want greater than reserved range %d", reconciled.EventCursor, operationSequenceBlock)
+	}
+	if _, err := manager.SubscribeOperationEvents(context.Background(), SubscribeOperationEventsRequest{
+		OperationID: "op_sequence", AfterSequence: 0,
+	}); !IsCode(err, CodeCursorExpired) {
+		t.Fatalf("subscribe from expired pre-restart cursor error = %v, want CodeCursorExpired", err)
+	}
+	stream, err := manager.SubscribeOperationEvents(context.Background(), SubscribeOperationEventsRequest{
+		OperationID: "op_sequence", AfterSequence: reconciled.EventCursor,
+	})
+	if err != nil {
+		t.Fatalf("subscribe from recovered cursor: %v", err)
+	}
+	if _, ok := <-stream; ok {
+		t.Fatal("interrupted operation should close its event stream after reconciliation")
+	}
+	next, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "sequence-next", Prompt: "new",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForOperationState(t, manager, next.ID, OperationStateSucceeded)
+}
+
+func FuzzOperationIdentifierValidation(f *testing.F) {
+	for _, seed := range []string{"", "0123456789abcdef01234567", "bad/id", "\x00", "op_0123456789abcdef"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, value string) {
+		_ = validateSessionID(value)
+		_ = validateOperationID(value)
+		_ = validateIdempotencyKey(value)
+	})
+}
+
+func TestOperationJournalRecordRejectsUnknownFields(t *testing.T) {
+	_, err := decodeOperationJournalRecord(json.RawMessage(`{"version":1,"future":true}`))
+	if err == nil {
+		t.Fatal("unknown journal fields must be rejected")
+	}
+}
+
+func TestOperationManagerRejectsInvalidDependenciesAndTimeout(t *testing.T) {
+	if _, err := NewOperationManager(context.Background(), nil, OperationExecutorFunc(func(context.Context, Operation, string, func(Event)) (OperationResult, error) {
+		return OperationResult{}, nil
+	}), OperationManagerOptions{}); err == nil {
+		t.Fatal("nil journal must be rejected")
+	}
+	if _, err := NewOperationManager(context.Background(), &memoryOperationJournal{}, nil, OperationManagerOptions{}); err == nil {
+		t.Fatal("nil executor must be rejected")
+	}
+	if _, err := NewOperationManager(context.Background(), &memoryOperationJournal{}, OperationExecutorFunc(func(context.Context, Operation, string, func(Event)) (OperationResult, error) {
+		return OperationResult{}, nil
+	}), OperationManagerOptions{OperationTimeout: -time.Second}); err == nil {
+		t.Fatal("negative operation timeout must be rejected")
+	}
+}
+
+func TestOperationErrorsUseStableServiceCodes(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	executor := OperationExecutorFunc(func(_ context.Context, _ Operation, _ string, _ func(Event)) (OperationResult, error) {
+		return OperationResult{}, fmt.Errorf("underlying model failure")
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{})
+	operation, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "failure-key", Prompt: "fail",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := waitForOperationState(t, manager, operation.ID, OperationStateFailed)
+	if failed.Failure == nil || failed.Failure.Code != CodeInternal {
+		t.Fatalf("failure = %#v, want CodeInternal", failed.Failure)
+	}
+}

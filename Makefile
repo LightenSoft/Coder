@@ -2,7 +2,7 @@ BINARY ?= coder
 ENGINE_BINARY ?= coder-engine
 VERSION ?= dev
 
-.PHONY: all build build-cli build-engine test lint fmt clean install install-cli install-engine tidy
+.PHONY: all build build-cli build-engine test test-race lint fmt clean install install-cli install-engine tidy
 all: test build
 
 build: build-cli build-engine
@@ -17,6 +17,9 @@ build-engine:
 
 test:
 	go test ./...
+
+test-race:
+	go test -race ./internal/engine ./internal/session ./internal/runtime
 
 fmt:
 	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')

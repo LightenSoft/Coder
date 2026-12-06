@@ -37,11 +37,15 @@ jobs:
           unformatted="$(gofmt -l $(git ls-files '*.go'))"
           if [ -n "$unformatted" ]; then
             echo "$unformatted"
+            gofmt -d $unformatted
             exit 1
           fi
 
       - name: Run tests
         run: go test ./...
+
+      - name: Run race tests for operation lifecycle
+        run: make test-race
 
       - name: Run vet
         run: go vet ./...

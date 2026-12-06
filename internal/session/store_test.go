@@ -456,3 +456,50 @@ func TestSessionTitleIsBounded(t *testing.T) {
 		t.Fatalf("truncated title should end with ellipsis, got %q", title)
 	}
 }
+
+func TestStoreOperationJournalRoundTripsOpaqueRecords(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := json.RawMessage(`{"version":1,"operation":{"id":"op_test"}}`)
+	if err := store.AppendOperationRecord(sessionID, want); err != nil {
+		t.Fatalf("AppendOperationRecord() error = %v", err)
+	}
+	got, err := store.LoadOperationRecords()
+	if err != nil {
+		t.Fatalf("LoadOperationRecords() error = %v", err)
+	}
+	if len(got) != 1 || string(got[0]) != string(want) {
+		t.Fatalf("operation records = %q, want %q", got, want)
+	}
+}
+
+func TestStoreOperationJournalRejectsCorruptSessionRecord(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(store.dir, sessionID+".jsonl"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("not-json\\n"); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadOperationRecords(); err == nil {
+		t.Fatal("LoadOperationRecords() must fail closed on a corrupt session journal")
+	}
+}

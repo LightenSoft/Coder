@@ -30,7 +30,7 @@ type ServiceError struct {
 	Code      ErrorCode
 	Message   string
 	Retryable bool
-	Cause     error
+	Cause     error `json:"-"`
 }
 
 func (e *ServiceError) Error() string {
