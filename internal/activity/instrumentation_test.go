@@ -120,7 +120,7 @@ func TestInstrumentationIncludesDurableSessionIDInToolEvents(t *testing.T) {
 	if got := <-broker.Events(); got.SessionID != sessionID {
 		t.Fatalf("completed event session ID = %q, want %q", got.SessionID, sessionID)
 	}
-	if got := session.IDFromContext(toolCtx); !got {
-		t.Fatal("tool context lost the durable session ID")
+	if got, ok := session.IDFromContext(toolCtx); !ok || got != sessionID {
+		t.Fatalf("tool context session ID = %q, ok=%v; want %q", got, ok, sessionID)
 	}
 }
