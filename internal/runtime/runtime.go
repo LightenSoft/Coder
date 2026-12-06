@@ -39,18 +39,18 @@ type Options struct {
 type Runtime struct {
 	AppContext context.Context
 
-	Config                   config.Config
-	ConfigPath               string
-	Workspace                *workspace.Workspace
-	Sessions                 *session.Store
-	SessionID                string
-	HasActiveSession         bool
-	Approval                 *approval.Broker
-	Activity                 *activity.Broker
-	PlanEvents               <-chan session.PlanEvent
-	Engine                   *agent.Engine
-	CostService              *cost.Service
-	CostExportDir            string
+	Config                    config.Config
+	ConfigPath                string
+	Workspace                 *workspace.Workspace
+	Sessions                  *session.Store
+	SessionID                 string
+	HasActiveSession          bool
+	Approval                  *approval.Broker
+	Activity                  *activity.Broker
+	PlanEvents                <-chan session.PlanEvent
+	Engine                    *agent.Engine
+	CostService               *cost.Service
+	CostExportDir             string
 	AutoDetectCommandProfiles bool
 
 	telemetry        *observability.Provider
@@ -85,13 +85,13 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 	appContext, cancelApp := context.WithCancel(ctx)
 	appContext, appSpan := telemetry.StartSpan(appContext, "coder.app.run")
 	r := &Runtime{
-		AppContext: appContext,
-		Config: opts.Config,
-		ConfigPath: opts.ConfigPath,
+		AppContext:                appContext,
+		Config:                    opts.Config,
+		ConfigPath:                opts.ConfigPath,
 		AutoDetectCommandProfiles: opts.Config.Workspace.AutoDetectCommandProfiles,
-		telemetry: telemetry,
-		appSpan: appSpan,
-		cancelApp: cancelApp,
+		telemetry:                 telemetry,
+		appSpan:                   appSpan,
+		cancelApp:                 cancelApp,
 	}
 	defer func() {
 		if err != nil {
