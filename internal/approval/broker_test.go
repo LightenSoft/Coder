@@ -438,6 +438,9 @@ func TestResolvePreservesLegacyIDLessTUIRequests(t *testing.T) {
 	if err := broker.Resolve(request, true); err != nil {
 		t.Fatalf("Resolve() legacy request error = %v", err)
 	}
+	if err := broker.Resolve(request, false); err == nil {
+		t.Fatal("second legacy resolution succeeded while the first reply was pending")
+	}
 	select {
 	case approved := <-reply:
 		if !approved {
@@ -445,9 +448,6 @@ func TestResolvePreservesLegacyIDLessTUIRequests(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("legacy approval reply was not delivered")
-	}
-	if err := broker.Resolve(request, false); err == nil {
-		t.Fatal("second legacy resolution succeeded; want already-resolved error")
 	}
 }
 
