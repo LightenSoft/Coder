@@ -326,7 +326,11 @@ func (s *engineService) SubmitOperation(
 	if !summary.Active {
 		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "session must be resumed before submitting a prompt", false, nil)
 	}
-	recovery := s.recoveryForSession(request.SessionID, nil)
+	latest, err := s.runtime.Operations.LatestOperationForSession(ctx, request.SessionID)
+	if err != nil {
+		return engine.Operation{}, err
+	}
+	recovery := s.recoveryForSession(request.SessionID, sessionOperationSnapshot(latest))
 	if recovery.State != engine.RecoveryStateClean && recovery.State != engine.RecoveryStateRecovered {
 		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "session recovery must be completed before submitting a prompt", false, nil)
 	}
