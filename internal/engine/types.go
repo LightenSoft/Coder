@@ -16,11 +16,11 @@ const (
 
 // HealthSnapshot is a point-in-time view of engine readiness.
 type HealthSnapshot struct {
-	State                ServiceState
-	Version              string
-	Workspace            string
-	StartedAt            time.Time
-	ActiveOperationCount int
+	State                ServiceState `json:"state"`
+	Version              string       `json:"version"`
+	Workspace            string       `json:"workspace"`
+	StartedAt            time.Time    `json:"started_at"`
+	ActiveOperationCount int          `json:"active_operation_count"`
 }
 
 // SessionState is the activation state of a durable logical session.
