@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	agentic "github.com/regularkevvv/agentic"
-
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/session"
@@ -78,6 +76,7 @@ func newEngineServiceFixtureWithSetup(
 
 func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, false, nil)
+	originalSessionID := runtime.SessionID
 
 	listed, err := service.ListSessions(context.Background())
 	if err != nil {
@@ -106,7 +105,7 @@ func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 	for _, value := range listed {
 		states[value.ID] = value.State
 	}
-	if states[created.ID] != engine.SessionStateActive || states[listed[len(listed)-1].ID] != engine.SessionStateInactive {
+	if states[created.ID] != engine.SessionStateActive || states[originalSessionID] != engine.SessionStateInactive {
 		t.Fatalf("session activation states after create = %#v", states)
 	}
 
@@ -309,6 +308,26 @@ func TestSessionRecoverySnapshotRejectsInvalidAndMissingIDs(t *testing.T) {
 	}
 }
 
+func TestEngineServiceCloseIsIdempotentAndUpdatesHealth(t *testing.T) {
+	service, _, _ := newEngineServiceFixture(t, false, nil)
+	if err := service.Close(context.Background()); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if err := service.Close(context.Background()); err != nil {
+		t.Fatalf("second Close() error = %v", err)
+	}
+	health, err := service.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health() after close error = %v", err)
+	}
+	if health.State != engine.ServiceStateStopped {
+		t.Fatalf("service state = %q, want stopped", health.State)
+	}
+	if err := service.Start(context.Background()); !engine.IsCode(err, engine.CodeUnavailable) {
+		t.Fatalf("Start() after close error = %v, want unavailable", err)
+	}
+}
+
 func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID string) {
 	t.Helper()
 	now := time.Now().UTC()
@@ -342,6 +361,3 @@ func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID stri
 	}
 }
 
-// Keep the imported Agentic type referenced in this test package so the fake
-// agent's legacy history capture remains compile-checked as that adapter evolves.
-var _ []agentic.Message
