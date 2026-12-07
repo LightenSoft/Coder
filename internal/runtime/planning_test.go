@@ -55,6 +55,19 @@ func seedPlanAwaitingApproval(t *testing.T, store *session.Store, sessionID stri
 	return plan
 }
 
+func currentPlanningRevisions(t *testing.T, store *session.Store, sessionID string) (int, int) {
+	t.Helper()
+	workflow, err := store.LoadPlanningWorkflow(sessionID)
+	if err != nil {
+		t.Fatalf("LoadPlanningWorkflow() error = %v", err)
+	}
+	plan, err := store.LoadPlan(sessionID)
+	if err != nil {
+		t.Fatalf("LoadPlan() error = %v", err)
+	}
+	return workflow.Revision, plan.Revision
+}
+
 func TestEngineServiceReadsDurablePlanningSnapshot(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, false, nil)
 	if _, err := service.GetPlanningSnapshot(context.Background(), engine.GetPlanningSnapshotRequest{SessionID: runtime.SessionID}); err != nil {
@@ -80,10 +93,15 @@ func TestEngineServiceReadsDurablePlanningSnapshot(t *testing.T) {
 func TestEngineServicePersistsRecommendationAndFinalPlanDecisions(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, false, nil)
 	recommendation := seedPlanningRecommendations(t, store, runtime.SessionID)
+	workflow, err := store.LoadPlanningWorkflow(runtime.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	snapshot, err := service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
-		SessionID:        runtime.SessionID,
-		RecommendationID: recommendation.ID,
+		SessionID:                runtime.SessionID,
+		RecommendationID:        recommendation.ID,
+		ExpectedWorkflowRevision: workflow.Revision,
 		Action:           engine.PlanningDecisionSuggestChanges,
 		Feedback:         "Keep the typed contract independent from session storage types",
 	})
@@ -107,7 +125,7 @@ func TestEngineServicePersistsRecommendationAndFinalPlanDecisions(t *testing.T) 
 	}
 	replacementID := replacement.Recommendations[len(replacement.Recommendations)-1].ID
 	snapshot, err = service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
-		SessionID: runtime.SessionID, RecommendationID: replacementID, Action: engine.PlanningDecisionAccept,
+		SessionID: runtime.SessionID, RecommendationID: replacementID, ExpectedWorkflowRevision: replacement.Revision, Action: engine.PlanningDecisionAccept,
 	})
 	if err != nil {
 		t.Fatalf("accept replacement recommendation: %v", err)
@@ -131,8 +149,10 @@ func TestEngineServicePersistsRecommendationAndFinalPlanDecisions(t *testing.T) 
 		t.Fatalf("plan status = %q, want awaiting approval", plan.Status)
 	}
 
+	workflowRevision, planRevision := currentPlanningRevisions(t, store, runtime.SessionID)
 	snapshot, err = service.DecidePlanApproval(context.Background(), engine.DecidePlanApprovalRequest{
-		SessionID: runtime.SessionID, Action: engine.PlanningDecisionAccept,
+		SessionID: runtime.SessionID, ExpectedWorkflowRevision: workflowRevision, ExpectedPlanRevision: planRevision,
+		Action: engine.PlanningDecisionAccept,
 	})
 	if err != nil {
 		t.Fatalf("accept final plan: %v", err)
@@ -145,15 +165,18 @@ func TestEngineServicePersistsRecommendationAndFinalPlanDecisions(t *testing.T) 
 func TestEngineServiceAmendsPlansAndControlsPlanStatus(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, false, nil)
 	seedPlanAwaitingApproval(t, store, runtime.SessionID)
+	workflowRevision, planRevision := currentPlanningRevisions(t, store, runtime.SessionID)
 	if _, err := service.DecidePlanApproval(context.Background(), engine.DecidePlanApprovalRequest{
-		SessionID: runtime.SessionID, Action: engine.PlanningDecisionAccept,
+		SessionID: runtime.SessionID, ExpectedWorkflowRevision: workflowRevision, ExpectedPlanRevision: planRevision,
+		Action: engine.PlanningDecisionAccept,
 	}); err != nil {
 		t.Fatalf("accept plan: %v", err)
 	}
 
 	newTitle := "Implement bounded planning RPCs"
+	_, planRevision = currentPlanningRevisions(t, store, runtime.SessionID)
 	snapshot, err := service.AmendPlan(context.Background(), engine.AmendPlanRequest{
-		SessionID: runtime.SessionID,
+		SessionID: runtime.SessionID, ExpectedPlanRevision: planRevision,
 		Input: engine.PlanAmendmentInput{
 			Reason:      "Clarify the implementation sequence",
 			Summary:     "Refine the service and protocol tasks",
@@ -177,7 +200,7 @@ func TestEngineServiceAmendsPlansAndControlsPlanStatus(t *testing.T) {
 		engine.PlanStatusCancelled,
 	} {
 		snapshot, err = service.SetPlanStatus(context.Background(), engine.SetPlanStatusRequest{
-			SessionID: runtime.SessionID, Status: status,
+			SessionID: runtime.SessionID, ExpectedPlanRevision: snapshot.Plan.Revision, Status: status,
 		})
 		if err != nil {
 			t.Fatalf("SetPlanStatus(%s) error = %v", status, err)
@@ -191,8 +214,10 @@ func TestEngineServiceAmendsPlansAndControlsPlanStatus(t *testing.T) {
 func TestEngineServiceRejectsPlanMutationDuringActiveOperation(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, false, nil)
 	seedPlanAwaitingApproval(t, store, runtime.SessionID)
+	workflowRevision, planRevision := currentPlanningRevisions(t, store, runtime.SessionID)
 	if _, err := service.DecidePlanApproval(context.Background(), engine.DecidePlanApprovalRequest{
-		SessionID: runtime.SessionID, Action: engine.PlanningDecisionAccept,
+		SessionID: runtime.SessionID, ExpectedWorkflowRevision: workflowRevision, ExpectedPlanRevision: planRevision,
+		Action: engine.PlanningDecisionAccept,
 	}); err != nil {
 		t.Fatalf("accept plan: %v", err)
 	}
@@ -204,14 +229,14 @@ func TestEngineServiceRejectsPlanMutationDuringActiveOperation(t *testing.T) {
 	}
 
 	_, amendErr := service.AmendPlan(context.Background(), engine.AmendPlanRequest{
-		SessionID: runtime.SessionID,
+		SessionID: runtime.SessionID, ExpectedPlanRevision: planRevision + 1,
 		Input:     engine.PlanAmendmentInput{Reason: "Change scope", Summary: "Add a task", AddTasks: []engine.PlanTask{{Title: "New task"}}},
 	})
 	if !engine.IsCode(amendErr, engine.CodeConflict) {
 		t.Fatalf("AmendPlan() error = %v, want conflict", amendErr)
 	}
 	_, statusErr := service.SetPlanStatus(context.Background(), engine.SetPlanStatusRequest{
-		SessionID: runtime.SessionID, Status: engine.PlanStatusPaused,
+		SessionID: runtime.SessionID, ExpectedPlanRevision: planRevision + 1, Status: engine.PlanStatusPaused,
 	})
 	if !engine.IsCode(statusErr, engine.CodeConflict) {
 		t.Fatalf("SetPlanStatus() error = %v, want conflict", statusErr)
