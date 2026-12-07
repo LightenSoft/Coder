@@ -60,17 +60,15 @@ func (x *approvalBridgeExecutor) ExecuteOperation(
 					_ = x.broker.ResolveByID(context.Background(), event.Request.ID, operation.ID, false)
 				}
 			case approval.EventGap:
-				if x.manager != nil {
-					_ = x.manager.PublishApprovalEvent(engine.Event{
-						OperationID: operation.ID,
-						SessionID:   operation.SessionID,
-						Type:        engine.EventObservationGap,
-						Progress: &engine.ExecutionProgress{
-							Phase:   engine.ProgressActivityGap,
-							Message: "Approval notifications were interrupted; refresh the operation before responding.",
-						},
-					})
-				}
+				emit(engine.Event{
+					OperationID: operation.ID,
+					SessionID:   operation.SessionID,
+					Type:        engine.EventObservationGap,
+					Progress: &engine.ExecutionProgress{
+						Phase:   engine.ProgressActivityGap,
+						Message: "Approval notifications were interrupted; refresh the operation before responding.",
+					},
+				})
 			}
 		}
 	}()
