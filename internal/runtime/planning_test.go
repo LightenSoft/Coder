@@ -398,11 +398,8 @@ func TestEngineServiceConcurrentPlanningDecisionsUseRevisionGuards(t *testing.T)
 
 func TestEngineServiceConcurrentPlanningSnapshotReadsAndDecision(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, false, nil)
-	recommendation := seedPlanningRecommendations(t, store, runtime.SessionID)
-	workflow, err := store.LoadPlanningWorkflow(runtime.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	seedPlanAwaitingApproval(t, store, runtime.SessionID)
+	workflowRevision, planRevision := currentPlanningRevisions(t, store, runtime.SessionID)
 
 	const readers = 24
 	start := make(chan struct{})
@@ -420,13 +417,20 @@ func TestEngineServiceConcurrentPlanningSnapshotReadsAndDecision(t *testing.T) {
 				results <- err
 				return
 			}
-			if snapshot.SessionID != runtime.SessionID || snapshot.Workflow == nil || snapshot.Plan != nil {
-				results <- fmt.Errorf("unexpected concurrent planning snapshot: %#v", snapshot)
+			if snapshot.Workflow == nil || snapshot.Plan == nil {
+				results <- fmt.Errorf("concurrent planning snapshot is incomplete: %#v", snapshot)
 				return
 			}
-			if snapshot.Workflow.Revision != workflow.Revision && snapshot.Workflow.Revision != workflow.Revision+1 {
-				results <- fmt.Errorf("snapshot workflow revision = %d, want %d or %d",
-					snapshot.Workflow.Revision, workflow.Revision, workflow.Revision+1)
+			beforeDecision := snapshot.Workflow.Revision == workflowRevision &&
+				snapshot.Plan.Revision == planRevision &&
+				snapshot.Workflow.Stage == engine.PlanningStageAwaitingPlanApproval &&
+				snapshot.Plan.Status == engine.PlanStatusAwaitingApproval
+			afterDecision := snapshot.Workflow.Revision == workflowRevision+1 &&
+				snapshot.Plan.Revision == planRevision+1 &&
+				snapshot.Workflow.Stage == engine.PlanningStageExecution &&
+				snapshot.Plan.Status == engine.PlanStatusActive
+			if !beforeDecision && !afterDecision {
+				results <- fmt.Errorf("concurrent planning snapshot mixed revisions or states: %#v", snapshot)
 				return
 			}
 			results <- nil
@@ -437,9 +441,9 @@ func TestEngineServiceConcurrentPlanningSnapshotReadsAndDecision(t *testing.T) {
 	go func() {
 		defer workers.Done()
 		<-start
-		_, err := service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
-			SessionID: runtime.SessionID, RecommendationID: recommendation.ID,
-			ExpectedWorkflowRevision: workflow.Revision, Action: engine.PlanningDecisionAccept,
+		_, err := service.DecidePlanApproval(context.Background(), engine.DecidePlanApprovalRequest{
+			SessionID: runtime.SessionID, ExpectedWorkflowRevision: workflowRevision,
+			ExpectedPlanRevision: planRevision, Action: engine.PlanningDecisionAccept,
 		})
 		results <- err
 	}()
