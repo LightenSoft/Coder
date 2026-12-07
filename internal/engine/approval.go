@@ -54,7 +54,7 @@ func (m *OperationManager) ListPendingApprovals(ctx context.Context, request Lis
 	}
 	approvals, err := lister.ListPendingApprovals(ctx, request.OperationID)
 	if err != nil {
-		return nil, err
+		return nil, serviceErrorFrom(err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, contextServiceError(err)
@@ -97,7 +97,7 @@ func (m *OperationManager) RespondToApproval(ctx context.Context, request Approv
 		return NewServiceError(CodeFailedPrecondition, "approval responses are not supported by this operation executor", false, nil)
 	}
 	if err := responder.RespondToApproval(ctx, request); err != nil {
-		return err
+		return serviceErrorFrom(err)
 	}
 	return nil
 }
