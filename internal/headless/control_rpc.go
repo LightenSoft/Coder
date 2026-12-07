@@ -205,10 +205,7 @@ func (d *controlDispatcher) serve(incoming <-chan controlInbound) (runErr error)
 			if _, exists := inFlightIDs[request.ID]; exists {
 				requestMu.Unlock()
 				<-semaphore
-				if err := d.writer.writeError(request.ID, "invalid_argument", "request ID is already in flight", false); err != nil {
-					return err
-				}
-				continue
+				return fmt.Errorf("host reused request ID %q while it was still in flight", request.ID)
 			}
 			inFlightIDs[request.ID] = struct{}{}
 			requestMu.Unlock()
