@@ -184,8 +184,7 @@ func (s *engineService) ResumeSession(
 	if err := s.requireReady(ctx); err != nil {
 		return engine.ResumeSessionResult{}, err
 	}
-	summary, err := s.findSession(request.SessionID)
-	if err != nil {
+	if _, err := s.findSession(request.SessionID); err != nil {
 		return engine.ResumeSessionResult{}, err
 	}
 
