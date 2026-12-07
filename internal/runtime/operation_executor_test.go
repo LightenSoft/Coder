@@ -19,24 +19,36 @@ type fakeAgentRuntime struct {
 	uncertain    []string
 	recoverErr   error
 	runCalls     int
-	recoverCalls int
-	beforeRun    func()
+	recoverCalls          int
+	runConversationID     string
+	runHistory            []agentic.Message
+	recoverConversationID string
+	recoverHistory        []agentic.Message
+	closedConversationID  string
+	beforeRun             func()
 }
 
-func (f *fakeAgentRuntime) RunStream(context.Context, string, string, []agentic.Message) (*agentic.StreamResult, []string, error) {
+func (f *fakeAgentRuntime) RunStream(_ context.Context, conversationID, _ string, history []agentic.Message) (*agentic.StreamResult, []string, error) {
 	f.runCalls++
+	f.runConversationID = conversationID
+	f.runHistory = append([]agentic.Message(nil), history...)
 	if f.beforeRun != nil {
 		f.beforeRun()
 	}
 	return f.stream, append([]string(nil), f.uncertain...), f.runErr
 }
 
-func (f *fakeAgentRuntime) RecoverSession(context.Context, string, []agentic.Message) ([]agentic.Message, []string, error) {
+func (f *fakeAgentRuntime) RecoverSession(_ context.Context, conversationID string, history []agentic.Message) ([]agentic.Message, []string, error) {
 	f.recoverCalls++
+	f.recoverConversationID = conversationID
+	f.recoverHistory = append([]agentic.Message(nil), history...)
 	return nil, append([]string(nil), f.uncertain...), f.recoverErr
 }
 
-func (f *fakeAgentRuntime) CloseSession(context.Context, string) error { return nil }
+func (f *fakeAgentRuntime) CloseSession(_ context.Context, conversationID string) error {
+	f.closedConversationID = conversationID
+	return nil
+}
 
 func makeAgentStream(events ...agentic.StreamEvent) *agentic.StreamResult {
 	ch := make(chan agentic.StreamEvent, len(events))
