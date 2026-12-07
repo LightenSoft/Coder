@@ -194,7 +194,42 @@ reconciliation can run before further work is submitted.
 - Each frame is validated independently. A malformed frame is a protocol
   failure; the host should terminate the sidecar rather than guess request state.
 
-The Go DTO package enforces envelope types, required fields, version checks,
-payload shape, IDs, event sequences and frame limits. The future Rust host
-adapter must enforce the same rules before sending or consuming messages. The
-protocol package has no runtime, terminal UI or network dependencies.
+The Go DTO package and Rust Tauri host adapter enforce envelope types,
+required fields, version checks, payload shape, IDs, event sequences and frame
+limits before sending or consuming messages. The Go protocol package has no
+runtime, terminal UI or network dependencies.
+
+## Conformance fixtures and fuzzing
+
+The cross-language lifecycle contract is represented by newline-delimited
+fixtures in:
+
+- Go: `internal/protocol/testdata/contract.ndjson`
+- Rust: `LightenSoft/Coder-IDE/desktop/src-tauri/protocol-testdata/contract.ndjson`
+
+These files must remain byte-for-byte identical. Both protocol test suites
+decode every fixture and assert the same request, response, error and event
+envelope counts. Add a fixture to both copies whenever a wire-compatible
+contract case is introduced.
+
+The Go package includes native Go fuzz targets. Run them from the Go
+repository root:
+
+```sh
+go test ./internal/protocol
+go test -run='^ -fuzz=FuzzDecodeMessage -fuzztime=30s ./internal/protocol
+go test -run='^ -fuzz=FuzzReadMessageFrames -fuzztime=30s ./internal/protocol
+```
+
+The Rust host includes deterministic malformed-input corpus tests in
+`cargo test` and separate coverage-guided targets under
+`Coder-IDE/desktop/src-tauri/fuzz`. With `cargo-fuzz` and Rust nightly
+installed, run them from the Tauri crate directory:
+
+```sh
+cargo +nightly fuzz run protocol_decode -- -max_len=1048576 -timeout=5
+cargo +nightly fuzz run protocol_framing -- -max_len=2097154 -timeout=5
+```
+
+Fuzz targets cap input length; the framing targets cap the number of frames
+read per input. Do not remove those caps or use unbounded stream readers.
