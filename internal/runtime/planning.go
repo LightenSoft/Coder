@@ -42,12 +42,6 @@ func (s *engineService) DecideRecommendation(
 	if err := validateExpectedRevision("expected_workflow_revision", request.ExpectedWorkflowRevision); err != nil {
 		return engine.PlanningSnapshot{}, err
 	}
-	if err := validateExpectedRevision("expected_workflow_revision", request.ExpectedWorkflowRevision); err != nil {
-		return engine.PlanningSnapshot{}, err
-	}
-	if err := validateExpectedRevision("expected_plan_revision", request.ExpectedPlanRevision); err != nil {
-		return engine.PlanningSnapshot{}, err
-	}
 	if err := validatePlanningDecision(request.Action, request.Feedback); err != nil {
 		return engine.PlanningSnapshot{}, err
 	}
@@ -88,6 +82,12 @@ func (s *engineService) DecidePlanApproval(
 	}
 	if err := validateLogicalSessionID(request.SessionID); err != nil {
 		return engine.PlanningSnapshot{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+	if err := validateExpectedRevision("expected_workflow_revision", request.ExpectedWorkflowRevision); err != nil {
+		return engine.PlanningSnapshot{}, err
+	}
+	if err := validateExpectedRevision("expected_plan_revision", request.ExpectedPlanRevision); err != nil {
+		return engine.PlanningSnapshot{}, err
 	}
 	if err := validatePlanningDecision(request.Action, request.Feedback); err != nil {
 		return engine.PlanningSnapshot{}, err
