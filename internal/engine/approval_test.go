@@ -27,7 +27,7 @@ func (e *approvalTestExecutor) ExecuteOperation(ctx context.Context, _ Operation
 	return OperationResult{}, ctx.Err()
 }
 
-func (e *approvalTestExecutor) RespondToApproval(_ context.Context, request ApprovalResponse) error {
+func (e *approvalTestExecutor) RespondToApproval(_ context.Context, request ApprovalResponse, _ bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.calls = append(e.calls, request)
