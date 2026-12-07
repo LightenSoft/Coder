@@ -176,7 +176,7 @@ func (s *Store) LoadPlanningSnapshot(sessionID string) (*PlanningWorkflow, *Plan
 }
 
 func (s *Store) loadPlanningWorkflowLocked(sessionID string) (*PlanningWorkflow, error) {
-workflow, err := s.loadPlanningLocked(sessionID)
+	workflow, err := s.loadPlanningLocked(sessionID)
 	if err != nil {
 		return nil, err
 	}
