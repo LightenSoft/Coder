@@ -33,13 +33,13 @@ const (
 
 // Session is a transport-neutral summary of a durable workspace session.
 type Session struct {
-	ID            string                     `json:"id"`
-	Title         string                     `json:"title,omitempty"`
-	Workspace     string                     `json:"workspace"`
-	Model         string                     `json:"model,omitempty"`
-	State         SessionState               `json:"state"`
-	CreatedAt     time.Time                  `json:"created_at"`
-	LastOperation *SessionOperationSnapshot  `json:"last_operation,omitempty"`
+	ID            string                    `json:"id"`
+	Title         string                    `json:"title,omitempty"`
+	Workspace     string                    `json:"workspace"`
+	Model         string                    `json:"model,omitempty"`
+	State         SessionState              `json:"state"`
+	CreatedAt     time.Time                 `json:"created_at"`
+	LastOperation *SessionOperationSnapshot `json:"last_operation,omitempty"`
 }
 
 // SessionOperationSnapshot is a compact, safe summary of the last operation
@@ -60,7 +60,7 @@ type SessionOperationSnapshot struct {
 // after reconnect. Transcript and provider history are returned only by the
 // explicit ResumeSession operation.
 type SessionRecoverySnapshot struct {
-	Session  Session        `json:"session"`
+	Session  Session         `json:"session"`
 	Recovery SessionRecovery `json:"recovery"`
 }
 
