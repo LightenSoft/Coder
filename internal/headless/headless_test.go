@@ -75,8 +75,12 @@ func TestRunEmitsReadyMessageAndSupportsControlHandshake(t *testing.T) {
 	if ready.ProtocolVersion != protocol.CurrentVersion {
 		t.Errorf("protocol version = %+v, want %+v", ready.ProtocolVersion, protocol.CurrentVersion)
 	}
-	if ready.Workspace != workspaceRoot {
-		t.Errorf("workspace = %q, want %q", ready.Workspace, workspaceRoot)
+	canonicalWorkspaceRoot, err := filepath.EvalSymlinks(workspaceRoot)
+	if err != nil {
+		t.Fatalf("resolve workspace path: %v", err)
+	}
+	if ready.Workspace != canonicalWorkspaceRoot {
+		t.Errorf("workspace = %q, want canonical path %q", ready.Workspace, canonicalWorkspaceRoot)
 	}
 	if ready.SessionID == "" {
 		t.Error("readiness message has an empty session ID")
@@ -138,8 +142,8 @@ func TestRunEmitsReadyMessageAndSupportsControlHandshake(t *testing.T) {
 	if err := json.Unmarshal(healthResponse.Result, &health); err != nil {
 		t.Fatalf("decode health result: %v", err)
 	}
-	if health["state"] != "ready" || health["workspace"] != workspaceRoot {
-		t.Fatalf("health result = %#v", health)
+	if health["state"] != "ready" || health["workspace"] != canonicalWorkspaceRoot {
+		t.Fatalf("health result = %#v, want canonical workspace %q", health, canonicalWorkspaceRoot)
 	}
 
 	// Unknown methods must return a typed error rather than hang the host or
