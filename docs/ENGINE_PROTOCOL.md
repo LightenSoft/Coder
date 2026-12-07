@@ -217,8 +217,8 @@ repository root:
 
 ```sh
 go test ./internal/protocol
-go test -run='^ -fuzz=FuzzDecodeMessage -fuzztime=30s ./internal/protocol
-go test -run='^ -fuzz=FuzzReadMessageFrames -fuzztime=30s ./internal/protocol
+go test -fuzz=FuzzDecodeMessage -fuzztime=30s ./internal/protocol
+go test -fuzz=FuzzReadMessageFrames -fuzztime=30s ./internal/protocol
 ```
 
 The Rust host includes deterministic malformed-input corpus tests in
