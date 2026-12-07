@@ -178,6 +178,121 @@ The host must not restart a crashed process automatically and replay requests.
 It should surface the exit state and require an explicit restart so operation
 reconciliation can run before further work is submitted.
 
+
+
+## Engine RPC method contract (P3-11)
+
+The desktop method surface exposes the existing `engine.EngineService`
+operations. The Go engine remains authoritative for session state, operation
+acceptance, idempotency, event history, approvals and recovery. The host must
+not reproduce those rules.
+
+### Negotiated capabilities and methods
+
+The host requests the following capabilities during `initialize`. Each
+capability name is also the method name used in the request envelope.
+
+| Capability / method | Params | Successful result |
+| --- | --- | --- |
+| `sessions.list` | `{}` | Array of session summaries |
+| `sessions.create` | `{"model"?: string}` | Created session summary |
+| `sessions.resume` | `{"session_id": string}` | Session, visible transcript and recovery result |
+| `sessions.close` | `{"session_id": string}` | `null` |
+| `sessions.recovery.get` | `{"session_id": string}` | Metadata-only session and recovery snapshot |
+| `operations.submit` | `{"session_id": string, "idempotency_key": string, "prompt": string}` | Accepted operation snapshot |
+| `operations.get` | `{"operation_id": string}` | Authoritative operation snapshot |
+| `operations.cancel` | `{"operation_id": string}` | Current operation snapshot (may be `cancelling`) |
+| `operations.reconcile` | `{"operation_id": string}` | Reconciled operation snapshot |
+| `operations.events.subscribe` | `{"operation_id": string, "after_sequence"?: number}` | Subscription ID and cursor |
+| `operations.events.unsubscribe` | `{"subscription_id": string}` | `null` |
+| `approvals.list_pending` | `{"operation_id": string}` | Array of pending approval snapshots |
+| `approvals.respond` | `{"approval_id": string, "operation_id": string, "decision": "approve"|"reject"}` | `null` |
+
+All parameter objects reject unknown fields. IDs, idempotency keys, prompt
+lengths and enum values are validated at the boundary and again by the engine
+service. Empty methods use an empty object, not `null`.
+
+The host should request the capabilities it implements and treat only the
+capabilities returned by initialization as available. An older peer may omit
+new optional capabilities; a capability marked required by the host causes
+initialization to fail if it is unavailable.
+
+### Operation response shape
+
+Operation snapshots use explicit snake-case wire DTOs; do not serialize Go
+struct field names or durable journal representations directly. The stable
+fields are `event_cursor`, `id`, `session_id`, `kind`, `state`,
+`submitted_at`, `started_at`, `updated_at`, `finished_at`, and optional
+`result`, `failure`, and `reconciliation` objects. Failure payloads expose
+only the engine error code, safe message and retryability; local error causes
+are never serialized.
+
+Session, transcript, recovery, approval and event DTOs use their documented
+snake-case JSON fields in `internal/engine/types.go`. Transcript content is
+returned only by the explicit `sessions.resume` method; list and recovery
+snapshots remain metadata-only.
+
+### Event subscription and multiplexing
+
+A successful `operations.events.subscribe` response returns an opaque
+`subscription_id`, the `operation_id` and the accepted `after_sequence`.
+The engine then emits event envelopes independently of request responses:
+
+```json
+{
+  "protocol": "coder.engine",
+  "version": {"major": 1, "minor": 0},
+  "type": "event",
+  "name": "operation.event",
+  "sequence": 12,
+  "payload": {
+    "subscription_id": "sub-opaque-id",
+    "event": {
+      "event_id": "evt-opaque-id",
+      "sequence": 4,
+      "operation_id": "op-opaque-id",
+      "session_id": "session-opaque-id",
+      "type": "assistant.delta",
+      "text": {"channel": "assistant", "text": "Hello"}
+    }
+  }
+}
+```
+
+The envelope sequence is monotonically increasing for the whole process and
+is assigned while holding the serialized stdout writer lock. The nested
+engine-event sequence is scoped to its operation and is the resume cursor.
+The host correlates events using both `subscription_id` and `operation_id`.
+
+The server emits `operation.stream.closed` with the subscription ID,
+operation ID and a bounded reason when a subscription ends naturally or due
+to overflow. The host can cancel a live subscription with
+`operations.events.unsubscribe`. Closing stdin, shutdown or process exit
+cancels all subscriptions.
+
+An engine `stream.overflow` event or an expired cursor is not permission to
+resubmit the prompt. The host must fetch `operations.get` and
+`sessions.recovery.get` as needed, then subscribe again from the authoritative
+operation cursor. A subscribe request whose cursor has expired fails with the
+stable `cursor_expired` error code.
+
+Requests and events may be interleaved on stdout. The server supports a
+bounded number of in-flight requests (maximum 16) and operation subscriptions
+(maximum 8). Exceeding a limit returns a retryable `resource_exhausted`
+error. Every response retains its request ID. A single serialized writer
+orders responses and events and enforces the 1 MiB frame limit. The host must
+multiplex by request ID; it must not hold a global request lock while waiting
+for a long-lived event stream.
+
+### Error mapping
+
+Engine `ServiceError` values map to their stable engine error code, safe
+message and retryability. Local causes and stack traces are omitted. Invalid
+wire parameters return `invalid_argument`; unsupported methods return
+`method_not_found`; unexpected internal failures return a generic
+`internal` message without leaking local diagnostics. A `cursor_expired`
+error tells the host to refresh snapshots rather than replay the prompt.
+
 ## NDJSON framing and failure behavior
 
 - Each frame is one UTF-8 JSON object followed by exactly one LF byte.
