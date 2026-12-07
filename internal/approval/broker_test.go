@@ -13,7 +13,7 @@ import (
 func TestAskRestoresCallIDFromAgenticToolContext(t *testing.T) {
 	broker := NewBroker()
 	ctx := agentic.WithToolCallContext(context.Background(), agentic.ToolCallContext{
-		ID: "call-approved-command", Name: "run_command", Attempt: 1,
+		ID: "call-approved-command", Name:  "run_command", Attempt: 1,
 	})
 	type askResult struct {
 		approved bool
@@ -126,7 +126,6 @@ func TestAskDoesNotUseMismatchedToolContext(t *testing.T) {
 		t.Fatal("timed out waiting for approval result")
 	}
 }
-
 
 func TestApprovalRequestHasStableOperationScopeAndObserverEvents(t *testing.T) {
 	broker := NewBroker()
@@ -316,7 +315,6 @@ func TestHeadlessApprovalDoesNotBlockOnLegacyTUIChannel(t *testing.T) {
 	}
 }
 
-
 func TestResolveByIDConcurrentOppositeDecisionsHaveSingleWinner(t *testing.T) {
 	broker := NewBroker()
 	operationID := "operation-race"
@@ -352,7 +350,7 @@ func TestResolveByIDConcurrentOppositeDecisionsHaveSingleWinner(t *testing.T) {
 			defer wg.Done()
 			decisions <- decisionResult{
 				approved: approved,
-				err: broker.ResolveByID(context.Background(), request.Request.ID, operationID, approved),
+				err:      broker.ResolveByID(context.Background(), request.Request.ID, operationID, approved),
 			}
 		}(approved)
 	}
