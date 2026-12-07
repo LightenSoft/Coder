@@ -13,7 +13,7 @@ import (
 func TestAskRestoresCallIDFromAgenticToolContext(t *testing.T) {
 	broker := NewBroker()
 	ctx := agentic.WithToolCallContext(context.Background(), agentic.ToolCallContext{
-		ID: "call-approved-command", Name:  "run_command", Attempt: 1,
+		ID: "call-approved-command", Name: "run_command", Attempt: 1,
 	})
 	type askResult struct {
 		approved bool
@@ -145,7 +145,7 @@ func TestApprovalRequestHasStableOperationScopeAndObserverEvents(t *testing.T) {
 	result := make(chan askResult, 1)
 	go func() {
 		approved, askErr := broker.AskWithRisk(ctx, agentic.ToolUse{
-			Name: "run_command",
+			Name:  "run_command",
 			Input: map[string]any{"command": "go test ./...", "api_key": "must-not-be-forwarded"},
 		}, "medium", "Build and test commands can execute project code.")
 		result <- askResult{approved: approved, err: askErr}
