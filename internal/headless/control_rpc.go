@@ -253,7 +253,7 @@ func (d *controlDispatcher) serve(incoming <-chan controlInbound) (runErr error)
 
 func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchResult, *controlFailure, func(bool)) {
 	fail := func(code, message string, retryable bool) (controlDispatchResult, *controlFailure, func(bool)) {
-		return controlDispatchResult{}, &controlFailure{code: code, message: message, retryable: retryable}, nil
+		return controlDispatchResult{}, &controlFailure{code: code, message: message, retryable: retryable}
 	}
 	empty := func() bool {
 		return requireEmptyParams(request.Params) == nil
@@ -300,7 +300,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := d.service.CloseSession(d.ctx, params); err != nil {
 			return engineDispatchResult(nil, err)
 		}
-		return controlDispatchResult{value: nil}, nil, nil
+		return controlDispatchResult{value: nil}, nil
 
 	case "sessions.recovery.get":
 		var params engine.GetSessionRecoverySnapshotRequest
@@ -319,7 +319,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
-		return controlDispatchResult{value: toWireOperation(value)}, nil, nil
+		return controlDispatchResult{value: toWireOperation(value)}, nil
 
 	case "operations.get":
 		var params engine.GetOperationRequest
@@ -330,7 +330,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
-		return controlDispatchResult{value: toWireOperation(value)}, nil, nil
+		return controlDispatchResult{value: toWireOperation(value)}, nil
 
 	case "operations.cancel":
 		var params engine.CancelOperationRequest
@@ -341,7 +341,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
-		return controlDispatchResult{value: toWireOperation(value)}, nil, nil
+		return controlDispatchResult{value: toWireOperation(value)}, nil
 
 	case "operations.reconcile":
 		var params engine.ReconcileOperationRequest
@@ -352,7 +352,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
-		return controlDispatchResult{value: toWireOperation(value)}, nil, nil
+		return controlDispatchResult{value: toWireOperation(value)}, nil
 
 	case "approvals.list_pending":
 		var params engine.ListPendingApprovalsRequest
@@ -370,7 +370,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := d.service.RespondToApproval(d.ctx, params); err != nil {
 			return engineDispatchResult(nil, err)
 		}
-		return controlDispatchResult{value: nil}, nil, nil
+		return controlDispatchResult{value: nil}, nil
 
 	case "operations.events.subscribe":
 		var params struct {
@@ -419,7 +419,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 				}
 				d.startSubscription(subscription)
 			},
-		}, nil, nil
+		}, nil
 
 	case "operations.events.unsubscribe":
 		var params struct {
@@ -441,14 +441,14 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 					subscription.stop("unsubscribed")
 				}
 			},
-		}, nil, nil
+		}, nil
 
 	default:
 		return fail("method_not_found", "sidecar method is not available", false)
 	}
 }
 
-func engineDispatchResult(value any, err error) (controlDispatchResult, *controlFailure, func(bool)) {
+func engineDispatchResult(value any, err error) (controlDispatchResult, *controlFailure) {
 	if err != nil {
 		var serviceErr *engine.ServiceError
 		if errors.As(err, &serviceErr) && serviceErr != nil {
@@ -456,15 +456,19 @@ func engineDispatchResult(value any, err error) (controlDispatchResult, *control
 			if code == "" {
 				code = "internal"
 			}
+			message := serviceErr.Message
+			if message == "" {
+				message = serviceErr.Error()
+			}
 			return controlDispatchResult{}, &controlFailure{
-				code: code, message: serviceErr.Message, retryable: serviceErr.Retryable,
-			}, nil
+				code: code, message: message, retryable: serviceErr.Retryable,
+			}
 		}
 		return controlDispatchResult{}, &controlFailure{
 			code: "internal", message: "engine request failed", retryable: false,
 		}, nil
 	}
-	return controlDispatchResult{value: value}, nil, nil
+	return controlDispatchResult{value: value}, nil
 }
 
 func (d *controlDispatcher) startSubscription(subscription *controlSubscription) {
