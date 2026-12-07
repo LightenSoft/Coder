@@ -74,8 +74,12 @@ and let the user inspect the affected workspace or external system.
 increase monotonically within that operation. A subscriber may provide its
 last observed sequence to continue from retained events. If that cursor is no
 longer available, the service returns `CodeCursorExpired`; the host
-must refresh with `GetOperation` and, when needed,
-`ReconcileOperation` before resubscribing.
+must refresh with `GetOperation` before resubscribing. If the refreshed
+operation is `awaiting_approval`, the host must call
+`ListPendingApprovals` to recover the authoritative current pending set;
+it must not rely on an approval event that may have aged out of the bounded
+event window. When the operation is interrupted or needs reconciliation,
+the host must use `ReconcileOperation` before further execution.
 
 Event payloads are engine-owned DTOs for assistant text, transient thinking
 previews, tool activity, approvals, plan revisions, and operation state. Tool
