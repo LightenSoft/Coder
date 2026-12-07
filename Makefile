@@ -2,7 +2,7 @@ BINARY ?= coder
 ENGINE_BINARY ?= coder-engine
 VERSION ?= dev
 
-.PHONY: all build build-cli build-engine build-engine-sidecar build-engine-sidecar-matrix test test-race lint fmt clean install install-cli install-engine tidy
+.PHONY: all build build-cli build-engine build-engine-sidecar build-engine-sidecar-matrix test test-protocol-fuzz test-race lint fmt clean install install-cli install-engine tidy
 all: test build
 
 build: build-cli build-engine
@@ -33,6 +33,11 @@ build-engine-sidecar-matrix:
 
 test:
 	go test ./...
+
+# Run bounded coverage-guided fuzz sessions for protocol schema and NDJSON framing.
+test-protocol-fuzz:
+	go test -run='^$' -fuzz=FuzzDecodeMessage -fuzztime=30s ./internal/protocol
+	go test -run='^$' -fuzz=FuzzReadMessageFrames -fuzztime=30s ./internal/protocol
 
 test-race:
 	go test -race ./internal/engine ./internal/session ./internal/activity ./internal/runtime
