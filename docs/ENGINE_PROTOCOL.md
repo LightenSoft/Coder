@@ -210,10 +210,10 @@ capability name is also the method name used in the request envelope.
 | `approvals.list_pending` | `{"operation_id": string}` | Array of pending approval snapshots |
 | `approvals.respond` | `{"approval_id": string, "operation_id": string, "decision": "approve"|"reject"}` | `null` |
 | `planning.get` | `{"session_id": string}` | Durable workflow and plan snapshot; either section may be absent |
-| `planning.recommendation.decide` | `{"session_id": string, "recommendation_id": string, "action": "accept"|"reject"|"suggest_changes", "feedback"?: string}` | Updated planning snapshot |
-| `planning.plan.decide` | `{"session_id": string, "action": "accept"|"reject"|"suggest_changes", "feedback"?: string}` | Updated planning snapshot |
-| `planning.plan.amend` | `{"session_id": string, "amendment": PlanAmendmentInput}` | Updated planning snapshot |
-| `planning.plan.status.set` | `{"session_id": string, "status": "active"|"paused"|"cancelled"}` | Updated planning snapshot |
+| `planning.recommendation.decide` | `{"session_id": string, "recommendation_id": string, "expected_workflow_revision": integer, "action": "accept"|"reject"|"suggest_changes", "feedback"?: string}` | Updated planning snapshot |
+| `planning.plan.decide` | `{"session_id": string, "expected_workflow_revision": integer, "expected_plan_revision": integer, "action": "accept"|"reject"|"suggest_changes", "feedback"?: string}` | Updated planning snapshot |
+| `planning.plan.amend` | `{"session_id": string, "expected_plan_revision": integer, "amendment": PlanAmendmentInput}` | Updated planning snapshot |
+| `planning.plan.status.set` | `{"session_id": string, "expected_plan_revision": integer, "status": "active"|"paused"|"cancelled"}` | Updated planning snapshot |
 
 The planning snapshot contains a session-scoped durable `workflow` and/or
 `plan`. Workflow data includes stage, revision, recommendations, decision
@@ -222,6 +222,19 @@ acceptance criteria, dependency IDs, task state, design decisions and
 revisioned amendment history. Missing workflow/plan records are represented by
 omitting the corresponding snapshot field; a missing session returns
 `not_found`.
+
+Every planning mutation must include the revision(s) from the snapshot it is
+acting on. Recommendation decisions require `expected_workflow_revision`;
+final-plan decisions require both workflow and plan revisions; amendments and
+status transitions require `expected_plan_revision`. The store compares these
+values under its mutation lock before writing. A mismatch returns `conflict`
+without changing durable state; the host must call `planning.get` and present
+the refreshed state rather than retrying the old decision blindly.
+
+Every mutation response includes the resulting authoritative snapshot and its
+new revisions. After reconnect, event loss, or any uncertain command outcome,
+the host must call `planning.get` to reconstruct the durable workflow and plan.
+The host should not infer success from a local optimistic state change.
 
 Recommendation decisions apply only to a pending recommendation during the
 recommendation stage. The final-plan decision is a separate approval gate and
