@@ -196,11 +196,11 @@ type GetPlanningSnapshotRequest struct {
 // DecideRecommendationRequest applies a decision only against the workflow revision
 // returned by the planning snapshot the user reviewed.
 type DecideRecommendationRequest struct {
-	SessionID               string                 `json:"session_id"`
-	RecommendationID        string                 `json:"recommendation_id"`
-	ExpectedWorkflowRevision int                   `json:"expected_workflow_revision"`
-	Action                  PlanningDecisionAction `json:"action"`
-	Feedback                string                 `json:"feedback,omitempty"`
+	SessionID                string                 `json:"session_id"`
+	RecommendationID         string                 `json:"recommendation_id"`
+	ExpectedWorkflowRevision int                    `json:"expected_workflow_revision"`
+	Action                   PlanningDecisionAction `json:"action"`
+	Feedback                 string                 `json:"feedback,omitempty"`
 }
 
 // DecidePlanApprovalRequest applies the final-plan decision only against the
