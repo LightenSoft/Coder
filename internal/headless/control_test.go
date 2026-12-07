@@ -6,8 +6,7 @@ import (
 )
 
 func TestRequireEmptyParams(t *testing.T) {
-	for _, value := range []string{`{}`,
-	} {
+	for _, value := range []string{`{}`} {
 		if err := requireEmptyParams(json.RawMessage(value)); err != nil {
 			t.Errorf("requireEmptyParams(%s) error = %v", value, err)
 		}
