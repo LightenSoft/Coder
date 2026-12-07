@@ -142,6 +142,24 @@ func TestRunEmitsReadyMessageAndSupportsControlHandshake(t *testing.T) {
 		t.Fatalf("health result = %#v", health)
 	}
 
+	// Operation dispatch is intentionally absent from this lifecycle-only
+	// protocol stage. Unsupported methods must return a typed error, not hang
+	// the host or be mistaken for an accepted operation.
+	if err := protocol.WriteMessage(stdinWriter, protocol.Request{
+		Protocol: protocol.Name, Version: protocol.CurrentVersion, Type: protocol.MessageRequest,
+		ID: "unsupported-1", Method: "operations.submit", Params: json.RawMessage("{}"),
+	}); err != nil {
+		t.Fatalf("write unsupported method request: %v", err)
+	}
+	message, err = decoder.Read()
+	if err != nil {
+		t.Fatalf("read unsupported method response: %v", err)
+	}
+	unsupported, ok := message.(protocol.ErrorMessage)
+	if !ok || unsupported.ID != "unsupported-1" || unsupported.Error.Code != "method_not_found" {
+		t.Fatalf("unsupported method response = %#v", message)
+	}
+
 	if err := protocol.WriteMessage(stdinWriter, protocol.Request{
 		Protocol: protocol.Name, Version: protocol.CurrentVersion, Type: protocol.MessageRequest,
 		ID: "shutdown-1", Method: "shutdown", Params: json.RawMessage("{}"),
@@ -182,4 +200,68 @@ func TestRunRequiresConfiguredModelWithoutWritingHandshake(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("startup failure wrote to stdout: %q", stdout.String())
 	}
+}
+
+func TestRunCleansUpOnCleanStdinEOF(t *testing.T) {
+	root := t.TempDir()
+	workspaceRoot := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(workspaceRoot, 0o700); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+
+	cfg := config.Default()
+	cfg.Model.Provider = "openai_compatible"
+	cfg.Model.BaseURL = "http://127.0.0.1:1/v1"
+	cfg.Model.Model = "headless-eof-test-model"
+	cfg.Sessions.Directory = filepath.Join(root, "sessions")
+	configPath := filepath.Join(root, "config.toml")
+	if err := config.Save(configPath, cfg); err != nil {
+		t.Fatalf("save test configuration: %v", err)
+	}
+
+	stdoutReader, stdoutWriter := io.Pipe()
+	stdinReader, stdinWriter := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		err := Run(ctx, Options{
+			ConfigPath:    configPath,
+			WorkspaceRoot: workspaceRoot,
+			Stdin:         stdinReader,
+			Stdout:        stdoutWriter,
+			Stderr:        io.Discard,
+			Version:       "eof-test-version",
+		})
+		_ = stdoutWriter.Close()
+		done <- err
+	}()
+
+	line, err := bufio.NewReader(stdoutReader).ReadString('\n')
+	if err != nil {
+		_ = stdinWriter.Close()
+		t.Fatalf("read readiness message: %v", err)
+	}
+	var ready ReadyMessage
+	if err := json.Unmarshal([]byte(line), &ready); err != nil {
+		_ = stdinWriter.Close()
+		t.Fatalf("decode readiness message: %v", err)
+	}
+	if ready.Type != "ready" {
+		_ = stdinWriter.Close()
+		t.Fatalf("readiness type = %q, want ready", ready.Type)
+	}
+
+	if err := stdinWriter.Close(); err != nil {
+		t.Fatalf("close host stdin: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run() after clean stdin EOF = %v", err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("headless runtime did not clean up after host stdin EOF")
+	}
+	_ = stdoutReader.Close()
 }

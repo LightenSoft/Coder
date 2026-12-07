@@ -1,0 +1,8 @@
+{"protocol":"coder.engine","version":{"major":1,"minor":0},"type":"request","id":"initialize-1","method":"initialize","params":{"client":{"name":"coder-ide","version":"0.1.0"},"supported_versions":[{"major":1,"minor":0}],"capabilities":[{"name":"health.get","required":true},{"name":"shutdown","required":true}]}}
+{"protocol":"coder.engine","version":{"major":1,"minor":0},"type":"response","id":"initialize-1","result":{"server":{"name":"coder-engine","version":"dev"},"protocol_version":{"major":1,"minor":0},"capabilities":["health.get","shutdown"]}}
+{"protocol":"coder.engine","version":{"major":1,"minor":0},"type":"request","id":"health-1","method":"health.get","params":{}}
+{"protocol":"coder.engine","version":{"major":1,"minor":0},"type":"response","id":"health-1","result":{"state":"ready","version":"dev","workspace":"/tmp/project","started_at":"2026-12-07T00:00:00Z","active_operation_count":0}}
+{"protocol":"coder.engine","version":{"major":1,"minor":0},"type":"request","id":"shutdown-1","method":"shutdown","params":{}}
+{"protocol":"coder.engine","version":{"major":1,"minor":0},"type":"response","id":"shutdown-1","result":{"stopping":true}}
+{"protocol":"coder.engine","version":{"major":1,"minor":0},"type":"error","id":"invalid-1","error":{"code":"invalid_argument","message":"initialize parameters are invalid","retryable":false}}
+{"protocol":"coder.engine","version":{"major":1,"minor":0},"type":"event","name":"engine.state","sequence":1,"payload":{"state":"ready","workspace":"/tmp/project"}}
