@@ -81,6 +81,9 @@ func (m *OperationManager) PublishApprovalEvent(event Event) error {
 	if entry == nil {
 		return NewServiceError(CodeNotFound, "operation was not found", false, nil)
 	}
+	if event.SessionID != "" && event.SessionID != entry.operation.SessionID {
+		return NewServiceError(CodePermissionDenied, "approval event does not belong to the operation session", false, nil)
+	}
 	if entry.operation.State.IsTerminal() ||
 		entry.operation.State == OperationStateCancelling ||
 		entry.operation.State == OperationStateNeedsReconciliation ||
