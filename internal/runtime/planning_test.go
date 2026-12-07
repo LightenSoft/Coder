@@ -276,3 +276,67 @@ func TestEngineServicePlanningAPIsRejectMissingSessionsAndInvalidDecisions(t *te
 		t.Fatalf("invalid decision error = %v, want invalid_argument", err)
 	}
 }
+
+func TestEngineServiceRejectsStalePlanningRevisions(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, false, nil)
+	recommendation := seedPlanningRecommendations(t, store, runtime.SessionID)
+	workflow, err := store.LoadPlanningWorkflow(runtime.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DecideRecommendation(runtime.SessionID, recommendation.ID, session.PlanningAccept, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
+		SessionID: runtime.SessionID, RecommendationID: recommendation.ID,
+		ExpectedWorkflowRevision: workflow.Revision, Action: engine.PlanningDecisionReject,
+	})
+	if !engine.IsCode(err, engine.CodeConflict) {
+		t.Fatalf("stale recommendation decision error = %v, want conflict", err)
+	}
+
+	service, runtime, store = newEngineServiceFixture(t, false, nil)
+	seedPlanAwaitingApproval(t, store, runtime.SessionID)
+	workflowRevision, planRevision := currentPlanningRevisions(t, store, runtime.SessionID)
+	if _, _, err := store.DecidePlanApproval(runtime.SessionID, session.PlanningAccept, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.DecidePlanApproval(context.Background(), engine.DecidePlanApprovalRequest{
+		SessionID: runtime.SessionID, ExpectedWorkflowRevision: workflowRevision,
+		ExpectedPlanRevision: planRevision, Action: engine.PlanningDecisionReject,
+	})
+	if !engine.IsCode(err, engine.CodeConflict) {
+		t.Fatalf("stale final-plan decision error = %v, want conflict", err)
+	}
+
+	service, runtime, store = newEngineServiceFixture(t, false, nil)
+	seedPlanAwaitingApproval(t, store, runtime.SessionID)
+	if _, _, err := store.DecidePlanApproval(runtime.SessionID, session.PlanningAccept, ""); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := store.LoadPlan(runtime.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalePlanRevision := plan.Revision
+	if _, err := store.SetPlanStatus(runtime.SessionID, session.PlanPaused); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.AmendPlan(context.Background(), engine.AmendPlanRequest{
+		SessionID: runtime.SessionID, ExpectedPlanRevision: stalePlanRevision,
+		Input: engine.PlanAmendmentInput{
+			Reason: "Update the scope", Summary: "Add a verification task",
+			AddTasks: []engine.PlanTask{{Title: "Verify the updated plan"}},
+		},
+	})
+	if !engine.IsCode(err, engine.CodeConflict) {
+		t.Fatalf("stale plan amendment error = %v, want conflict", err)
+	}
+	_, err = service.SetPlanStatus(context.Background(), engine.SetPlanStatusRequest{
+		SessionID: runtime.SessionID, ExpectedPlanRevision: stalePlanRevision,
+		Status: engine.PlanStatusCancelled,
+	})
+	if !engine.IsCode(err, engine.CodeConflict) {
+		t.Fatalf("stale plan status error = %v, want conflict", err)
+	}
+}
