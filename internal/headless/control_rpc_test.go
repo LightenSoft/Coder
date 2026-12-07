@@ -1,0 +1,275 @@
+package headless
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/protocol"
+)
+
+type dispatcherStub struct {
+	engine.EngineService
+	listFn      func(context.Context) ([]engine.Session, error)
+	submitFn    func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
+	respondFn   func(context.Context, engine.ApprovalResponse) error
+	subscribeFn func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
+	createFn    func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
+	healthFn    func(context.Context) (engine.HealthSnapshot, error)
+}
+
+func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
+	if s.healthFn != nil {
+		return s.healthFn(ctx)
+	}
+	return engine.HealthSnapshot{State: engine.ServiceStateReady}, nil
+}
+
+func (s *dispatcherStub) ListSessions(ctx context.Context) ([]engine.Session, error) {
+	if s.listFn != nil {
+		return s.listFn(ctx)
+	}
+	return []engine.Session{}, nil
+}
+func (s *dispatcherStub) CreateSession(ctx context.Context, r engine.CreateSessionRequest) (engine.Session, error) {
+	if s.createFn != nil {
+		return s.createFn(ctx, r)
+	}
+	return engine.Session{}, nil
+}
+func (s *dispatcherStub) SubmitOperation(ctx context.Context, r engine.SubmitOperationRequest) (engine.Operation, error) {
+	if s.submitFn != nil {
+		return s.submitFn(ctx, r)
+	}
+	return engine.Operation{}, nil
+}
+func (s *dispatcherStub) RespondToApproval(ctx context.Context, r engine.ApprovalResponse) error {
+	if s.respondFn != nil {
+		return s.respondFn(ctx, r)
+	}
+	return nil
+}
+func (s *dispatcherStub) SubscribeOperationEvents(ctx context.Context, r engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error) {
+	if s.subscribeFn != nil {
+		return s.subscribeFn(ctx, r)
+	}
+	ch := make(chan engine.Event)
+	return ch, nil
+}
+
+func dispatcherRequest(method, params string) protocol.Request {
+	return protocol.Request{
+		Protocol: protocol.Name,
+		Version:  protocol.CurrentVersion,
+		Type:     protocol.MessageRequest,
+		ID:       "request-1",
+		Method:   method,
+		Params:   json.RawMessage(params),
+	}
+}
+
+func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sessionID := "0123456789abcdef01234567"
+	operationID := "op_0123456789abcdef"
+	operation := engine.Operation{
+		ID:          operationID,
+		SessionID:   sessionID,
+		Kind:        engine.OperationKindPrompt,
+		State:       engine.OperationStateRunning,
+		EventCursor: 7,
+		Failure:     engine.NewServiceError(engine.CodeUnavailable, "provider unavailable", true, io.ErrUnexpectedEOF),
+	}
+	var submitted engine.SubmitOperationRequest
+	var approval engine.ApprovalResponse
+	stub := &dispatcherStub{
+		listFn: func(context.Context) ([]engine.Session, error) {
+			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
+		},
+		createFn: func(_ context.Context, request engine.CreateSessionRequest) (engine.Session, error) {
+			if request.Model != "provider/model" {
+				t.Fatalf("model = %q", request.Model)
+			}
+			return engine.Session{ID: sessionID}, nil
+		},
+		submitFn: func(_ context.Context, request engine.SubmitOperationRequest) (engine.Operation, error) {
+			submitted = request
+			return operation, nil
+		},
+		respondFn: func(_ context.Context, request engine.ApprovalResponse) error {
+			approval = request
+			return nil
+		},
+	}
+	d := newControlDispatcher(ctx, cancel, stub, &controlProtocolWriter{output: io.Discard})
+
+	for _, tc := range []struct{ method, params string }{
+		{"health.get", "{}"},
+		{"sessions.list", "{}"},
+		{"sessions.create", "{\"model\":\"provider/model\"}"},
+		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\"}"},
+		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
+	} {
+		result, failure := d.dispatch(dispatcherRequest(tc.method, tc.params))
+		if failure != nil {
+			t.Fatalf("%s failure: %#v", tc.method, failure)
+		}
+		if tc.method == "operations.submit" {
+			raw, err := json.Marshal(result.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload["id"] != operationID || payload["session_id"] != sessionID || payload["event_cursor"] != float64(7) {
+				t.Fatalf("operation DTO = %#v", payload)
+			}
+			failureDTO, ok := payload["failure"].(map[string]any)
+			if !ok || failureDTO["code"] != "unavailable" {
+				t.Fatalf("failure DTO = %#v", payload["failure"])
+			}
+			if string(raw) == "" || containsBytes(raw, []byte("unexpected EOF")) || containsBytes(raw, []byte("Cause")) {
+				t.Fatalf("wire DTO leaked local error details: %s", raw)
+			}
+		}
+	}
+	if submitted.SessionID != sessionID || submitted.IdempotencyKey != "desktop-1" || submitted.Prompt != "hello" {
+		t.Fatalf("submit request = %#v", submitted)
+	}
+	if approval.ApprovalID != "approval-1" || approval.OperationID != operationID || approval.Decision != engine.ApprovalDecisionApprove {
+		t.Fatalf("approval request = %#v", approval)
+	}
+
+	_, failure := d.dispatch(dispatcherRequest("sessions.create", "{\"model\":\"m\",\"unexpected\":true}"))
+	if failure == nil || failure.code != "invalid_argument" {
+		t.Fatalf("unknown-field failure = %#v", failure)
+	}
+	_, failure = d.dispatch(dispatcherRequest("future.method", "{}"))
+	if failure == nil || failure.code != "method_not_found" {
+		t.Fatalf("unknown-method failure = %#v", failure)
+	}
+}
+
+func containsBytes(value, part []byte) bool {
+	for i := 0; i+len(part) <= len(value); i++ {
+		match := true
+		for j := range part {
+			if value[i+j] != part[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func TestControlDispatcherMultiplexesCorrelatedResponses(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	stub := &dispatcherStub{
+		listFn: func(context.Context) ([]engine.Session, error) {
+			time.Sleep(80 * time.Millisecond)
+			return []engine.Session{}, nil
+		},
+		createFn: func(context.Context, engine.CreateSessionRequest) (engine.Session, error) {
+			return engine.Session{ID: "fast-session"}, nil
+		},
+	}
+	clientReader, serverWriter := io.Pipe()
+	serverReader, clientWriter := io.Pipe()
+	d := newControlDispatcher(ctx, cancel, stub, &controlProtocolWriter{output: serverWriter})
+	incoming := make(chan controlInbound, 4)
+	done := make(chan error, 1)
+	go func() { done <- d.serve(incoming) }()
+	decoder := protocol.NewDecoder(clientReader)
+
+	incoming <- controlInbound{message: dispatcherRequest("sessions.list", "{}")}
+	fast := dispatcherRequest("sessions.create", "{}")
+	fast.ID = "fast"
+	incoming <- controlInbound{message: fast}
+
+	first, err := decoder.Read()
+	if err != nil {
+		t.Fatalf("read first response: %v", err)
+	}
+	firstResponse, ok := first.(protocol.Response)
+	if !ok || firstResponse.ID != "fast" {
+		t.Fatalf("first response = %#v", first)
+	}
+	second, err := decoder.Read()
+	if err != nil {
+		t.Fatalf("read second response: %v", err)
+	}
+	secondResponse, ok := second.(protocol.Response)
+	if !ok || secondResponse.ID != "request-1" {
+		t.Fatalf("second response = %#v", second)
+	}
+
+	shutdown := dispatcherRequest(controlCapabilityShutdown, "{}")
+	shutdown.ID = "shutdown"
+	incoming <- controlInbound{message: shutdown}
+	ack, err := decoder.Read()
+	if err != nil {
+		t.Fatalf("read shutdown response: %v", err)
+	}
+	if response, ok := ack.(protocol.Response); !ok || response.ID != "shutdown" {
+		t.Fatalf("shutdown response = %#v", ack)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("dispatcher did not shut down")
+	}
+	_ = clientWriter.Close()
+	_ = clientReader.Close()
+	_ = serverReader.Close()
+	_ = serverWriter.Close()
+}
+
+func TestControlDispatcherUnsubscribeCancelsEngineSubscription(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serviceContext := make(chan context.Context, 1)
+	stub := &dispatcherStub{
+		subscribeFn: func(ctx context.Context, _ engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error) {
+			serviceContext <- ctx
+			return make(chan engine.Event), nil
+		},
+	}
+	d := newControlDispatcher(ctx, cancel, stub, &controlProtocolWriter{output: io.Discard})
+	result, failure := d.dispatch(dispatcherRequest("operations.events.subscribe", "{\"operation_id\":\"op_0123456789abcdef\"}"))
+	if failure != nil {
+		t.Fatalf("subscribe failure: %#v", failure)
+	}
+	result.afterResponse(true)
+	engineCtx := <-serviceContext
+
+	subscriptionID := result.value.(map[string]any)["subscription_id"].(string)
+	unsubscribe, failure := d.dispatch(dispatcherRequest(
+		"operations.events.unsubscribe",
+		"{\"subscription_id\":\""+subscriptionID+"\"}",
+	))
+	if failure != nil {
+		t.Fatalf("unsubscribe failure: %#v", failure)
+	}
+	unsubscribe.afterResponse(true)
+
+	select {
+	case <-engineCtx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("unsubscribe did not cancel the engine subscription context")
+	}
+	d.workers.Wait()
+}
