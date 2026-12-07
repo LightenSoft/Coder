@@ -202,7 +202,6 @@ func TestRunRequiresConfiguredModelWithoutWritingHandshake(t *testing.T) {
 	}
 }
 
-
 func TestRunCleansUpOnCleanStdinEOF(t *testing.T) {
 	root := t.TempDir()
 	workspaceRoot := filepath.Join(root, "workspace")
