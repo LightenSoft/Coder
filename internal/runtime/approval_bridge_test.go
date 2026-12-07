@@ -143,7 +143,9 @@ func TestApprovalBridgeSurvivesHostDisconnectAndResolvesThroughEngineService(t *
 	broker := approval.NewBroker()
 	inner := &approvalBridgeTestExecutor{broker: broker, started: make(chan struct{})}
 	bridge := &approvalBridgeExecutor{inner: inner, broker: broker}
-	manager, err := engine.NewOperationManager(context.Background(), &approvalBridgeJournal{}, bridge, engine.OperationManagerOptions{})
+	manager, err := engine.NewOperationManager(context.Background(), &approvalBridgeJournal{}, bridge, engine.OperationManagerOptions{
+		EventBufferSize: 1,
+	})
 	if err != nil {
 		t.Fatalf("NewOperationManager() error = %v", err)
 	}
@@ -188,55 +190,47 @@ func TestApprovalBridgeSurvivesHostDisconnectAndResolvesThroughEngineService(t *
 		t.Fatalf("operation state = %q, want awaiting_approval", snapshot.State)
 	}
 
-	events, err := manager.SubscribeOperationEvents(context.Background(), engine.SubscribeOperationEventsRequest{
+	// The original host was disconnected long enough for the bounded event
+	// replay window to expire. The replacement host must use the authoritative
+	// pending-approval query rather than guessing from a stale event cursor.
+	_, err = manager.SubscribeOperationEvents(context.Background(), engine.SubscribeOperationEventsRequest{
+		OperationID: operation.ID,
+	})
+	if !engine.IsCode(err, engine.CodeCursorExpired) {
+		t.Fatalf("SubscribeOperationEvents() error = %v, want cursor_expired", err)
+	}
+	approvals, err := manager.ListPendingApprovals(context.Background(), engine.ListPendingApprovalsRequest{
 		OperationID: operation.ID,
 	})
 	if err != nil {
-		t.Fatalf("SubscribeOperationEvents() error = %v", err)
+		t.Fatalf("ListPendingApprovals() error = %v", err)
 	}
-	var approvalEvent engine.Event
-	select {
-	case event := <-events:
-		for event.Type != engine.EventApprovalRequested {
-			select {
-			case event = <-events:
-			case <-time.After(2 * time.Second):
-				t.Fatal("timed out waiting for replayed approval request")
-			}
-		}
-		approvalEvent = event
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for approval request")
+	if len(approvals) != 1 || approvals[0].State != engine.ApprovalStatePending {
+		t.Fatalf("pending approvals = %#v, want one pending approval", approvals)
 	}
-	if approvalEvent.Approval == nil || approvalEvent.Approval.State != engine.ApprovalStatePending {
-		t.Fatalf("approval event = %#v", approvalEvent)
-	}
-	if strings.Contains(approvalEvent.Approval.ArgumentsPreview, "should-be-redacted") {
-		t.Fatalf("approval preview leaked secret value: %s", approvalEvent.Approval.ArgumentsPreview)
+	if strings.Contains(approvals[0].ArgumentsPreview, "should-be-redacted") {
+		t.Fatalf("approval preview leaked secret value: %s", approvals[0].ArgumentsPreview)
 	}
 
 	if err := manager.RespondToApproval(context.Background(), engine.ApprovalResponse{
-		ApprovalID:  approvalEvent.Approval.ID,
+		ApprovalID:  approvals[0].ID,
 		OperationID: operation.ID,
 		Decision:    engine.ApprovalDecisionApprove,
 	}); err != nil {
 		t.Fatalf("RespondToApproval() error = %v", err)
 	}
 
-	deadline := time.After(2 * time.Second)
-	for {
-		select {
-		case event, ok := <-events:
-			if !ok {
-				t.Fatal("operation event stream closed before terminal state")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshot, getErr := manager.GetOperation(context.Background(), engine.GetOperationRequest{OperationID: operation.ID})
+		if getErr == nil && snapshot.State.IsTerminal() {
+			if snapshot.State != engine.OperationStateSucceeded {
+				t.Fatalf("operation state = %q, want succeeded", snapshot.State)
 			}
-			if event.Type == engine.EventOperationCompleted &&
-				event.Operation != nil && event.Operation.State == engine.OperationStateSucceeded {
-				return
-			}
-		case <-deadline:
-			snapshot, getErr := manager.GetOperation(context.Background(), engine.GetOperationRequest{OperationID: operation.ID})
-			t.Fatalf("timed out awaiting operation completion; snapshot=%#v err=%v", snapshot, getErr)
+			return
 		}
+		time.Sleep(time.Millisecond * 5)
 	}
+	snapshot, getErr := manager.GetOperation(context.Background(), engine.GetOperationRequest{OperationID: operation.ID})
+	t.Fatalf("timed out awaiting operation completion; snapshot=%#v err=%v", snapshot, getErr)
 }
