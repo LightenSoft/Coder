@@ -427,3 +427,34 @@ func TestResolveByIDWithPolicyRejectsPendingDecisionAfterOperationCancellation(t
 		t.Fatalf("Ask() error = %v", err)
 	}
 }
+
+
+func TestResolvePreservesLegacyIDLessTUIRequests(t *testing.T) {
+	broker := NewBroker()
+	reply := make(chan bool, 1)
+	request := Request{
+		Call:  agentic.ToolUse{Name: "run_command"},
+		Reply: reply,
+	}
+	if err := broker.Resolve(request, true); err != nil {
+		t.Fatalf("Resolve() legacy request error = %v", err)
+	}
+	select {
+	case approved := <-reply:
+		if !approved {
+			t.Fatal("legacy approval reply = false, want true")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("legacy approval reply was not delivered")
+	}
+	if err := broker.Resolve(request, false); err == nil {
+		t.Fatal("second legacy resolution succeeded; want already-resolved error")
+	}
+}
+
+func TestResolveRejectsLegacyRequestWithoutReplyChannel(t *testing.T) {
+	broker := NewBroker()
+	if err := broker.Resolve(Request{}, true); err == nil {
+		t.Fatal("Resolve() without request ID or reply channel succeeded")
+	}
+}
