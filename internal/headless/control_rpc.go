@@ -17,10 +17,10 @@ import (
 
 const (
 	maxControlInFlight        = 16
-	maxControlSubscriptions    = 8
+	maxControlSubscriptions   = 8
 	maxControlRequestDuration = 30 * time.Second
-	controlEventName           = "operation.event"
-	controlStreamClosedName = "operation.stream.closed"
+	controlEventName          = "operation.event"
+	controlStreamClosedName   = "operation.stream.closed"
 )
 
 type controlInbound struct {
