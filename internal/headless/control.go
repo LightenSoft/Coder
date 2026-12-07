@@ -33,6 +33,11 @@ var controlCapabilities = []string{
 	"operations.events.unsubscribe",
 	"approvals.list_pending",
 	"approvals.respond",
+	"planning.get",
+	"planning.recommendation.decide",
+	"planning.plan.decide",
+	"planning.plan.amend",
+	"planning.plan.status.set",
 }
 
 // serveControlProtocol owns process stdin/stdout after the bootstrap readiness
