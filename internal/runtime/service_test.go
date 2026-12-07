@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	agentic "github.com/regularkevvv/agentic"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -202,6 +203,35 @@ func TestResumeSessionRestoresTranscriptAndConversationGeneration(t *testing.T) 
 	}
 	if result.Session.State != engine.SessionStateActive {
 		t.Fatalf("resumed session state = %q, want active", result.Session.State)
+	}
+}
+
+func TestResumeSessionImportsLegacyCLIHistory(t *testing.T) {
+	agent := &fakeAgentRuntime{}
+	service, runtime, store := newEngineServiceFixture(t, true, agent)
+	messages := []agentic.Message{
+		agentic.NewTextMessage(agentic.RoleUser, "legacy CLI request"),
+		agentic.NewTextMessage(agentic.RoleAssistant, "legacy CLI response"),
+	}
+	historyData, err := agentic.NewHistory(messages...).SaveJSON()
+	if err != nil {
+		t.Fatalf("SaveJSON() error = %v", err)
+	}
+	if err := store.SaveHistory(runtime.SessionID, historyData); err != nil {
+		t.Fatalf("SaveHistory() error = %v", err)
+	}
+
+	result, err := service.ResumeSession(context.Background(), engine.ResumeSessionRequest{SessionID: runtime.SessionID})
+	if err != nil {
+		t.Fatalf("ResumeSession() error = %v", err)
+	}
+	if len(agent.recoverHistory) != 2 ||
+		agent.recoverHistory[0].GetTextContent() != "legacy CLI request" ||
+		agent.recoverHistory[1].GetTextContent() != "legacy CLI response" {
+		t.Fatalf("legacy history forwarded to recovery = %#v", agent.recoverHistory)
+	}
+	if len(result.Transcript) != 0 {
+		t.Fatalf("legacy provider history should not be exposed as visible transcript: %#v", result.Transcript)
 	}
 }
 
