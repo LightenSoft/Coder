@@ -42,6 +42,32 @@ activity. It contains only user and assistant messages. Recovery warnings and
 uncertain tool outcomes are returned explicitly; they must not be presented as
 confirmed successes.
 
+`ListSessions` and `GetSessionRecoverySnapshot` return metadata only. A session summary
+includes its stable 24-character hexadecimal ID, workspace/model metadata, a
+redacted bounded display title, activation state, and a compact last-operation
+snapshot. It never includes a prompt, provider history, transcript, raw tool
+arguments, or local error causes. `GetSessionRecoverySnapshot` reports
+`unknown` until the session has been resumed or a durable reconciliation
+result is available. `ResumeSession` is the explicit operation that loads the
+visible transcript and resolves the session's recovery state.
+
+The logical session ID is stable across conversation resets. The Agentic
+conversation generation ID may change when a user clears context; the runtime
+resolves the current generation from the existing session JSONL journal and
+imports its last known-good CLI history only when no Agentic journal exists.
+This preserves the CLI session format rather than creating a desktop-specific
+store.
+
+After process restart, a prior non-terminal operation is restored as
+`needs_reconciliation`. `ResumeSession` reconciles it against the durable
+Agentic journal before allowing new prompts. A clean frontier or recorded
+unknown tool outcomes becomes an `interrupted` operation with an explicit
+recovery result. If reconciliation cannot establish a safe state, the session
+remains `needs_reconciliation`, recovery is `needs_attention`, and prompt
+submission remains blocked. The host can inspect the transcript and last
+operation snapshot, but must not infer that uncertain side effects succeeded
+or failed.
+
 ## Operations
 
 A prompt submission includes a caller-generated idempotency key. Repeating the
