@@ -142,6 +142,12 @@ type GetOperationRequest struct {
 	OperationID string
 }
 
+// ListPendingApprovalsRequest identifies the operation whose unresolved
+// approval requests should be returned after host reconnect or event loss.
+type ListPendingApprovalsRequest struct {
+	OperationID string
+}
+
 // CancelOperationRequest identifies an operation to cancel.
 type CancelOperationRequest struct {
 	OperationID string
@@ -244,16 +250,16 @@ const (
 // Approval is a host-facing approval request, without internal reply channels
 // or Agentic tool types.
 type Approval struct {
-	ID               string
-	OperationID      string
-	ToolCallID       string
-	ToolName         string
-	ArgumentsPreview string
-	RiskLevel        string
-	RiskReason       string
-	State            ApprovalState
-	RequestedAt      time.Time
-	ResolvedAt       time.Time
+	ID               string        `json:"id"`
+	OperationID      string        `json:"operation_id"`
+	ToolCallID       string        `json:"tool_call_id"`
+	ToolName         string        `json:"tool_name"`
+	ArgumentsPreview string        `json:"arguments_preview,omitempty"`
+	RiskLevel        string        `json:"risk_level,omitempty"`
+	RiskReason       string        `json:"risk_reason,omitempty"`
+	State            ApprovalState `json:"state"`
+	RequestedAt      time.Time     `json:"requested_at"`
+	ResolvedAt       time.Time     `json:"resolved_at,omitempty"`
 }
 
 // ApprovalDecision is the user's explicit decision for a pending approval.
@@ -264,10 +270,12 @@ const (
 	ApprovalDecisionReject  ApprovalDecision = "reject"
 )
 
-// ApprovalResponse resolves one approval request.
+// ApprovalResponse resolves one approval request. OperationID binds the
+// response to the operation that owns the pending approval.
 type ApprovalResponse struct {
-	ApprovalID string
-	Decision   ApprovalDecision
+	ApprovalID  string           `json:"approval_id"`
+	OperationID string           `json:"operation_id"`
+	Decision    ApprovalDecision `json:"decision"`
 }
 
 // PlanUpdate is a notification that a durable plan or planning workflow changed.

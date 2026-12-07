@@ -30,6 +30,9 @@ func (*contractFake) SubmitOperation(context.Context, SubmitOperationRequest) (O
 func (*contractFake) GetOperation(context.Context, GetOperationRequest) (Operation, error) {
 	return Operation{}, nil
 }
+func (*contractFake) ListPendingApprovals(context.Context, ListPendingApprovalsRequest) ([]Approval, error) {
+	return nil, nil
+}
 func (*contractFake) CancelOperation(context.Context, CancelOperationRequest) (Operation, error) {
 	return Operation{}, nil
 }

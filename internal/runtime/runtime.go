@@ -174,10 +174,14 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 			r.Config.Model.Model, r.Config.Model.BaseURL, err,
 		)
 	}
+	operationExecutor := &approvalBridgeExecutor{
+		inner:  agentOperationExecutor{agent: r.agentProvider, activity: r.Activity, sessions: r.Sessions},
+		broker: r.Approval,
+	}
 	r.Operations, err = enginecontract.NewOperationManager(
 		appContext,
 		store,
-		agentOperationExecutor{agent: r.agentProvider, activity: r.Activity, sessions: r.Sessions},
+		operationExecutor,
 		enginecontract.OperationManagerOptions{
 			Reconciler: agentOperationReconciler{agent: r.agentProvider},
 		},
@@ -185,6 +189,7 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize operation manager: %w", err)
 	}
+	operationExecutor.manager = r.Operations
 	return r, nil
 }
 
