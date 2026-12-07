@@ -161,6 +161,7 @@ func (s *engineService) CreateSession(
 	now := time.Now().UTC()
 	s.setRecovery(id, engine.SessionRecovery{State: engine.RecoveryStateClean, RecoveredAt: now})
 	s.runtime.SessionID = id
+	s.runtime.HasActiveSession = true
 	summary, err := s.findSession(id)
 	if err != nil {
 		return engine.Session{}, err
@@ -239,6 +240,7 @@ func (s *engineService) ResumeSession(
 	}
 	s.setRecovery(request.SessionID, recovery)
 	s.runtime.SessionID = request.SessionID
+	s.runtime.HasActiveSession = true
 	entries := make([]engine.TranscriptEntry, 0, len(transcript.Records))
 	for _, record := range transcript.Records {
 		var role engine.TranscriptRole
@@ -300,6 +302,9 @@ func (s *engineService) CloseSession(ctx context.Context, request engine.CloseSe
 	}
 	if err := s.runtime.Sessions.MarkInactive(request.SessionID); err != nil {
 		return mapSessionStoreError("could not close session", err)
+	}
+	if s.runtime.SessionID == request.SessionID {
+		s.runtime.HasActiveSession = false
 	}
 	return nil
 }
