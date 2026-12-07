@@ -17,20 +17,20 @@ import (
 func TestMapApprovalEventProducesBoundedRedactedEngineDTO(t *testing.T) {
 	requestedAt := time.Now().UTC()
 	request := approval.Request{
-		ID: "approval-123",
+		ID:          "approval-123",
 		OperationID: "operation-123",
-		SessionID: "0123456789abcdef01234567",
+		SessionID:   "0123456789abcdef01234567",
 		Call: agentic.ToolUse{
-			ID: "tool-call-456",
-			Name: "run_command",
+			ID:   "tool-call-456", 
+			Name:  "run_command",
 			Input: map[string]any{
 				"command": "deploy --token super-secret",
 				"api_key": "private-value",
 			},
 		},
-		RiskLevel: "high",
-		RiskReason: "The command may change remote infrastructure.",
-		State: approval.RequestStatePending,
+		RiskLevel:   "high",
+		RiskReason:  "The command may change remote infrastructure.",
+		State:       approval.RequestStatePending,
 		RequestedAt: requestedAt,
 	}
 	event, ok := mapApprovalEvent(approval.Event{Type: approval.EventRequested, Request: request})
@@ -87,7 +87,6 @@ func TestMapApprovalEventRejectsUnknownRequestStates(t *testing.T) {
 		t.Fatal("mapApprovalEvent() accepted a pending request as resolved")
 	}
 }
-
 
 type approvalBridgeJournal struct {
 	mu      sync.Mutex
@@ -158,9 +157,9 @@ func TestApprovalBridgeSurvivesHostDisconnectAndResolvesThroughEngineService(t *
 	})
 
 	operation, err := manager.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
-		SessionID: "0123456789abcdef01234567",
+		SessionID:      "0123456789abcdef01234567",
 		IdempotencyKey: "approval-reconnect",
-		Prompt: "run a command requiring approval",
+		Prompt:         "run a command requiring approval",
 	})
 	if err != nil {
 		t.Fatalf("SubmitOperation() error = %v", err)
@@ -217,9 +216,9 @@ func TestApprovalBridgeSurvivesHostDisconnectAndResolvesThroughEngineService(t *
 	}
 
 	if err := manager.RespondToApproval(context.Background(), engine.ApprovalResponse{
-		ApprovalID: approvalEvent.Approval.ID,
+		ApprovalID:  approvalEvent.Approval.ID,
 		OperationID: operation.ID,
-		Decision: engine.ApprovalDecisionApprove,
+		Decision:    engine.ApprovalDecisionApprove,
 	}); err != nil {
 		t.Fatalf("RespondToApproval() error = %v", err)
 	}
