@@ -29,23 +29,33 @@ func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, err
 }
 
 func (s *dispatcherStub) ListSessions(ctx context.Context) ([]engine.Session, error) {
-	if s.listFn != nil { return s.listFn(ctx) }
+	if s.listFn != nil {
+		return s.listFn(ctx)
+	}
 	return []engine.Session{}, nil
 }
 func (s *dispatcherStub) CreateSession(ctx context.Context, r engine.CreateSessionRequest) (engine.Session, error) {
-	if s.createFn != nil { return s.createFn(ctx, r) }
+	if s.createFn != nil {
+		return s.createFn(ctx, r)
+	}
 	return engine.Session{}, nil
 }
 func (s *dispatcherStub) SubmitOperation(ctx context.Context, r engine.SubmitOperationRequest) (engine.Operation, error) {
-	if s.submitFn != nil { return s.submitFn(ctx, r) }
+	if s.submitFn != nil {
+		return s.submitFn(ctx, r)
+	}
 	return engine.Operation{}, nil
 }
 func (s *dispatcherStub) RespondToApproval(ctx context.Context, r engine.ApprovalResponse) error {
-	if s.respondFn != nil { return s.respondFn(ctx, r) }
+	if s.respondFn != nil {
+		return s.respondFn(ctx, r)
+	}
 	return nil
 }
 func (s *dispatcherStub) SubscribeOperationEvents(ctx context.Context, r engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error) {
-	if s.subscribeFn != nil { return s.subscribeFn(ctx, r) }
+	if s.subscribeFn != nil {
+		return s.subscribeFn(ctx, r)
+	}
 	ch := make(chan engine.Event)
 	return ch, nil
 }
@@ -53,11 +63,11 @@ func (s *dispatcherStub) SubscribeOperationEvents(ctx context.Context, r engine.
 func dispatcherRequest(method, params string) protocol.Request {
 	return protocol.Request{
 		Protocol: protocol.Name,
-		Version: protocol.CurrentVersion,
-		Type: protocol.MessageRequest,
-		ID: "request-1",
-		Method: method,
-		Params: json.RawMessage(params),
+		Version:  protocol.CurrentVersion,
+		Type:     protocol.MessageRequest,
+		ID:       "request-1",
+		Method:   method,
+		Params:   json.RawMessage(params),
 	}
 }
 
@@ -68,12 +78,12 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	sessionID := "0123456789abcdef01234567"
 	operationID := "op_0123456789abcdef"
 	operation := engine.Operation{
-		ID: operationID,
-		SessionID: sessionID,
-		Kind: engine.OperationKindPrompt,
-		State: engine.OperationStateRunning,
+		ID:          operationID,
+		SessionID:   sessionID,
+		Kind:        engine.OperationKindPrompt,
+		State:       engine.OperationStateRunning,
 		EventCursor: 7,
-		Failure: engine.NewServiceError(engine.CodeUnavailable, "provider unavailable", true, io.ErrUnexpectedEOF),
+		Failure:     engine.NewServiceError(engine.CodeUnavailable, "provider unavailable", true, io.ErrUnexpectedEOF),
 	}
 	var submitted engine.SubmitOperationRequest
 	var approval engine.ApprovalResponse
@@ -82,7 +92,9 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
 		},
 		createFn: func(_ context.Context, request engine.CreateSessionRequest) (engine.Session, error) {
-			if request.Model != "provider/model" { t.Fatalf("model = %q", request.Model) }
+			if request.Model != "provider/model" {
+				t.Fatalf("model = %q", request.Model)
+			}
 			return engine.Session{ID: sessionID}, nil
 		},
 		submitFn: func(_ context.Context, request engine.SubmitOperationRequest) (engine.Operation, error) {
@@ -104,12 +116,18 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
 	} {
 		result, failure := d.dispatch(dispatcherRequest(tc.method, tc.params))
-		if failure != nil { t.Fatalf("%s failure: %#v", tc.method, failure) }
+		if failure != nil {
+			t.Fatalf("%s failure: %#v", tc.method, failure)
+		}
 		if tc.method == "operations.submit" {
 			raw, err := json.Marshal(result.value)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			var payload map[string]any
-			if err := json.Unmarshal(raw, &payload); err != nil { t.Fatal(err) }
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
 			if payload["id"] != operationID || payload["session_id"] != sessionID || payload["event_cursor"] != float64(7) {
 				t.Fatalf("operation DTO = %#v", payload)
 			}
@@ -130,18 +148,27 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	}
 
 	_, failure := d.dispatch(dispatcherRequest("sessions.create", "{\"model\":\"m\",\"unexpected\":true}"))
-	if failure == nil || failure.code != "invalid_argument" { t.Fatalf("unknown-field failure = %#v", failure) }
+	if failure == nil || failure.code != "invalid_argument" {
+		t.Fatalf("unknown-field failure = %#v", failure)
+	}
 	_, failure = d.dispatch(dispatcherRequest("future.method", "{}"))
-	if failure == nil || failure.code != "method_not_found" { t.Fatalf("unknown-method failure = %#v", failure) }
+	if failure == nil || failure.code != "method_not_found" {
+		t.Fatalf("unknown-method failure = %#v", failure)
+	}
 }
 
 func containsBytes(value, part []byte) bool {
 	for i := 0; i+len(part) <= len(value); i++ {
 		match := true
 		for j := range part {
-			if value[i+j] != part[j] { match = false; break }
+			if value[i+j] != part[j] {
+				match = false
+				break
+			}
 		}
-		if match { return true }
+		if match {
+			return true
+		}
 	}
 	return false
 }
@@ -171,25 +198,37 @@ func TestControlDispatcherMultiplexesCorrelatedResponses(t *testing.T) {
 	incoming <- controlInbound{message: fast}
 
 	first, err := decoder.Read()
-	if err != nil { t.Fatalf("read first response: %v", err) }
+	if err != nil {
+		t.Fatalf("read first response: %v", err)
+	}
 	firstResponse, ok := first.(protocol.Response)
-	if !ok || firstResponse.ID != "fast" { t.Fatalf("first response = %#v", first) }
+	if !ok || firstResponse.ID != "fast" {
+		t.Fatalf("first response = %#v", first)
+	}
 	second, err := decoder.Read()
-	if err != nil { t.Fatalf("read second response: %v", err) }
+	if err != nil {
+		t.Fatalf("read second response: %v", err)
+	}
 	secondResponse, ok := second.(protocol.Response)
-	if !ok || secondResponse.ID != "request-1" { t.Fatalf("second response = %#v", second) }
+	if !ok || secondResponse.ID != "request-1" {
+		t.Fatalf("second response = %#v", second)
+	}
 
 	shutdown := dispatcherRequest(controlCapabilityShutdown, "{}")
 	shutdown.ID = "shutdown"
 	incoming <- controlInbound{message: shutdown}
 	ack, err := decoder.Read()
-	if err != nil { t.Fatalf("read shutdown response: %v", err) }
+	if err != nil {
+		t.Fatalf("read shutdown response: %v", err)
+	}
 	if response, ok := ack.(protocol.Response); !ok || response.ID != "shutdown" {
 		t.Fatalf("shutdown response = %#v", ack)
 	}
 	select {
 	case err := <-done:
-		if err != nil { t.Fatalf("serve error: %v", err) }
+		if err != nil {
+			t.Fatalf("serve error: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("dispatcher did not shut down")
 	}
@@ -211,16 +250,20 @@ func TestControlDispatcherUnsubscribeCancelsEngineSubscription(t *testing.T) {
 	}
 	d := newControlDispatcher(ctx, cancel, stub, &controlProtocolWriter{output: io.Discard})
 	result, failure := d.dispatch(dispatcherRequest("operations.events.subscribe", "{\"operation_id\":\"op_0123456789abcdef\"}"))
-	if failure != nil { t.Fatalf("subscribe failure: %#v", failure) }
+	if failure != nil {
+		t.Fatalf("subscribe failure: %#v", failure)
+	}
 	result.afterResponse(true)
 	engineCtx := <-serviceContext
 
 	subscriptionID := result.value.(map[string]any)["subscription_id"].(string)
 	unsubscribe, failure := d.dispatch(dispatcherRequest(
 		"operations.events.unsubscribe",
-		"{\"subscription_id\":\"" + subscriptionID + "\"}",
+		"{\"subscription_id\":\""+subscriptionID+"\"}",
 	))
-	if failure != nil { t.Fatalf("unsubscribe failure: %#v", failure) }
+	if failure != nil {
+		t.Fatalf("unsubscribe failure: %#v", failure)
+	}
 	unsubscribe.afterResponse(true)
 
 	select {
