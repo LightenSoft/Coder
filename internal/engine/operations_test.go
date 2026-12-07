@@ -328,6 +328,9 @@ func TestSubscribeOperationEventsPreservesOrderAndTerminalEvent(t *testing.T) {
 		if event.Sequence <= last {
 			t.Fatalf("event sequence %d did not increase after %d", event.Sequence, last)
 		}
+		if wantID := fmt.Sprintf("%s:%d", operation.ID, event.Sequence); event.EventID != wantID {
+			t.Fatalf("event ID = %q, want stable operation-scoped ID %q", event.EventID, wantID)
+		}
 		last = event.Sequence
 		if event.OperationID != operation.ID || event.SessionID != testSessionID {
 			t.Fatalf("event correlation = %s/%s", event.OperationID, event.SessionID)

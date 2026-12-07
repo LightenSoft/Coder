@@ -443,8 +443,9 @@ func (r *Registry) publishCommandOutput(ctx context.Context, output []byte) {
 	if callID == "" {
 		return
 	}
+	sessionID, _ := session.IDFromContext(ctx)
 	r.activity.Publish(ctx, activityevents.Event{
-		Type: activityevents.EventOutput, CallID: callID, Output: string(output), At: time.Now(),
+		Type: activityevents.EventOutput, SessionID: sessionID, CallID: callID, Output: string(output), At: time.Now(),
 	})
 }
 
@@ -466,8 +467,9 @@ func (r *Registry) publishCommandFinished(ctx context.Context, output string, er
 	if callID == "" {
 		return
 	}
+	sessionID, _ := session.IDFromContext(ctx)
 	event := activityevents.Event{
-		Type: activityevents.EventExecutionFinished, CallID: callID, Name: name,
+		Type: activityevents.EventExecutionFinished, SessionID: sessionID, CallID: callID, Name: name,
 		Output: output, Succeeded: err == nil, At: time.Now(),
 	}
 	if err != nil {

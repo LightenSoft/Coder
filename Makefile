@@ -19,7 +19,7 @@ test:
 	go test ./...
 
 test-race:
-	go test -race ./internal/engine ./internal/session ./internal/runtime
+	go test -race ./internal/engine ./internal/session ./internal/activity ./internal/runtime
 
 fmt:
 	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')

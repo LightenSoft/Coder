@@ -5,6 +5,8 @@ import (
 	"time"
 
 	agentic "github.com/regularkevvv/agentic"
+
+	"github.com/ubpat16/coder/internal/session"
 )
 
 // Instrumentation adapts Agentic's tool lifecycle hooks to presentation-only
@@ -52,8 +54,9 @@ func (i *Instrumentation) StartTool(ctx context.Context, operation agentic.ToolO
 	started := time.Now()
 	call := operation.Call
 	arguments := FormatPayload(call.Input)
+	sessionID, _ := session.IDFromContext(ctx)
 	i.broker.Publish(ctx, Event{
-		Type: EventStarted, CallID: call.ID, Name: call.Name,
+		Type: EventStarted, SessionID: sessionID, CallID: call.ID, Name: call.Name,
 		Attempt: operation.Attempt, Arguments: arguments, At: started,
 	})
 
@@ -78,8 +81,9 @@ func (s *toolSpan) End(result agentic.ToolOperationResult) {
 		return
 	}
 
+	sessionID, _ := session.IDFromContext(s.ctx)
 	event := Event{
-		CallID: s.callID, Name: s.name, Attempt: s.attempt,
+		SessionID: sessionID, CallID: s.callID, Name: s.name, Attempt: s.attempt,
 		Arguments: s.arguments, At: time.Now(),
 	}
 	switch {

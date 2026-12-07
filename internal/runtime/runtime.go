@@ -177,7 +177,7 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 	r.Operations, err = enginecontract.NewOperationManager(
 		appContext,
 		store,
-		agentOperationExecutor{agent: r.agentProvider},
+		agentOperationExecutor{agent: r.agentProvider, activity: r.Activity, sessions: r.Sessions},
 		enginecontract.OperationManagerOptions{
 			Reconciler: agentOperationReconciler{agent: r.agentProvider},
 		},

@@ -196,34 +196,40 @@ const (
 
 // TextDelta carries an incremental text fragment for a running operation.
 type TextDelta struct {
-	Channel TextChannel
-	Text    string
+	Channel TextChannel `json:"channel"`
+	Text    string      `json:"text"`
 }
 
 // ToolActivityState is a presentation-neutral tool lifecycle state.
 type ToolActivityState string
 
 const (
-	ToolActivityStarted   ToolActivityState = "started"
-	ToolActivityOutput    ToolActivityState = "output"
-	ToolActivityCompleted ToolActivityState = "completed"
-	ToolActivityFailed    ToolActivityState = "failed"
-	ToolActivitySuspended ToolActivityState = "suspended"
+	ToolActivityPlanned           ToolActivityState = "planned"
+	ToolActivityResultCommitted   ToolActivityState = "result_committed"
+	ToolActivityExecutionFinished ToolActivityState = "execution_finished"
+	ToolActivityStarted           ToolActivityState = "started"
+	ToolActivityCompleted         ToolActivityState = "completed"
+	ToolActivityFailed            ToolActivityState = "failed"
+	ToolActivitySuspended         ToolActivityState = "suspended"
 )
 
 // ToolActivity is a bounded, presentation-safe view of a tool invocation.
 // Arguments are a redacted preview; raw tool inputs remain inside the engine.
 type ToolActivity struct {
-	CallID           string
-	Name             string
-	Attempt          int
-	State            ToolActivityState
-	ArgumentsPreview string
-	Output           string
-	ResultPreview    string
-	Error            string
-	Succeeded        bool
-	OccurredAt       time.Time
+	CallID           string            `json:"call_id"`
+	Name             string            `json:"name"`
+	Attempt          int               `json:"attempt,omitempty"`
+	State            ToolActivityState `json:"state"`
+	ArgumentsPreview string            `json:"arguments_preview,omitempty"`
+	// Output is redacted, bounded text. OutputBytes is the byte length of the
+	// full redacted text before preview truncation.
+	Output          string    `json:"output,omitempty"`
+	OutputBytes     int       `json:"output_bytes,omitempty"`
+	OutputTruncated bool      `json:"output_truncated,omitempty"`
+	ResultPreview   string    `json:"result_preview,omitempty"`
+	Error           string    `json:"error,omitempty"`
+	Succeeded       bool      `json:"succeeded"`
+	OccurredAt      time.Time `json:"occurred_at"`
 }
 
 // ApprovalState is the state of an approval request.
@@ -268,11 +274,65 @@ type ApprovalResponse struct {
 // Consumers should reload durable plan details rather than treating this as the
 // source of truth.
 type PlanUpdate struct {
-	SessionID        string
-	Revision         int
-	Status           string
-	WorkflowRevision int
-	WorkflowStage    string
+	SessionID        string `json:"session_id"`
+	Revision         int    `json:"revision,omitempty"`
+	Status           string `json:"status,omitempty"`
+	WorkflowRevision int    `json:"workflow_revision,omitempty"`
+	WorkflowStage    string `json:"workflow_stage,omitempty"`
+}
+
+// ProgressPhase is a renderer-independent execution milestone.
+type ProgressPhase string
+
+const (
+	ProgressRunCompleted            ProgressPhase = "run_completed"
+	ProgressRunFailed               ProgressPhase = "run_failed"
+	ProgressActivityGap             ProgressPhase = "activity_gap"
+	ProgressPlanSnapshotUnavailable ProgressPhase = "plan_snapshot_unavailable"
+)
+
+// ExecutionProgress carries a bounded milestone, not a live UI presentation
+// model. Operation state remains authoritative for terminal success/failure.
+type ExecutionProgress struct {
+	Phase        ProgressPhase `json:"phase"`
+	Message      string        `json:"message,omitempty"`
+	FinishReason string        `json:"finish_reason,omitempty"`
+}
+
+// OperationEventSnapshot is the wire-safe projection of an operation. It is
+// intentionally separate from Operation, whose JSON representation is part of
+// the durable journal format owned by the operation manager.
+type OperationEventSnapshot struct {
+	EventCursor    uint64                           `json:"event_cursor"`
+	ID             string                           `json:"id"`
+	SessionID      string                           `json:"session_id"`
+	Kind           OperationKind                    `json:"kind"`
+	State          OperationState                   `json:"state"`
+	SubmittedAt    time.Time                        `json:"submitted_at"`
+	StartedAt      time.Time                        `json:"started_at"`
+	UpdatedAt      time.Time                        `json:"updated_at"`
+	FinishedAt     time.Time                        `json:"finished_at"`
+	Result         *OperationResultEventSnapshot    `json:"result,omitempty"`
+	Failure        *ServiceErrorEventSnapshot       `json:"failure,omitempty"`
+	Reconciliation *OperationReconciliationSnapshot `json:"reconciliation,omitempty"`
+}
+
+type OperationResultEventSnapshot struct {
+	FinalMessage string   `json:"final_message"`
+	Warnings     []string `json:"warnings,omitempty"`
+}
+
+type ServiceErrorEventSnapshot struct {
+	Code      ErrorCode `json:"code"`
+	Message   string    `json:"message"`
+	Retryable bool      `json:"retryable"`
+}
+
+type OperationReconciliationSnapshot struct {
+	State              RecoveryState `json:"state"`
+	UncertainToolNames []string      `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string      `json:"warnings,omitempty"`
+	ReconciledAt       time.Time     `json:"reconciled_at"`
 }
 
 // EventType identifies the payload carried by an operation event.
@@ -282,6 +342,9 @@ const (
 	EventAssistantDelta       EventType = "assistant.delta"
 	EventThinkingDelta        EventType = "thinking.delta"
 	EventToolActivity         EventType = "tool.activity"
+	EventToolResultCommitted  EventType = "tool.result_committed"
+	EventExecutionProgress    EventType = "execution.progress"
+	EventObservationGap       EventType = "observation.gap"
 	EventApprovalRequested    EventType = "approval.requested"
 	EventApprovalResolved     EventType = "approval.resolved"
 	EventPlanUpdated          EventType = "plan.updated"
@@ -297,17 +360,19 @@ const (
 // monotonically increasing within that operation; it is not a global cursor.
 // Event payload fields are mutually exclusive and selected by Type.
 type Event struct {
-	Sequence    uint64
-	OperationID string
-	SessionID   string
-	Type        EventType
-	OccurredAt  time.Time
+	EventID     string    `json:"event_id"`
+	Sequence    uint64    `json:"sequence"`
+	OperationID string    `json:"operation_id"`
+	SessionID   string    `json:"session_id"`
+	Type        EventType `json:"type"`
+	OccurredAt  time.Time `json:"occurred_at"`
 
-	Text      *TextDelta
-	Tool      *ToolActivity
-	Approval  *Approval
-	Plan      *PlanUpdate
-	Operation *Operation
+	Text      *TextDelta              `json:"text,omitempty"`
+	Tool      *ToolActivity           `json:"tool,omitempty"`
+	Approval  *Approval               `json:"approval,omitempty"`
+	Plan      *PlanUpdate             `json:"plan,omitempty"`
+	Progress  *ExecutionProgress      `json:"progress,omitempty"`
+	Operation *OperationEventSnapshot `json:"operation,omitempty"`
 }
 
 // SubscribeOperationEventsRequest subscribes to one operation. Events with a

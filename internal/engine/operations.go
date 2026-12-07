@@ -377,7 +377,7 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 	m.idempotency[entry.idempotencyHash] = id
 	m.activeBySession[entry.operation.SessionID] = id
 	m.wg.Add(1)
-	m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
+	m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationEventSnapshot(entry.operation)})
 	snapshot := cloneOperation(entry.operation)
 	m.mu.Unlock()
 
@@ -454,7 +454,7 @@ func (m *OperationManager) CancelOperation(ctx context.Context, request CancelOp
 			m.mu.Unlock()
 			return Operation{}, NewServiceError(CodeUnavailable, "could not persist cancellation request", true, err)
 		}
-		m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
+		m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationEventSnapshot(entry.operation)})
 	}
 	cancel := entry.cancel
 	snapshot := cloneOperation(entry.operation)
@@ -622,9 +622,9 @@ func (m *OperationManager) ReconcileOperation(ctx context.Context, request Recon
 	if !blocksSession(entry.operation) && m.activeBySession[entry.operation.SessionID] == entry.operation.ID {
 		delete(m.activeBySession, entry.operation.SessionID)
 	}
-	m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
+	m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationEventSnapshot(entry.operation)})
 	if hasSuccessfulReconciliation(entry.operation) {
-		m.publishLocked(entry, Event{Type: EventOperationInterrupted, Operation: operationPointer(entry.operation)})
+		m.publishLocked(entry, Event{Type: EventOperationInterrupted, Operation: operationEventSnapshot(entry.operation)})
 		m.closeSubscribersLocked(entry)
 	}
 	snapshot := cloneOperation(entry.operation)
@@ -654,7 +654,7 @@ func (m *OperationManager) Close(ctx context.Context) error {
 					entry.operation.Failure = NewServiceError(CodeUnavailable, "operation state could not be persisted during shutdown", true, err)
 					_ = m.persistLocked(entry)
 				}
-				m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
+				m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationEventSnapshot(entry.operation)})
 			}
 		}
 		m.cancel()
@@ -712,12 +712,12 @@ func (m *OperationManager) run(operationID string, ctx context.Context) {
 		entry.operation.Failure = NewServiceError(CodeUnavailable, "operation could not persist its running state", true, err)
 		entry.cancel = nil
 		_ = m.persistLocked(entry)
-		m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
+		m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationEventSnapshot(entry.operation)})
 		m.closeSubscribersLocked(entry)
 		m.mu.Unlock()
 		return
 	}
-	m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
+	m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationEventSnapshot(entry.operation)})
 	operation := cloneOperation(entry.operation)
 	prompt := entry.prompt
 	m.mu.Unlock()
@@ -775,7 +775,7 @@ func (m *OperationManager) finish(operationID string, result OperationResult, ru
 		entry.operation.UpdatedAt = now
 		entry.operation.Failure = NewServiceError(CodeUnavailable, "operation outcome could not be durably recorded", true, err)
 		_ = m.persistLocked(entry)
-		m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationPointer(entry.operation)})
+		m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationEventSnapshot(entry.operation)})
 		m.closeSubscribersLocked(entry)
 		entry.cancel = nil
 		if m.activeBySession[entry.operation.SessionID] == operationID {
@@ -796,7 +796,7 @@ func (m *OperationManager) finish(operationID string, result OperationResult, ru
 	case OperationStateCancelled:
 		eventType = EventOperationCancelled
 	}
-	m.publishLocked(entry, Event{Type: eventType, Operation: operationPointer(entry.operation)})
+	m.publishLocked(entry, Event{Type: eventType, Operation: operationEventSnapshot(entry.operation)})
 	m.closeSubscribersLocked(entry)
 }
 
@@ -831,14 +831,18 @@ func (m *OperationManager) publishLocked(entry *operationEntry, event Event) {
 	entry.sequence++
 	entry.operation.EventCursor = entry.sequence
 	event.Sequence = entry.sequence
+	event.EventID = fmt.Sprintf("%s:%d", entry.operation.ID, entry.sequence)
 	event.OperationID = entry.operation.ID
 	event.SessionID = entry.operation.SessionID
 	if event.OccurredAt.IsZero() {
 		event.OccurredAt = m.clock()
 	}
+	if event.Tool != nil && event.Tool.OccurredAt.IsZero() {
+		event.Tool.OccurredAt = event.OccurredAt
+	}
 	if event.Operation != nil {
 		event.Operation.EventCursor = entry.sequence
-		event.Operation = operationPointer(*event.Operation)
+		event.Operation = cloneOperationEventSnapshot(event.Operation)
 	}
 
 	entry.events = append(entry.events, cloneEvent(event))
@@ -863,6 +867,7 @@ func (m *OperationManager) publishLocked(entry *operationEntry, event Event) {
 			}
 		drained:
 			overflow := Event{
+				EventID:     fmt.Sprintf("%s:%d:overflow:%d", entry.operation.ID, event.Sequence, subscriberID),
 				Sequence:    event.Sequence,
 				OperationID: entry.operation.ID,
 				SessionID:   entry.operation.SessionID,
@@ -1035,9 +1040,63 @@ func nonNilContext(ctx context.Context) context.Context {
 	return ctx
 }
 
-func operationPointer(operation Operation) *Operation {
-	copy := cloneOperation(operation)
-	return &copy
+func operationEventSnapshot(operation Operation) *OperationEventSnapshot {
+	snapshot := &OperationEventSnapshot{
+		EventCursor: operation.EventCursor,
+		ID:          operation.ID,
+		SessionID:   operation.SessionID,
+		Kind:        operation.Kind,
+		State:       operation.State,
+		SubmittedAt: operation.SubmittedAt,
+		StartedAt:   operation.StartedAt,
+		UpdatedAt:   operation.UpdatedAt,
+		FinishedAt:  operation.FinishedAt,
+	}
+	if operation.Result != nil {
+		snapshot.Result = &OperationResultEventSnapshot{
+			FinalMessage: operation.Result.FinalMessage,
+			Warnings:     append([]string(nil), operation.Result.Warnings...),
+		}
+	}
+	if operation.Failure != nil {
+		snapshot.Failure = &ServiceErrorEventSnapshot{
+			Code:      operation.Failure.Code,
+			Message:   operation.Failure.Message,
+			Retryable: operation.Failure.Retryable,
+		}
+	}
+	if operation.Reconciliation != nil {
+		snapshot.Reconciliation = &OperationReconciliationSnapshot{
+			State:              operation.Reconciliation.State,
+			UncertainToolNames: append([]string(nil), operation.Reconciliation.UncertainToolNames...),
+			Warnings:           append([]string(nil), operation.Reconciliation.Warnings...),
+			ReconciledAt:       operation.Reconciliation.ReconciledAt,
+		}
+	}
+	return snapshot
+}
+
+func cloneOperationEventSnapshot(snapshot *OperationEventSnapshot) *OperationEventSnapshot {
+	if snapshot == nil {
+		return nil
+	}
+	clone := *snapshot
+	if snapshot.Result != nil {
+		result := *snapshot.Result
+		result.Warnings = append([]string(nil), result.Warnings...)
+		clone.Result = &result
+	}
+	if snapshot.Failure != nil {
+		failure := *snapshot.Failure
+		clone.Failure = &failure
+	}
+	if snapshot.Reconciliation != nil {
+		reconciliation := *snapshot.Reconciliation
+		reconciliation.UncertainToolNames = append([]string(nil), reconciliation.UncertainToolNames...)
+		reconciliation.Warnings = append([]string(nil), reconciliation.Warnings...)
+		clone.Reconciliation = &reconciliation
+	}
+	return &clone
 }
 
 func cloneOperation(operation Operation) Operation {
@@ -1086,8 +1145,12 @@ func cloneEvent(event Event) Event {
 		value := *event.Plan
 		event.Plan = &value
 	}
+	if event.Progress != nil {
+		value := *event.Progress
+		event.Progress = &value
+	}
 	if event.Operation != nil {
-		event.Operation = operationPointer(*event.Operation)
+		event.Operation = cloneOperationEventSnapshot(event.Operation)
 	}
 	return event
 }
