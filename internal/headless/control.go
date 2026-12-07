@@ -187,6 +187,10 @@ func serveControlProtocol(
 }
 
 func requireEmptyParams(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("parameters must be an empty JSON object")
+	}
 	var params struct{}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
