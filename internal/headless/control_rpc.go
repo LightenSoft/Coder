@@ -223,13 +223,10 @@ func (d *controlDispatcher) serve(incoming <-chan controlInbound) (runErr error)
 					<-semaphore
 				}()
 
-				result, failure, afterResponse := d.dispatch(request)
+				result, failure := d.dispatch(request)
 				if failure != nil {
 					if err := d.writer.writeError(request.ID, failure.code, failure.message, failure.retryable); err != nil {
 						d.cancel()
-					}
-					if afterResponse != nil {
-						afterResponse(false)
 					}
 					return
 				}
@@ -243,16 +240,13 @@ func (d *controlDispatcher) serve(incoming <-chan controlInbound) (runErr error)
 				if result.afterResponse != nil {
 					result.afterResponse(true)
 				}
-				if afterResponse != nil {
-					afterResponse(true)
-				}
 			}(request)
 		}
 	}
 }
 
 func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchResult, *controlFailure) {
-	fail := func(code, message string, retryable bool) (controlDispatchResult, *controlFailure, func(bool)) {
+	fail := func(code, message string, retryable bool) (controlDispatchResult, *controlFailure) {
 		return controlDispatchResult{}, &controlFailure{code: code, message: message, retryable: retryable}
 	}
 	empty := func() bool {
