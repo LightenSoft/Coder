@@ -513,3 +513,41 @@ func TestOperationErrorsUseStableServiceCodes(t *testing.T) {
 		t.Fatalf("failure = %#v, want CodeInternal", failed.Failure)
 	}
 }
+
+
+func TestRestoreMarksAwaitingApprovalForReconciliationWithoutRestartingPrompt(t *testing.T) {
+	request := SubmitOperationRequest{SessionID: testSessionID, IdempotencyKey: "approval-crashed", Prompt: "waiting for approval"}
+	record := operationJournalRecord{
+		Version:            operationJournalVersion,
+		IdempotencyKeyHash: hashIdempotencyKey(request.IdempotencyKey),
+		EventSequence:      operationSequenceBlock,
+		RequestFingerprint: requestFingerprint(request),
+		Operation: Operation{
+			ID: "op_approval_crashed", SessionID: testSessionID, Kind: OperationKindPrompt,
+			State: OperationStateAwaitingApproval, SubmittedAt: time.Now().Add(-time.Minute),
+			StartedAt: time.Now().Add(-time.Minute), UpdatedAt: time.Now().Add(-time.Second),
+		},
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &memoryOperationJournal{records: []json.RawMessage{raw}}
+	var executionCalls atomic.Int32
+	executor := OperationExecutorFunc(func(_ context.Context, _ Operation, _ string, _ func(Event)) (OperationResult, error) {
+		executionCalls.Add(1)
+		return OperationResult{FinalMessage: "must not restart"}, nil
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{})
+
+	recovered, err := manager.GetOperation(context.Background(), GetOperationRequest{OperationID: "op_approval_crashed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.State != OperationStateNeedsReconciliation {
+		t.Fatalf("restored approval operation state = %q, want needs_reconciliation", recovered.State)
+	}
+	if got := executionCalls.Load(); got != 0 {
+		t.Fatalf("approval-waiting prompt restarted %d times after process recovery", got)
+	}
+}
