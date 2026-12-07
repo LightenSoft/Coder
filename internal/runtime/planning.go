@@ -207,15 +207,9 @@ func (s *engineService) planningSnapshot(ctx context.Context, sessionID string) 
 		return engine.PlanningSnapshot{}, err
 	}
 
-	// LoadPlanningWorkflow performs the store's cross-file repair for interrupted
-	// final-plan decisions before the plan is projected for the host.
-	workflow, err := s.runtime.Sessions.LoadPlanningWorkflow(sessionID)
-	if err != nil && !errors.Is(err, session.ErrPlanningNotFound) {
-		return engine.PlanningSnapshot{}, mapPlanningStoreError("planning workflow could not be loaded", err)
-	}
-	plan, planErr := s.runtime.Sessions.LoadPlan(sessionID)
-	if planErr != nil && !errors.Is(planErr, session.ErrPlanNotFound) {
-		return engine.PlanningSnapshot{}, mapPlanningStoreError("implementation plan could not be loaded", planErr)
+	workflow, plan, err := s.runtime.Sessions.LoadPlanningSnapshot(sessionID)
+	if err != nil {
+		return engine.PlanningSnapshot{}, mapPlanningStoreError("planning snapshot could not be loaded", err)
 	}
 	if err := requestContextError(ctx); err != nil {
 		return engine.PlanningSnapshot{}, err
