@@ -85,12 +85,12 @@ func (x *approvalBridgeExecutor) ExecuteOperation(
 	return result, runErr
 }
 
-func (x *approvalBridgeExecutor) RespondToApproval(ctx context.Context, request engine.ApprovalResponse) error {
+func (x *approvalBridgeExecutor) RespondToApproval(ctx context.Context, request engine.ApprovalResponse, allowPending bool) error {
 	if x.broker == nil {
 		return engine.NewServiceError(engine.CodeUnavailable, "approval broker is unavailable", true, nil)
 	}
 	approved := request.Decision == engine.ApprovalDecisionApprove
-	err := x.broker.ResolveByID(ctx, request.ApprovalID, request.OperationID, approved)
+	err := x.broker.ResolveByIDWithPolicy(ctx, request.ApprovalID, request.OperationID, approved, allowPending)
 	switch {
 	case err == nil:
 		return nil
@@ -100,6 +100,8 @@ func (x *approvalBridgeExecutor) RespondToApproval(ctx context.Context, request 
 		return engine.NewServiceError(engine.CodePermissionDenied, "approval request does not belong to the specified operation", false, err)
 	case errors.Is(err, approval.ErrConflict):
 		return engine.NewServiceError(engine.CodeConflict, "approval request is no longer pending or has a different decision", false, err)
+	case errors.Is(err, approval.ErrOperationInactive):
+		return engine.NewServiceError(engine.CodeFailedPrecondition, "operation no longer accepts approval decisions", false, err)
 	case errors.Is(err, context.Canceled):
 		return engine.NewServiceError(engine.CodeCancelled, "approval response was cancelled", false, err)
 	case errors.Is(err, context.DeadlineExceeded):
