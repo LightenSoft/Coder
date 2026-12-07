@@ -43,11 +43,12 @@ type ReadyMessage struct {
 }
 
 // Run loads an already-configured model, creates the shared runtime, writes a
-// single readiness message to stdout, and waits for process cancellation.
+// single readiness message to stdout, then serves the initialize/health/shutdown
+// lifecycle control protocol over stdin/stdout.
 //
 // It never discovers models, prompts on stdin, persists configuration changes,
-// or initializes Bubble Tea. After startup, ctx cancellation triggers the
-// runtime's bounded resource shutdown.
+// or initializes Bubble Tea. Parent cancellation, stdin EOF, or the explicit
+// shutdown method triggers the runtime's bounded resource cleanup.
 func Run(ctx context.Context, opts Options) (runErr error) {
 	if ctx == nil {
 		ctx = context.Background()
