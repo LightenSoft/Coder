@@ -278,10 +278,12 @@ operation cursor. A subscribe request whose cursor has expired fails with the
 stable `cursor_expired` error code.
 
 Requests and events may be interleaved on stdout. The server supports a
-bounded number of in-flight requests (maximum 16) and operation subscriptions
-(maximum 8). Exceeding a limit returns a retryable `resource_exhausted`
-error. Every response retains its request ID. A single serialized writer
-orders responses and events and enforces the 1 MiB frame limit. The host must
+bounded number of in-flight requests (maximum 16); once that limit is reached,
+the bounded inbound queue and stdio pipe apply backpressure until a handler
+finishes. The server supports at most 8 operation subscriptions; exceeding
+that subscription limit returns a retryable `resource_exhausted` error.
+Every response retains its request ID. A single serialized writer orders
+responses and events and enforces the 1 MiB frame limit. The host must
 multiplex by request ID; it must not hold a global request lock while waiting
 for a long-lived event stream.
 
