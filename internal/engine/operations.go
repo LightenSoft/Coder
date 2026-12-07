@@ -388,6 +388,68 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 	return snapshot, nil
 }
 
+// LatestOperationForSession returns the most recently submitted operation for a
+// session, including terminal outcomes. The returned snapshot never includes the
+// original prompt or mutable manager-owned data.
+func (m *OperationManager) LatestOperationForSession(ctx context.Context, sessionID string) (*Operation, error) {
+	ctx = nonNilContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, contextServiceError(err)
+	}
+	if err := validateSessionID(sessionID); err != nil {
+		return nil, invalidArgument(err.Error())
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, NewServiceError(CodeUnavailable, "operation manager is closed", true, nil)
+	}
+
+	var latest *operationEntry
+	for _, entry := range m.operations {
+		if entry.operation.SessionID != sessionID {
+			continue
+		}
+		if latest == nil ||
+			entry.operation.SubmittedAt.After(latest.operation.SubmittedAt) ||
+			(entry.operation.SubmittedAt.Equal(latest.operation.SubmittedAt) && entry.operation.ID > latest.operation.ID) {
+			latest = entry
+		}
+	}
+	if latest == nil {
+		return nil, nil
+	}
+	snapshot := cloneOperation(latest.operation)
+	snapshot.EventCursor = latest.sequence
+	return &snapshot, nil
+}
+
+// HasActiveOperation reports whether a session currently owns work that blocks
+// another prompt or session closure, including work awaiting reconciliation.
+func (m *OperationManager) HasActiveOperation(ctx context.Context, sessionID string) (bool, error) {
+	ctx = nonNilContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return false, contextServiceError(err)
+	}
+	if err := validateSessionID(sessionID); err != nil {
+		return false, invalidArgument(err.Error())
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return false, NewServiceError(CodeUnavailable, "operation manager is closed", true, nil)
+	}
+	return m.activeBySession[sessionID] != "", nil
+}
+
+// ActiveOperationCount returns the number of sessions with unresolved work.
+func (m *OperationManager) ActiveOperationCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.activeBySession)
+}
+
 // GetOperation returns an authoritative operation snapshot. It is safe to call
 // repeatedly after reconnect; callers must not resubmit a prompt to infer state.
 func (m *OperationManager) GetOperation(ctx context.Context, request GetOperationRequest) (Operation, error) {
