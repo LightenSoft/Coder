@@ -1,0 +1,251 @@
+package runtime
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/session"
+)
+
+func seedPlanningRecommendations(t *testing.T, store *session.Store, sessionID string) session.PlanningRecommendation {
+	t.Helper()
+	if _, err := store.StartPlanning(sessionID, "Add a graphical planning workflow"); err != nil {
+		t.Fatal(err)
+	}
+	recommendation, err := store.ProposeRecommendation(sessionID, session.PlanningRecommendation{
+		Topic: "architecture",
+		Title: "Keep planning in the engine",
+		Proposal: "Expose durable planning through typed EngineService methods",
+		Rationale: "The Go engine must remain authoritative for decisions and plan state",
+		Alternatives: []string{"Write plan files from the renderer"},
+		Impact: []string{"One source of truth", "Recoverable decisions"},
+		AffectedAreas: []string{"engine", "desktop"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return recommendation.Recommendations[len(recommendation.Recommendations)-1]
+}
+
+func seedPlanAwaitingApproval(t *testing.T, store *session.Store, sessionID string) session.Plan {
+	t.Helper()
+	recommendation := seedPlanningRecommendations(t, store, sessionID)
+	if _, err := store.DecideRecommendation(sessionID, recommendation.ID, session.PlanningAccept, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FinalizeRecommendations(sessionID); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := store.CreatePlan(sessionID, session.Plan{
+		Title: "Desktop planning integration",
+		Objective: "Expose durable plan state to the desktop",
+		Tasks: []session.PlanTask{
+			{ID: "task-001", Title: "Add the service contract"},
+			{ID: "task-002", Title: "Add the sidecar dispatcher", DependsOn: []string{"task-001"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Status != session.PlanAwaitingApproval {
+		t.Fatalf("created plan status = %q, want awaiting approval", plan.Status)
+	}
+	return plan
+}
+
+func TestEngineServiceReadsDurablePlanningSnapshot(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, false, nil)
+	if _, err := service.GetPlanningSnapshot(context.Background(), engine.GetPlanningSnapshotRequest{SessionID: runtime.SessionID}); err != nil {
+		t.Fatalf("empty planning snapshot: %v", err)
+	}
+	seedPlanningRecommendations(t, store, runtime.SessionID)
+
+	snapshot, err := service.GetPlanningSnapshot(context.Background(), engine.GetPlanningSnapshotRequest{SessionID: runtime.SessionID})
+	if err != nil {
+		t.Fatalf("GetPlanningSnapshot() error = %v", err)
+	}
+	if snapshot.SessionID != runtime.SessionID || snapshot.Workflow == nil || snapshot.Plan != nil {
+		t.Fatalf("planning snapshot = %#v", snapshot)
+	}
+	if snapshot.Workflow.Stage != engine.PlanningStageRecommendations || snapshot.Workflow.Revision < 1 {
+		t.Fatalf("workflow snapshot = %#v", snapshot.Workflow)
+	}
+	if len(snapshot.Workflow.Recommendations) != 1 || snapshot.Workflow.Recommendations[0].Status != engine.RecommendationPending {
+		t.Fatalf("recommendations = %#v", snapshot.Workflow.Recommendations)
+	}
+}
+
+func TestEngineServicePersistsRecommendationAndFinalPlanDecisions(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, false, nil)
+	recommendation := seedPlanningRecommendations(t, store, runtime.SessionID)
+
+	snapshot, err := service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
+		SessionID: runtime.SessionID,
+		RecommendationID: recommendation.ID,
+		Action: engine.PlanningDecisionSuggestChanges,
+		Feedback: "Keep the typed contract independent from session storage types",
+	})
+	if err != nil {
+		t.Fatalf("request recommendation changes: %v", err)
+	}
+	if snapshot.Workflow == nil || snapshot.Workflow.Recommendations[0].Status != engine.RecommendationChangesRequested ||
+		snapshot.Workflow.Decisions[len(snapshot.Workflow.Decisions)-1].Feedback == "" {
+		t.Fatalf("changes-requested snapshot = %#v", snapshot.Workflow)
+	}
+
+	replacement, err := store.ProposeRecommendation(runtime.SessionID, session.PlanningRecommendation{
+		Topic: "architecture",
+		Title: "Use engine-owned DTOs",
+		Proposal: "Map durable store records to transport-neutral engine DTOs",
+		Rationale: "This avoids leaking store implementation types across the service boundary",
+		ReplacesID: recommendation.ID,
+	})
+	if err != nil {
+		t.Fatalf("propose replacement recommendation: %v", err)
+	}
+	replacementID := replacement.Recommendations[len(replacement.Recommendations)-1].ID
+	snapshot, err = service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
+		SessionID: runtime.SessionID, RecommendationID: replacementID, Action: engine.PlanningDecisionAccept,
+	})
+	if err != nil {
+		t.Fatalf("accept replacement recommendation: %v", err)
+	}
+	if snapshot.Workflow.Recommendations[1].Status != engine.RecommendationAccepted {
+		t.Fatalf("accepted recommendation = %#v", snapshot.Workflow.Recommendations[1])
+	}
+
+	if _, err := store.FinalizeRecommendations(runtime.SessionID); err != nil {
+		t.Fatalf("finalize recommendations: %v", err)
+	}
+	plan, err := store.CreatePlan(runtime.SessionID, session.Plan{
+		Title: "Planning API",
+		Objective: "Expose durable planning decisions",
+		Tasks: []session.PlanTask{{ID: "task-001", Title: "Implement service methods"}},
+	})
+	if err != nil {
+		t.Fatalf("create plan awaiting approval: %v", err)
+	}
+	if plan.Status != session.PlanAwaitingApproval {
+		t.Fatalf("plan status = %q, want awaiting approval", plan.Status)
+	}
+
+	snapshot, err = service.DecidePlanApproval(context.Background(), engine.DecidePlanApprovalRequest{
+		SessionID: runtime.SessionID, Action: engine.PlanningDecisionAccept,
+	})
+	if err != nil {
+		t.Fatalf("accept final plan: %v", err)
+	}
+	if snapshot.Workflow.Stage != engine.PlanningStageExecution || snapshot.Plan.Status != engine.PlanStatusActive {
+		t.Fatalf("accepted final plan snapshot = %#v", snapshot)
+	}
+}
+
+func TestEngineServiceAmendsPlansAndControlsPlanStatus(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, false, nil)
+	seedPlanAwaitingApproval(t, store, runtime.SessionID)
+	if _, err := service.DecidePlanApproval(context.Background(), engine.DecidePlanApprovalRequest{
+		SessionID: runtime.SessionID, Action: engine.PlanningDecisionAccept,
+	}); err != nil {
+		t.Fatalf("accept plan: %v", err)
+	}
+
+	newTitle := "Implement bounded planning RPCs"
+	snapshot, err := service.AmendPlan(context.Background(), engine.AmendPlanRequest{
+		SessionID: runtime.SessionID,
+		Input: engine.PlanAmendmentInput{
+			Reason: "Clarify the implementation sequence",
+			Summary: "Refine the service and protocol tasks",
+			UpdateTasks: []engine.PlanTaskAmendment{{TaskID: "task-001", Title: &newTitle}},
+			AddTasks: []engine.PlanTask{{Title: "Add dispatcher contract tests"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AmendPlan() error = %v", err)
+	}
+	if snapshot.Plan == nil || snapshot.Plan.Revision != 2 || len(snapshot.Plan.Amendments) != 1 ||
+		snapshot.Plan.Tasks[0].Title != newTitle || len(snapshot.Plan.Tasks) != 3 {
+		t.Fatalf("amended plan = %#v", snapshot.Plan)
+	}
+
+	for _, status := range []engine.PlanStatus{
+		engine.PlanStatusPaused,
+		engine.PlanStatusActive,
+		engine.PlanStatusCancelled,
+	} {
+		snapshot, err = service.SetPlanStatus(context.Background(), engine.SetPlanStatusRequest{
+			SessionID: runtime.SessionID, Status: status,
+		})
+		if err != nil {
+			t.Fatalf("SetPlanStatus(%s) error = %v", status, err)
+		}
+		if snapshot.Plan == nil || snapshot.Plan.Status != status {
+			t.Fatalf("SetPlanStatus(%s) returned %#v", status, snapshot.Plan)
+		}
+	}
+}
+
+func TestEngineServiceRejectsPlanMutationDuringActiveOperation(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, false, nil)
+	seedPlanAwaitingApproval(t, store, runtime.SessionID)
+	if _, err := service.DecidePlanApproval(context.Background(), engine.DecidePlanApprovalRequest{
+		SessionID: runtime.SessionID, Action: engine.PlanningDecisionAccept,
+	}); err != nil {
+		t.Fatalf("accept plan: %v", err)
+	}
+	operation, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID: runtime.SessionID, IdempotencyKey: "active-plan-mutation", Prompt: "run a long operation",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+
+	_, amendErr := service.AmendPlan(context.Background(), engine.AmendPlanRequest{
+		SessionID: runtime.SessionID,
+		Input: engine.PlanAmendmentInput{Reason: "Change scope", Summary: "Add a task", AddTasks: []engine.PlanTask{{Title: "New task"}}},
+	})
+	if !engine.IsCode(amendErr, engine.CodeConflict) {
+		t.Fatalf("AmendPlan() error = %v, want conflict", amendErr)
+	}
+	_, statusErr := service.SetPlanStatus(context.Background(), engine.SetPlanStatusRequest{
+		SessionID: runtime.SessionID, Status: engine.PlanStatusPaused,
+	})
+	if !engine.IsCode(statusErr, engine.CodeConflict) {
+		t.Fatalf("SetPlanStatus() error = %v, want conflict", statusErr)
+	}
+
+	if _, err := service.CancelOperation(context.Background(), engine.CancelOperationRequest{OperationID: operation.ID}); err != nil {
+		t.Fatalf("CancelOperation() error = %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		active, err := runtime.Operations.HasActiveOperation(context.Background(), runtime.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("operation did not stop after cancellation")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestEngineServicePlanningAPIsRejectMissingSessionsAndInvalidDecisions(t *testing.T) {
+	service, _, _ := newEngineServiceFixture(t, false, nil)
+	missingSession := "0123456789abcdef01234567"
+	_, err := service.GetPlanningSnapshot(context.Background(), engine.GetPlanningSnapshotRequest{SessionID: missingSession})
+	if !engine.IsCode(err, engine.CodeNotFound) {
+		t.Fatalf("missing session error = %v, want not_found", err)
+	}
+
+	_, err = service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
+		SessionID: missingSession, RecommendationID: "rec-missing", Action: engine.PlanningDecisionAction("maybe"),
+	})
+	if !engine.IsCode(err, engine.CodeInvalidArgument) {
+		t.Fatalf("invalid decision error = %v, want invalid_argument", err)
+	}
+}
