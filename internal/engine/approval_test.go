@@ -14,7 +14,8 @@ type approvalTestExecutor struct {
 	pending   int
 	calls     []ApprovalResponse
 	err       error
-	approvals []Approval
+	approvals   []Approval
+	allowPending []bool
 }
 
 func newApprovalTestExecutor() *approvalTestExecutor {
@@ -27,10 +28,14 @@ func (e *approvalTestExecutor) ExecuteOperation(ctx context.Context, _ Operation
 	return OperationResult{}, ctx.Err()
 }
 
-func (e *approvalTestExecutor) RespondToApproval(_ context.Context, request ApprovalResponse, _ bool) error {
+func (e *approvalTestExecutor) RespondToApproval(_ context.Context, request ApprovalResponse, allowPending bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.calls = append(e.calls, request)
+	e.allowPending = append(e.allowPending, allowPending)
+	if !allowPending {
+		return NewServiceError(CodeFailedPrecondition, "operation no longer accepts approval decisions", false, nil)
+	}
 	return e.err
 }
 
@@ -170,5 +175,37 @@ func TestOperationManagerListsPendingApprovalsFromExecutor(t *testing.T) {
 		OperationID: "unknown-operation",
 	}); !IsCode(err, CodeNotFound) {
 		t.Fatalf("unknown operation error = %v, want not_found", err)
+	}
+}
+
+
+func TestOperationManagerDisallowsNewApprovalAfterCancellation(t *testing.T) {
+	executor := newApprovalTestExecutor()
+	manager := testManager(t, &memoryOperationJournal{}, executor, OperationManagerOptions{})
+	operation, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "approval-after-cancel", Prompt: "wait for approval",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+	select {
+	case <-executor.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("operation executor did not start")
+	}
+
+	if _, err := manager.CancelOperation(context.Background(), CancelOperationRequest{OperationID: operation.ID}); err != nil {
+		t.Fatalf("CancelOperation() error = %v", err)
+	}
+	if err := manager.RespondToApproval(context.Background(), ApprovalResponse{
+		ApprovalID: "approval-id", OperationID: operation.ID, Decision: ApprovalDecisionApprove,
+	}); !IsCode(err, CodeFailedPrecondition) {
+		t.Fatalf("late approval error = %v, want failed_precondition", err)
+	}
+
+	executor.mu.Lock()
+	defer executor.mu.Unlock()
+	if len(executor.allowPending) != 1 || executor.allowPending[0] {
+		t.Fatalf("approval pending policy = %v, want [false]", executor.allowPending)
 	}
 }
