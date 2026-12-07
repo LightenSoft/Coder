@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	maxControlInFlight      = 16
-	maxControlSubscriptions = 8
-	controlEventName        = "operation.event"
+	maxControlInFlight        = 16
+	maxControlSubscriptions    = 8
+	maxControlRequestDuration = 30 * time.Second
+	controlEventName           = "operation.event"
 	controlStreamClosedName = "operation.stream.closed"
 )
 
