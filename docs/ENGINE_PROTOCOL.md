@@ -162,9 +162,10 @@ only returned capabilities as enabled.
 
 The dispatcher advertises `health.get`, `shutdown`, session lifecycle and
 recovery, operation submission/status/cancellation/reconciliation, event
-subscriptions and approval listing/response as supported capabilities. The
-host must request only capabilities it knows how to consume and must use only
-the methods returned by negotiation.
+subscriptions, approval listing/response, and durable planning reads/decisions/
+amendments/status changes as supported capabilities. The host must request
+only capabilities it knows how to consume and must use only the methods
+returned by negotiation.
 
 ### Lifecycle control methods
 
@@ -181,7 +182,7 @@ reconciliation can run before further work is submitted.
 
 
 
-## Engine RPC method contract (P3-11)
+## Engine RPC method contract (P3-11 and P4-01)
 
 The desktop method surface exposes the existing `engine.EngineService`
 operations. The Go engine remains authoritative for session state, operation
@@ -208,10 +209,40 @@ capability name is also the method name used in the request envelope.
 | `operations.events.unsubscribe` | `{"subscription_id": string}` | `null` |
 | `approvals.list_pending` | `{"operation_id": string}` | Array of pending approval snapshots |
 | `approvals.respond` | `{"approval_id": string, "operation_id": string, "decision": "approve"|"reject"}` | `null` |
+| `planning.get` | `{"session_id": string}` | Durable workflow and plan snapshot; either section may be absent |
+| `planning.recommendation.decide` | `{"session_id": string, "recommendation_id": string, "action": "accept"|"reject"|"suggest_changes", "feedback"?: string}` | Updated planning snapshot |
+| `planning.plan.decide` | `{"session_id": string, "action": "accept"|"reject"|"suggest_changes", "feedback"?: string}` | Updated planning snapshot |
+| `planning.plan.amend` | `{"session_id": string, "amendment": PlanAmendmentInput}` | Updated planning snapshot |
+| `planning.plan.status.set` | `{"session_id": string, "status": "active"|"paused"|"cancelled"}` | Updated planning snapshot |
+
+The planning snapshot contains a session-scoped durable `workflow` and/or
+`plan`. Workflow data includes stage, revision, recommendations, decision
+history and final-plan feedback. Plan data includes task descriptions,
+acceptance criteria, dependency IDs, task state, design decisions and
+revisioned amendment history. Missing workflow/plan records are represented by
+omitting the corresponding snapshot field; a missing session returns
+`not_found`.
+
+Recommendation decisions apply only to a pending recommendation during the
+recommendation stage. The final-plan decision is a separate approval gate and
+applies only while the workflow and plan agree that the plan is awaiting
+approval. `suggest_changes` requires non-empty feedback. The engine persists
+each decision; the renderer must not simulate a decision by appending chat
+text.
+
+`planning.plan.amend` accepts an amendment reason and summary plus optional
+title/objective changes, added tasks, targeted task updates, and task removals.
+The engine validates the complete amendment and persists it as one new plan
+revision with before/after audit snapshots. Completed tasks remain immutable;
+structural changes to an in-progress task require checkpoint notes. Plan
+pause/resume/cancel transitions are validated by the session store and are
+rejected while the session has an active operation. Recommendation and
+final-plan decisions remain available while the agent is waiting at their
+respective explicit user-decision gates.
 
 All parameter objects reject unknown fields. IDs, idempotency keys, prompt
-lengths and enum values are validated at the boundary and again by the engine
-service. Empty methods use an empty object, not `null`.
+lengths, plan sizes and enum values are validated at the boundary and again by
+the engine service/store. Empty methods use an empty object, not `null`.
 
 The host should request the capabilities it implements and treat only the
 capabilities returned by initialization as available. An older peer may omit
