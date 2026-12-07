@@ -264,13 +264,13 @@ func toEnginePlanningWorkflow(value *session.PlanningWorkflow) *engine.PlanningW
 		copy := engine.PlanningRecommendation{
 			ID: recommendation.ID, Topic: recommendation.Topic, Title: recommendation.Title,
 			Proposal: recommendation.Proposal, Rationale: recommendation.Rationale,
-			Alternatives: append([]string(nil), recommendation.Alternatives...),
-			Impact: append([]string(nil), recommendation.Impact...),
+			Alternatives:  append([]string(nil), recommendation.Alternatives...),
+			Impact:        append([]string(nil), recommendation.Impact...),
 			AffectedAreas: append([]string(nil), recommendation.AffectedAreas...),
-			ReplacesID: recommendation.ReplacesID,
-			Status: engine.RecommendationStatus(recommendation.Status),
-			Feedback: recommendation.Feedback,
-			CreatedAt: recommendation.CreatedAt,
+			ReplacesID:    recommendation.ReplacesID,
+			Status:        engine.RecommendationStatus(recommendation.Status),
+			Feedback:      recommendation.Feedback,
+			CreatedAt:     recommendation.CreatedAt,
 		}
 		if recommendation.DecidedAt != nil {
 			decidedAt := *recommendation.DecidedAt
@@ -282,9 +282,9 @@ func toEnginePlanningWorkflow(value *session.PlanningWorkflow) *engine.PlanningW
 	for _, decision := range value.Decisions {
 		result.Decisions = append(result.Decisions, engine.PlanningDecision{
 			RecommendationID: decision.RecommendationID,
-			Action: engine.PlanningDecisionAction(decision.Action),
-			Feedback: decision.Feedback,
-			CreatedAt: decision.CreatedAt,
+			Action:           engine.PlanningDecisionAction(decision.Action),
+			Feedback:         decision.Feedback,
+			CreatedAt:        decision.CreatedAt,
 		})
 	}
 	return result
@@ -308,7 +308,7 @@ func toEngineImplementationPlan(value *session.Plan) *engine.ImplementationPlan 
 		result.Decisions = append(result.Decisions, engine.PlanDecision{
 			ID: decision.ID, Decision: decision.Decision, Rationale: decision.Rationale,
 			AffectedTaskIDs: append([]string(nil), decision.AffectedTaskIDs...),
-			CreatedAt: decision.CreatedAt,
+			CreatedAt:       decision.CreatedAt,
 		})
 	}
 	result.Amendments = make([]engine.PlanAmendment, 0, len(value.Amendments))
@@ -332,7 +332,7 @@ func toEngineImplementationPlan(value *session.Plan) *engine.ImplementationPlan 
 			copy.UpdatedTasks = append(copy.UpdatedTasks, engine.PlanTaskAmendmentRecord{
 				TaskID: change.TaskID,
 				Before: toEnginePlanTask(change.Before),
-				After: toEnginePlanTask(change.After),
+				After:  toEnginePlanTask(change.After),
 			})
 		}
 		result.Amendments = append(result.Amendments, copy)
@@ -344,8 +344,8 @@ func toEnginePlanTask(value session.PlanTask) engine.PlanTask {
 	result := engine.PlanTask{
 		ID: value.ID, Title: value.Title, Description: value.Description,
 		AcceptanceCriteria: append([]string(nil), value.AcceptanceCriteria...),
-		DependsOn: append([]string(nil), value.DependsOn...),
-		Status: engine.PlanTaskStatus(value.Status), Notes: value.Notes,
+		DependsOn:          append([]string(nil), value.DependsOn...),
+		Status:             engine.PlanTaskStatus(value.Status), Notes: value.Notes,
 		Verification: value.Verification, AffectedFiles: append([]string(nil), value.AffectedFiles...),
 		CreatedAt: value.CreatedAt,
 	}
@@ -372,16 +372,16 @@ func toSessionPlanAmendmentInput(value engine.PlanAmendmentInput) session.PlanAm
 		result.AddTasks = append(result.AddTasks, session.PlanTask{
 			ID: task.ID, Title: task.Title, Description: task.Description,
 			AcceptanceCriteria: append([]string(nil), task.AcceptanceCriteria...),
-			DependsOn: append([]string(nil), task.DependsOn...),
+			DependsOn:          append([]string(nil), task.DependsOn...),
 		})
 	}
 	for _, change := range value.UpdateTasks {
 		result.UpdateTasks = append(result.UpdateTasks, session.PlanTaskAmendment{
 			TaskID: change.TaskID, Title: cloneStringPointer(change.Title),
-			Description: cloneStringPointer(change.Description),
+			Description:        cloneStringPointer(change.Description),
 			AcceptanceCriteria: cloneStringSlicePointer(change.AcceptanceCriteria),
-			DependsOn: cloneStringSlicePointer(change.DependsOn),
-			CheckpointNotes: change.CheckpointNotes,
+			DependsOn:          cloneStringSlicePointer(change.DependsOn),
+			CheckpointNotes:    change.CheckpointNotes,
 		})
 	}
 	return result
