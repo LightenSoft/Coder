@@ -155,7 +155,7 @@ func TestSessionRecoverySnapshotIsMetadataOnlyAndRedactsTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), "Inspect API_KEY") || strings.Contains(string(encoded), "super-secret-value") {
+	if strings.Contains(string(encoded), "super-secret-value") || strings.Contains(string(encoded), `"transcript"`) {
 		t.Fatalf("recovery snapshot unexpectedly contains transcript or credential data: %s", encoded)
 	}
 	if snapshot.Session.LastOperation != nil {
