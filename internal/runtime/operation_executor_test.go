@@ -36,6 +36,8 @@ func (f *fakeAgentRuntime) RecoverSession(context.Context, string, []agentic.Mes
 	return nil, append([]string(nil), f.uncertain...), f.recoverErr
 }
 
+func (f *fakeAgentRuntime) CloseSession(context.Context, string) error { return nil }
+
 func makeAgentStream(events ...agentic.StreamEvent) *agentic.StreamResult {
 	ch := make(chan agentic.StreamEvent, len(events))
 	for _, event := range events {
