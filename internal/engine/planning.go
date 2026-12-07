@@ -194,24 +194,29 @@ type GetPlanningSnapshotRequest struct {
 }
 
 type DecideRecommendationRequest struct {
-	SessionID        string                 `json:"session_id"`
-	RecommendationID string                 `json:"recommendation_id"`
-	Action           PlanningDecisionAction `json:"action"`
-	Feedback         string                 `json:"feedback,omitempty"`
+	SessionID               string                 `json:"session_id"`
+	RecommendationID        string                 `json:"recommendation_id"`
+	ExpectedWorkflowRevision int                   `json:"expected_workflow_revision"`
+	Action                  PlanningDecisionAction `json:"action"`
+	Feedback                string                 `json:"feedback,omitempty"`
 }
 
 type DecidePlanApprovalRequest struct {
-	SessionID string                 `json:"session_id"`
-	Action    PlanningDecisionAction `json:"action"`
-	Feedback  string                 `json:"feedback,omitempty"`
+	SessionID                string                 `json:"session_id"`
+	ExpectedWorkflowRevision int                    `json:"expected_workflow_revision"`
+	ExpectedPlanRevision     int                    `json:"expected_plan_revision"`
+	Action                   PlanningDecisionAction `json:"action"`
+	Feedback                 string                 `json:"feedback,omitempty"`
 }
 
 type AmendPlanRequest struct {
-	SessionID string             `json:"session_id"`
-	Input     PlanAmendmentInput `json:"amendment"`
+	SessionID            string             `json:"session_id"`
+	ExpectedPlanRevision int                `json:"expected_plan_revision"`
+	Input                PlanAmendmentInput `json:"amendment"`
 }
 
 type SetPlanStatusRequest struct {
-	SessionID string     `json:"session_id"`
-	Status    PlanStatus `json:"status"`
+	SessionID            string     `json:"session_id"`
+	ExpectedPlanRevision int        `json:"expected_plan_revision"`
+	Status               PlanStatus `json:"status"`
 }
