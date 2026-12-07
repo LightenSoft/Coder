@@ -37,6 +37,7 @@ func TestRunEmitsReadyMessageAndSupportsControlHandshake(t *testing.T) {
 	stdin, stdinWriter := io.Pipe()
 	defer stdinWriter.Close()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		err := Run(ctx, Options{
