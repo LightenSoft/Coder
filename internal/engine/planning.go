@@ -7,11 +7,11 @@ type PlanningStage string
 
 const (
 	PlanningStageRecommendations      PlanningStage = "recommendations"
-	PlanningStageReadyForPlan          PlanningStage = "ready_for_plan"
-	PlanningStageAwaitingPlanApproval  PlanningStage = "awaiting_plan_approval"
-	PlanningStageExecution             PlanningStage = "execution"
-	PlanningStageCompleted             PlanningStage = "completed"
-	PlanningStageCancelled             PlanningStage = "cancelled"
+	PlanningStageReadyForPlan         PlanningStage = "ready_for_plan"
+	PlanningStageAwaitingPlanApproval PlanningStage = "awaiting_plan_approval"
+	PlanningStageExecution            PlanningStage = "execution"
+	PlanningStageCompleted            PlanningStage = "completed"
+	PlanningStageCancelled            PlanningStage = "cancelled"
 )
 
 // PlanningDecisionAction is a user decision for a recommendation or final plan.
@@ -124,12 +124,12 @@ type PlanDecision struct {
 // PlanTaskAmendment is one targeted edit in an amendment request.
 // Pointer fields distinguish omission from an intentionally empty value.
 type PlanTaskAmendment struct {
-	TaskID             string   `json:"task_id"`
-	Title              *string  `json:"title,omitempty"`
-	Description        *string  `json:"description,omitempty"`
+	TaskID             string    `json:"task_id"`
+	Title              *string   `json:"title,omitempty"`
+	Description        *string   `json:"description,omitempty"`
 	AcceptanceCriteria *[]string `json:"acceptance_criteria,omitempty"`
 	DependsOn          *[]string `json:"depends_on,omitempty"`
-	CheckpointNotes    string   `json:"checkpoint_notes,omitempty"`
+	CheckpointNotes    string    `json:"checkpoint_notes,omitempty"`
 }
 
 // PlanAmendmentInput is an explicit, auditable change to an approved plan.
@@ -196,8 +196,8 @@ type GetPlanningSnapshotRequest struct {
 type DecideRecommendationRequest struct {
 	SessionID        string                 `json:"session_id"`
 	RecommendationID string                 `json:"recommendation_id"`
-	Action            PlanningDecisionAction `json:"action"`
-	Feedback          string                 `json:"feedback,omitempty"`
+	Action           PlanningDecisionAction `json:"action"`
+	Feedback         string                 `json:"feedback,omitempty"`
 }
 
 type DecidePlanApprovalRequest struct {
