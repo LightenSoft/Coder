@@ -84,10 +84,28 @@ Thinking and tool activity are presentation data, not durable transcript or
 provider-history records. Event channels are receive-only to consumers and
 close on subscription cancellation or service shutdown.
 
-Approval requests are identified independently from tool-call IDs. A host
-responds with an explicit approve or reject decision; it never receives or
-writes an internal reply channel. Repeating the same decision is idempotent,
-while changing a resolved decision is a conflict.
+Approval requests are identified by opaque, engine-generated IDs that
+are independent of tool-call IDs. Each request is correlated to its owning
+operation and session and includes a bounded, redacted argument preview,
+risk metadata, state, and request/resolution timestamps. The host receives
+only this DTO; it never receives or writes the internal reply channel.
+
+A host responds through `RespondToApproval` with the approval ID, owning
+operation ID, and an explicit `approve` or `reject` decision. The engine
+validates the ID, operation ownership, decision, and current pending state
+before releasing the waiting tool. Repeating the same decision is idempotent;
+changing a resolved decision, resolving a cancelled request, or using an
+unknown ID is rejected.
+
+Pending approval records are owned by the running engine process, not by a
+transport connection. If a desktop host disconnects, the operation continues
+waiting and a replacement host can replay the pending approval from the
+operation event stream and submit its decision. If the engine process itself
+restarts, an operation that was awaiting approval becomes
+`needs_reconciliation`. Its old in-memory approval request is no longer
+resolvable, and the prompt is never restarted automatically. The host must
+refresh the operation snapshot and follow the normal reconciliation flow
+before further execution.
 
 ## Context, concurrency, and errors
 
