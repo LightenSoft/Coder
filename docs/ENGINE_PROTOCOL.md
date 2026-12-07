@@ -44,13 +44,12 @@ diagnostics, stack traces, and human-readable errors belong on stderr. The host
 must not write diagnostics to engine stdout. Concurrent writes to either stream
 must be serialized by the stream owner.
 
-The control plane currently accepts `initialize`, `health.get`, and
-`shutdown`. Initialization negotiates the `health.get` and `shutdown`
-capabilities. Health responses expose the transport-neutral engine health
-snapshot. Shutdown acknowledges the request and begins bounded runtime
-cleanup. Prompt/session/approval RPC dispatch is intentionally not part of
-this lifecycle-control slice and will be added in the subsequent protocol
-integration work.
+After initialization, the Go headless dispatcher accepts the lifecycle,
+session, operation, event-subscription and approval methods listed below.
+Initialization returns only the intersection of capabilities requested by the
+host and implemented by the engine. Health responses expose the
+transport-neutral engine health snapshot. Shutdown acknowledges the request,
+cancels event subscriptions and begins bounded runtime cleanup.
 
 ## Common message envelope
 
@@ -161,9 +160,11 @@ capability is unsupported, initialization fails with `unsupported_capability`.
 Unknown optional capabilities are omitted from the result. The host must treat
 only returned capabilities as enabled.
 
-The current lifecycle-control release advertises `health.get` and
-`shutdown`. Later work adds operation submission, session snapshots, event
-subscriptions, approvals and cancellation as negotiated capabilities/methods.
+The dispatcher advertises `health.get`, `shutdown`, session lifecycle and
+recovery, operation submission/status/cancellation/reconciliation, event
+subscriptions and approval listing/response as supported capabilities. The
+host must request only capabilities it knows how to consume and must use only
+the methods returned by negotiation.
 
 ### Lifecycle control methods
 
