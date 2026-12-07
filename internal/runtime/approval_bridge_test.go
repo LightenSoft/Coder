@@ -1,7 +1,11 @@
 package runtime
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,5 +84,159 @@ func TestMapApprovalEventRejectsUnknownRequestStates(t *testing.T) {
 	request := approval.Request{ID: "approval-123", OperationID: "operation-123", State: approval.RequestStatePending}
 	if _, ok := mapApprovalEvent(approval.Event{Type: approval.EventResolved, Request: request}); ok {
 		t.Fatal("mapApprovalEvent() accepted a pending request as resolved")
+	}
+}
+
+
+type approvalBridgeJournal struct {
+	mu      sync.Mutex
+	records []json.RawMessage
+}
+
+func (j *approvalBridgeJournal) LoadOperationRecords() ([]json.RawMessage, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	records := make([]json.RawMessage, len(j.records))
+	for i, record := range j.records {
+		records[i] = append(json.RawMessage(nil), record...)
+	}
+	return records, nil
+}
+
+func (j *approvalBridgeJournal) AppendOperationRecord(_ string, record json.RawMessage) error {
+	if !json.Valid(record) {
+		return errors.New("invalid operation journal record")
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.records = append(j.records, append(json.RawMessage(nil), record...))
+	return nil
+}
+
+type approvalBridgeTestExecutor struct {
+	broker  *approval.Broker
+	started chan struct{}
+	once    sync.Once
+}
+
+func (e *approvalBridgeTestExecutor) ExecuteOperation(
+	ctx context.Context,
+	_ engine.Operation,
+	_ string,
+	_ func(engine.Event),
+) (engine.OperationResult, error) {
+	e.once.Do(func() { close(e.started) })
+	approved, err := e.broker.AskWithRisk(ctx, agentic.ToolUse{
+		Name: "run_command",
+		Input: map[string]any{"command": "go test ./...", "api_key": "should-be-redacted"},
+	}, "medium", "Execution needs explicit approval.")
+	if err != nil {
+		return engine.OperationResult{}, err
+	}
+	if !approved {
+		return engine.OperationResult{}, errors.New("command rejected")
+	}
+	return engine.OperationResult{FinalMessage: "command approved"}, nil
+}
+
+func TestApprovalBridgeSurvivesHostDisconnectAndResolvesThroughEngineService(t *testing.T) {
+	broker := approval.NewBroker()
+	inner := &approvalBridgeTestExecutor{broker: broker, started: make(chan struct{})}
+	bridge := &approvalBridgeExecutor{inner: inner, broker: broker}
+	manager, err := engine.NewOperationManager(context.Background(), &approvalBridgeJournal{}, bridge, engine.OperationManagerOptions{})
+	if err != nil {
+		t.Fatalf("NewOperationManager() error = %v", err)
+	}
+	bridge.manager = manager
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := manager.Close(ctx); err != nil {
+			t.Errorf("OperationManager.Close() error = %v", err)
+		}
+	})
+
+	operation, err := manager.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID: "0123456789abcdef01234567",
+		IdempotencyKey: "approval-reconnect",
+		Prompt: "run a command requiring approval",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+	select {
+	case <-inner.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("operation executor did not start")
+	}
+
+	waitUntil := time.Now().Add(2 * time.Second)
+	for broker.PendingCount(operation.ID) == 0 && time.Now().Before(waitUntil) {
+		time.Sleep(time.Millisecond)
+	}
+	if broker.PendingCount(operation.ID) != 1 {
+		t.Fatal("expected one pending approval")
+	}
+
+	// The first host has disconnected. The durable operation event journal and
+	// in-memory broker retain the pending request for a replacement host.
+	snapshot, err := manager.GetOperation(context.Background(), engine.GetOperationRequest{OperationID: operation.ID})
+	if err != nil {
+		t.Fatalf("GetOperation() error = %v", err)
+	}
+	if snapshot.State != engine.OperationStateAwaitingApproval {
+		t.Fatalf("operation state = %q, want awaiting_approval", snapshot.State)
+	}
+
+	events, err := manager.SubscribeOperationEvents(context.Background(), engine.SubscribeOperationEventsRequest{
+		OperationID: operation.ID,
+	})
+	if err != nil {
+		t.Fatalf("SubscribeOperationEvents() error = %v", err)
+	}
+	var approvalEvent engine.Event
+	select {
+	case event := <-events:
+		for event.Type != engine.EventApprovalRequested {
+			select {
+			case event = <-events:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for replayed approval request")
+			}
+		}
+		approvalEvent = event
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for approval request")
+	}
+	if approvalEvent.Approval == nil || approvalEvent.Approval.State != engine.ApprovalStatePending {
+		t.Fatalf("approval event = %#v", approvalEvent)
+	}
+	if strings.Contains(approvalEvent.Approval.ArgumentsPreview, "should-be-redacted") {
+		t.Fatalf("approval preview leaked secret value: %s", approvalEvent.Approval.ArgumentsPreview)
+	}
+
+	if err := manager.RespondToApproval(context.Background(), engine.ApprovalResponse{
+		ApprovalID: approvalEvent.Approval.ID,
+		OperationID: operation.ID,
+		Decision: engine.ApprovalDecisionApprove,
+	}); err != nil {
+		t.Fatalf("RespondToApproval() error = %v", err)
+	}
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				t.Fatal("operation event stream closed before terminal state")
+			}
+			if event.Type == engine.EventOperationCompleted &&
+				event.Operation != nil && event.Operation.State == engine.OperationStateSucceeded {
+				return
+			}
+		case <-deadline:
+			snapshot, getErr := manager.GetOperation(context.Background(), engine.GetOperationRequest{OperationID: operation.ID})
+			t.Fatalf("timed out awaiting operation completion; snapshot=%#v err=%v", snapshot, getErr)
+		}
 	}
 }
