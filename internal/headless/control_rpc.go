@@ -243,6 +243,12 @@ func (d *controlDispatcher) serve(incoming <-chan controlInbound) (runErr error)
 }
 
 func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchResult, *controlFailure) {
+	requestCtx, cancel := context.WithTimeout(d.ctx, maxControlRequestDuration)
+	defer cancel()
+	return d.dispatchWithContext(requestCtx, request)
+}
+
+func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request protocol.Request) (controlDispatchResult, *controlFailure) {
 	fail := func(code, message string, retryable bool) (controlDispatchResult, *controlFailure) {
 		return controlDispatchResult{}, &controlFailure{code: code, message: message, retryable: retryable}
 	}
@@ -255,14 +261,14 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if !empty() {
 			return fail("invalid_argument", "health.get does not accept parameters", false)
 		}
-		value, err := d.service.Health(d.ctx)
+		value, err := d.service.Health(ctx)
 		return engineDispatchResult(value, err)
 
 	case "sessions.list":
 		if !empty() {
 			return fail("invalid_argument", "sessions.list requires an empty object", false)
 		}
-		value, err := d.service.ListSessions(d.ctx)
+		value, err := d.service.ListSessions(ctx)
 		return engineDispatchResult(value, err)
 
 	case "sessions.create":
@@ -272,7 +278,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "sessions.create parameters are invalid", false)
 		}
-		value, err := d.service.CreateSession(d.ctx, engine.CreateSessionRequest{Model: params.Model})
+		value, err := d.service.CreateSession(ctx, engine.CreateSessionRequest{Model: params.Model})
 		return engineDispatchResult(value, err)
 
 	case "sessions.resume":
@@ -280,7 +286,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "sessions.resume parameters are invalid", false)
 		}
-		value, err := d.service.ResumeSession(d.ctx, params)
+		value, err := d.service.ResumeSession(ctx, params)
 		return engineDispatchResult(value, err)
 
 	case "sessions.close":
@@ -288,7 +294,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "sessions.close parameters are invalid", false)
 		}
-		if err := d.service.CloseSession(d.ctx, params); err != nil {
+		if err := d.service.CloseSession(ctx, params); err != nil {
 			return engineDispatchResult(nil, err)
 		}
 		return controlDispatchResult{value: nil}, nil
@@ -298,7 +304,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "sessions.recovery.get parameters are invalid", false)
 		}
-		value, err := d.service.GetSessionRecoverySnapshot(d.ctx, params)
+		value, err := d.service.GetSessionRecoverySnapshot(ctx, params)
 		return engineDispatchResult(value, err)
 
 	case "operations.submit":
@@ -306,7 +312,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "operations.submit parameters are invalid", false)
 		}
-		value, err := d.service.SubmitOperation(d.ctx, params)
+		value, err := d.service.SubmitOperation(ctx, params)
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
@@ -317,7 +323,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "operations.get parameters are invalid", false)
 		}
-		value, err := d.service.GetOperation(d.ctx, params)
+		value, err := d.service.GetOperation(ctx, params)
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
@@ -328,7 +334,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "operations.cancel parameters are invalid", false)
 		}
-		value, err := d.service.CancelOperation(d.ctx, params)
+		value, err := d.service.CancelOperation(ctx, params)
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
@@ -339,7 +345,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "operations.reconcile parameters are invalid", false)
 		}
-		value, err := d.service.ReconcileOperation(d.ctx, params)
+		value, err := d.service.ReconcileOperation(ctx, params)
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
@@ -350,7 +356,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "approvals.list_pending parameters are invalid", false)
 		}
-		value, err := d.service.ListPendingApprovals(d.ctx, params)
+		value, err := d.service.ListPendingApprovals(ctx, params)
 		return engineDispatchResult(value, err)
 
 	case "approvals.respond":
@@ -358,7 +364,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "approvals.respond parameters are invalid", false)
 		}
-		if err := d.service.RespondToApproval(d.ctx, params); err != nil {
+		if err := d.service.RespondToApproval(ctx, params); err != nil {
 			return engineDispatchResult(nil, err)
 		}
 		return controlDispatchResult{value: nil}, nil
@@ -565,9 +571,9 @@ type wireOperation struct {
 	Kind           engine.OperationKind         `json:"kind"`
 	State          engine.OperationState        `json:"state"`
 	SubmittedAt    time.Time                    `json:"submitted_at"`
-	StartedAt      time.Time                    `json:"started_at,omitempty"`
+	StartedAt      *time.Time                   `json:"started_at,omitempty"`
 	UpdatedAt      time.Time                    `json:"updated_at"`
-	FinishedAt     time.Time                    `json:"finished_at,omitempty"`
+	FinishedAt     *time.Time                   `json:"finished_at,omitempty"`
 	Result         *wireOperationResult         `json:"result,omitempty"`
 	Failure        *wireServiceError            `json:"failure,omitempty"`
 	Reconciliation *wireOperationReconciliation `json:"reconciliation,omitempty"`
@@ -591,13 +597,21 @@ type wireOperationReconciliation struct {
 	ReconciledAt       time.Time            `json:"reconciled_at"`
 }
 
+func optionalOperationTime(value time.Time) *time.Time {
+	if value.IsZero() {
+		return nil
+	}
+	copy := value
+	return &copy
+}
+
 func toWireOperation(operation engine.Operation) wireOperation {
 	value := wireOperation{
 		EventCursor: operation.EventCursor,
 		ID:          operation.ID, SessionID: operation.SessionID, Kind: operation.Kind,
 		State: operation.State, SubmittedAt: operation.SubmittedAt,
-		StartedAt: operation.StartedAt, UpdatedAt: operation.UpdatedAt,
-		FinishedAt: operation.FinishedAt,
+		StartedAt: optionalOperationTime(operation.StartedAt), UpdatedAt: operation.UpdatedAt,
+		FinishedAt: optionalOperationTime(operation.FinishedAt),
 	}
 	if operation.Result != nil {
 		value.Result = &wireOperationResult{
