@@ -15,12 +15,12 @@ func seedPlanningRecommendations(t *testing.T, store *session.Store, sessionID s
 		t.Fatal(err)
 	}
 	recommendation, err := store.ProposeRecommendation(sessionID, session.PlanningRecommendation{
-		Topic: "architecture",
-		Title: "Keep planning in the engine",
-		Proposal: "Expose durable planning through typed EngineService methods",
-		Rationale: "The Go engine must remain authoritative for decisions and plan state",
-		Alternatives: []string{"Write plan files from the renderer"},
-		Impact: []string{"One source of truth", "Recoverable decisions"},
+		Topic:         "architecture",
+		Title:         "Keep planning in the engine",
+		Proposal:      "Expose durable planning through typed EngineService methods",
+		Rationale:     "The Go engine must remain authoritative for decisions and plan state",
+		Alternatives:  []string{"Write plan files from the renderer"},
+		Impact:        []string{"One source of truth", "Recoverable decisions"},
 		AffectedAreas: []string{"engine", "desktop"},
 	})
 	if err != nil {
@@ -39,7 +39,7 @@ func seedPlanAwaitingApproval(t *testing.T, store *session.Store, sessionID stri
 		t.Fatal(err)
 	}
 	plan, err := store.CreatePlan(sessionID, session.Plan{
-		Title: "Desktop planning integration",
+		Title:     "Desktop planning integration",
 		Objective: "Expose durable plan state to the desktop",
 		Tasks: []session.PlanTask{
 			{ID: "task-001", Title: "Add the service contract"},
@@ -82,10 +82,10 @@ func TestEngineServicePersistsRecommendationAndFinalPlanDecisions(t *testing.T) 
 	recommendation := seedPlanningRecommendations(t, store, runtime.SessionID)
 
 	snapshot, err := service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
-		SessionID: runtime.SessionID,
+		SessionID:        runtime.SessionID,
 		RecommendationID: recommendation.ID,
-		Action: engine.PlanningDecisionSuggestChanges,
-		Feedback: "Keep the typed contract independent from session storage types",
+		Action:           engine.PlanningDecisionSuggestChanges,
+		Feedback:         "Keep the typed contract independent from session storage types",
 	})
 	if err != nil {
 		t.Fatalf("request recommendation changes: %v", err)
@@ -96,10 +96,10 @@ func TestEngineServicePersistsRecommendationAndFinalPlanDecisions(t *testing.T) 
 	}
 
 	replacement, err := store.ProposeRecommendation(runtime.SessionID, session.PlanningRecommendation{
-		Topic: "architecture",
-		Title: "Use engine-owned DTOs",
-		Proposal: "Map durable store records to transport-neutral engine DTOs",
-		Rationale: "This avoids leaking store implementation types across the service boundary",
+		Topic:      "architecture",
+		Title:      "Use engine-owned DTOs",
+		Proposal:   "Map durable store records to transport-neutral engine DTOs",
+		Rationale:  "This avoids leaking store implementation types across the service boundary",
 		ReplacesID: recommendation.ID,
 	})
 	if err != nil {
@@ -120,9 +120,9 @@ func TestEngineServicePersistsRecommendationAndFinalPlanDecisions(t *testing.T) 
 		t.Fatalf("finalize recommendations: %v", err)
 	}
 	plan, err := store.CreatePlan(runtime.SessionID, session.Plan{
-		Title: "Planning API",
+		Title:     "Planning API",
 		Objective: "Expose durable planning decisions",
-		Tasks: []session.PlanTask{{ID: "task-001", Title: "Implement service methods"}},
+		Tasks:     []session.PlanTask{{ID: "task-001", Title: "Implement service methods"}},
 	})
 	if err != nil {
 		t.Fatalf("create plan awaiting approval: %v", err)
@@ -155,10 +155,10 @@ func TestEngineServiceAmendsPlansAndControlsPlanStatus(t *testing.T) {
 	snapshot, err := service.AmendPlan(context.Background(), engine.AmendPlanRequest{
 		SessionID: runtime.SessionID,
 		Input: engine.PlanAmendmentInput{
-			Reason: "Clarify the implementation sequence",
-			Summary: "Refine the service and protocol tasks",
+			Reason:      "Clarify the implementation sequence",
+			Summary:     "Refine the service and protocol tasks",
 			UpdateTasks: []engine.PlanTaskAmendment{{TaskID: "task-001", Title: &newTitle}},
-			AddTasks: []engine.PlanTask{{Title: "Add dispatcher contract tests"}},
+			AddTasks:    []engine.PlanTask{{Title: "Add dispatcher contract tests"}},
 		},
 	})
 	if err != nil {
@@ -205,7 +205,7 @@ func TestEngineServiceRejectsPlanMutationDuringActiveOperation(t *testing.T) {
 
 	_, amendErr := service.AmendPlan(context.Background(), engine.AmendPlanRequest{
 		SessionID: runtime.SessionID,
-		Input: engine.PlanAmendmentInput{Reason: "Change scope", Summary: "Add a task", AddTasks: []engine.PlanTask{{Title: "New task"}}},
+		Input:     engine.PlanAmendmentInput{Reason: "Change scope", Summary: "Add a task", AddTasks: []engine.PlanTask{{Title: "New task"}}},
 	})
 	if !engine.IsCode(amendErr, engine.CodeConflict) {
 		t.Fatalf("AmendPlan() error = %v, want conflict", amendErr)
