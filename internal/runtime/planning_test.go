@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -392,5 +393,63 @@ func TestEngineServiceConcurrentPlanningDecisionsUseRevisionGuards(t *testing.T)
 	}
 	if len(finalWorkflow.Decisions) != 1 || finalWorkflow.Revision != workflow.Revision+1 {
 		t.Fatalf("concurrent decisions produced workflow revision=%d decisions=%d", finalWorkflow.Revision, len(finalWorkflow.Decisions))
+	}
+}
+
+func TestEngineServiceConcurrentPlanningSnapshotReadsAndDecision(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, false, nil)
+	recommendation := seedPlanningRecommendations(t, store, runtime.SessionID)
+	workflow, err := store.LoadPlanningWorkflow(runtime.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const readers = 24
+	start := make(chan struct{})
+	results := make(chan error, readers+1)
+	var workers sync.WaitGroup
+	for range readers {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-start
+			snapshot, err := service.GetPlanningSnapshot(context.Background(), engine.GetPlanningSnapshotRequest{
+				SessionID: runtime.SessionID,
+			})
+			if err != nil {
+				results <- err
+				return
+			}
+			if snapshot.SessionID != runtime.SessionID || snapshot.Workflow == nil || snapshot.Plan != nil {
+				results <- fmt.Errorf("unexpected concurrent planning snapshot: %#v", snapshot)
+				return
+			}
+			if snapshot.Workflow.Revision != workflow.Revision && snapshot.Workflow.Revision != workflow.Revision+1 {
+				results <- fmt.Errorf("snapshot workflow revision = %d, want %d or %d",
+					snapshot.Workflow.Revision, workflow.Revision, workflow.Revision+1)
+				return
+			}
+			results <- nil
+		}()
+	}
+
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		<-start
+		_, err := service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
+			SessionID: runtime.SessionID, RecommendationID: recommendation.ID,
+			ExpectedWorkflowRevision: workflow.Revision, Action: engine.PlanningDecisionAccept,
+		})
+		results <- err
+	}()
+
+	close(start)
+	workers.Wait()
+	close(results)
+	for err := range results {
+		if err != nil {
+			t.Errorf("concurrent planning read or decision: %v", err)
+		}
 	}
 }
