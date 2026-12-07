@@ -142,6 +142,12 @@ type GetOperationRequest struct {
 	OperationID string
 }
 
+// ListPendingApprovalsRequest identifies the operation whose unresolved
+// approval requests should be returned after host reconnect or event loss.
+type ListPendingApprovalsRequest struct {
+	OperationID string
+}
+
 // CancelOperationRequest identifies an operation to cancel.
 type CancelOperationRequest struct {
 	OperationID string
