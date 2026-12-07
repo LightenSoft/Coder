@@ -2,7 +2,7 @@ BINARY ?= coder
 ENGINE_BINARY ?= coder-engine
 VERSION ?= dev
 
-.PHONY: all build build-cli build-engine test test-race lint fmt clean install install-cli install-engine tidy
+.PHONY: all build build-cli build-engine build-engine-sidecar build-engine-sidecar-matrix test test-race lint fmt clean install install-cli install-engine tidy
 all: test build
 
 build: build-cli build-engine
@@ -14,6 +14,22 @@ build-cli:
 build-engine:
 	mkdir -p bin
 	go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o bin/$(ENGINE_BINARY) ./cmd/coder-engine
+
+# Build an externalBin-compatible sidecar for one explicit supported target.
+# Example: make build-engine-sidecar GOOS=darwin GOARCH=arm64 SIDECAR_TARGET_TRIPLE=aarch64-apple-darwin
+SIDECAR_DIR ?= ../Coder-IDE/desktop/src-tauri/binaries
+SIDECAR_EXT = $(if $(filter windows,$(GOOS)),.exe,)
+
+build-engine-sidecar:
+	@test -n "$(GOOS)" -a -n "$(GOARCH)" -a -n "$(SIDECAR_TARGET_TRIPLE)" || (echo "GOOS, GOARCH and SIDECAR_TARGET_TRIPLE are required" >&2; exit 2)
+	mkdir -p "$(SIDECAR_DIR)"
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o "$(SIDECAR_DIR)/$(ENGINE_BINARY)-$(SIDECAR_TARGET_TRIPLE)$(SIDECAR_EXT)" ./cmd/coder-engine
+
+# Reproducibly cross-build the three initially declared desktop sidecars.
+build-engine-sidecar-matrix:
+	$(MAKE) build-engine-sidecar GOOS=darwin GOARCH=arm64 SIDECAR_TARGET_TRIPLE=aarch64-apple-darwin SIDECAR_DIR="$(SIDECAR_DIR)"
+	$(MAKE) build-engine-sidecar GOOS=windows GOARCH=amd64 SIDECAR_TARGET_TRIPLE=x86_64-pc-windows-msvc SIDECAR_DIR="$(SIDECAR_DIR)"
+	$(MAKE) build-engine-sidecar GOOS=linux GOARCH=amd64 SIDECAR_TARGET_TRIPLE=x86_64-unknown-linux-gnu SIDECAR_DIR="$(SIDECAR_DIR)"
 
 test:
 	go test ./...
