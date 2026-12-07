@@ -1,0 +1,618 @@
+package runtime
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	activityevents "github.com/ubpat16/coder/internal/activity"
+	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/session"
+)
+
+// engineService combines the durable session store and operation manager into
+// the transport-neutral contract consumed by desktop and terminal hosts.
+type engineService struct {
+	runtime *Runtime
+
+	mu                sync.RWMutex
+	sessionMu         sync.Mutex
+	state             engine.ServiceState
+	startedAt         time.Time
+	recoveryBySession map[string]engine.SessionRecovery
+
+	closeOnce sync.Once
+	closeDone chan struct{}
+	closeErr  error
+}
+
+var _ engine.EngineService = (*engineService)(nil)
+
+func newEngineService(runtime *Runtime) *engineService {
+	service := &engineService{
+		runtime:           runtime,
+		state:             engine.ServiceStateReady,
+		startedAt:         time.Now().UTC(),
+		recoveryBySession: make(map[string]engine.SessionRecovery),
+		closeDone:         make(chan struct{}),
+	}
+	// A session created during this process has no pre-existing execution
+	// frontier to recover. A session discovered at startup remains unknown until
+	// the host explicitly resumes it.
+	if runtime != nil && runtime.SessionID != "" && !runtime.HasActiveSession {
+		service.recoveryBySession[runtime.SessionID] = engine.SessionRecovery{
+			State:       engine.RecoveryStateClean,
+			RecoveredAt: service.startedAt,
+		}
+	}
+	return service
+}
+
+// Start is idempotent because Runtime.New performs all required initialization.
+func (s *engineService) Start(ctx context.Context) error {
+	if err := requestContextError(ctx); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	state := s.state
+	s.mu.RUnlock()
+	if state == engine.ServiceStateReady {
+		return nil
+	}
+	return engine.NewServiceError(engine.CodeUnavailable, "engine service is not available", true, nil)
+}
+
+func (s *engineService) Health(ctx context.Context) (engine.HealthSnapshot, error) {
+	if err := requestContextError(ctx); err != nil {
+		return engine.HealthSnapshot{}, err
+	}
+	s.mu.RLock()
+	state, startedAt := s.state, s.startedAt
+	s.mu.RUnlock()
+
+	snapshot := engine.HealthSnapshot{State: state, StartedAt: startedAt}
+	if s.runtime != nil {
+		snapshot.Version = s.runtime.Version
+		if s.runtime.Workspace != nil {
+			snapshot.Workspace = s.runtime.Workspace.Root
+		}
+		if s.runtime.Operations != nil {
+			snapshot.ActiveOperationCount = s.runtime.Operations.ActiveOperationCount()
+		}
+	}
+	return snapshot, nil
+}
+
+func (s *engineService) ListSessions(ctx context.Context) ([]engine.Session, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return nil, err
+	}
+	summaries, err := s.runtime.Sessions.List()
+	if err != nil {
+		return nil, engine.NewServiceError(engine.CodeUnavailable, "could not list workspace sessions", true, err)
+	}
+	sessions := make([]engine.Session, 0, len(summaries))
+	for _, summary := range summaries {
+		if err := requestContextError(ctx); err != nil {
+			return nil, err
+		}
+		value, err := s.sessionFromSummary(ctx, summary)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, value)
+	}
+	return sessions, nil
+}
+
+func (s *engineService) GetSessionRecoverySnapshot(
+	ctx context.Context,
+	request engine.GetSessionRecoverySnapshotRequest,
+) (engine.SessionRecoverySnapshot, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.SessionRecoverySnapshot{}, err
+	}
+	if err := validateLogicalSessionID(request.SessionID); err != nil {
+		return engine.SessionRecoverySnapshot{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+	summary, err := s.findSession(request.SessionID)
+	if err != nil {
+		return engine.SessionRecoverySnapshot{}, err
+	}
+	value, err := s.sessionFromSummary(ctx, summary)
+	if err != nil {
+		return engine.SessionRecoverySnapshot{}, err
+	}
+	return engine.SessionRecoverySnapshot{
+		Session:  value,
+		Recovery: s.recoveryForSession(value.ID, value.LastOperation),
+	}, nil
+}
+
+func (s *engineService) CreateSession(
+	ctx context.Context,
+	request engine.CreateSessionRequest,
+) (engine.Session, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Session{}, err
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Session{}, err
+	}
+
+	model := strings.TrimSpace(request.Model)
+	if model == "" {
+		model = strings.TrimSpace(s.runtime.Config.Model.Provider + "/" + s.runtime.Config.Model.Model)
+	}
+	if model == "" {
+		return engine.Session{}, engine.NewServiceError(engine.CodeFailedPrecondition, "no default model is configured", false, nil)
+	}
+	id, err := s.runtime.Sessions.New(model)
+	if err != nil {
+		return engine.Session{}, engine.NewServiceError(engine.CodeUnavailable, "could not create session", true, err)
+	}
+	now := time.Now().UTC()
+	s.setRecovery(id, engine.SessionRecovery{State: engine.RecoveryStateClean, RecoveredAt: now})
+	s.runtime.SessionID = id
+	s.runtime.HasActiveSession = true
+	summary, err := s.findSession(id)
+	if err != nil {
+		return engine.Session{}, err
+	}
+	return s.sessionFromSummary(ctx, summary)
+}
+
+func (s *engineService) ResumeSession(
+	ctx context.Context,
+	request engine.ResumeSessionRequest,
+) (engine.ResumeSessionResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.ResumeSessionResult{}, err
+	}
+	if err := validateLogicalSessionID(request.SessionID); err != nil {
+		return engine.ResumeSessionResult{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return engine.ResumeSessionResult{}, err
+	}
+	if _, err := s.findSession(request.SessionID); err != nil {
+		return engine.ResumeSessionResult{}, err
+	}
+
+	recovery := engine.SessionRecovery{State: engine.RecoveryStateUnknown}
+	latest, err := s.runtime.Operations.LatestOperationForSession(ctx, request.SessionID)
+	if err != nil {
+		return engine.ResumeSessionResult{}, err
+	}
+	reconciledOperation := false
+	if latest != nil {
+		switch latest.State {
+		case engine.OperationStateQueued, engine.OperationStateRunning,
+			engine.OperationStateAwaitingApproval, engine.OperationStateCancelling:
+			return engine.ResumeSessionResult{}, engine.NewServiceError(
+				engine.CodeConflict,
+				"session still has an operation running in this engine process",
+				false,
+				nil,
+			)
+		case engine.OperationStateNeedsReconciliation:
+			if latest.Reconciliation != nil && latest.Reconciliation.State == engine.RecoveryStateNeedsAttention {
+				recovery = recoveryFromOperation(latest)
+				reconciledOperation = true
+			} else {
+				reconciled, reconcileErr := s.runtime.Operations.ReconcileOperation(ctx, engine.ReconcileOperationRequest{OperationID: latest.ID})
+				if reconcileErr != nil {
+					return engine.ResumeSessionResult{}, reconcileErr
+				}
+				latest = &reconciled
+				recovery = recoveryFromOperation(latest)
+				reconciledOperation = true
+			}
+		case engine.OperationStateInterrupted:
+			if latest.Reconciliation != nil {
+				recovery = recoveryFromOperation(latest)
+				reconciledOperation = true
+			}
+		}
+	}
+
+	if !reconciledOperation {
+		recovery = s.recoverSession(ctx, request.SessionID)
+	}
+	if err := requestContextError(ctx); err != nil {
+		return engine.ResumeSessionResult{}, err
+	}
+	transcript, err := s.runtime.Sessions.LoadTranscript(request.SessionID)
+	if err != nil {
+		return engine.ResumeSessionResult{}, mapSessionStoreError("could not load session transcript", err)
+	}
+	if err := s.runtime.Sessions.MarkActive(request.SessionID); err != nil {
+		return engine.ResumeSessionResult{}, mapSessionStoreError("could not activate session", err)
+	}
+	s.setRecovery(request.SessionID, recovery)
+	s.runtime.SessionID = request.SessionID
+	s.runtime.HasActiveSession = true
+	entries := make([]engine.TranscriptEntry, 0, len(transcript.Records))
+	for _, record := range transcript.Records {
+		var role engine.TranscriptRole
+		switch record.Type {
+		case "user":
+			role = engine.TranscriptRoleUser
+		case "assistant":
+			role = engine.TranscriptRoleAssistant
+		default:
+			continue
+		}
+		entries = append(entries, engine.TranscriptEntry{
+			Role:      role,
+			Content:   record.Content,
+			CreatedAt: record.CreatedAt,
+		})
+	}
+	updatedSummary, err := s.findSession(request.SessionID)
+	if err != nil {
+		return engine.ResumeSessionResult{}, err
+	}
+	value, err := s.sessionFromSummary(ctx, updatedSummary)
+	if err != nil {
+		return engine.ResumeSessionResult{}, err
+	}
+	return engine.ResumeSessionResult{Session: value, Transcript: entries, Recovery: cloneSessionRecovery(recovery)}, nil
+}
+
+func (s *engineService) CloseSession(ctx context.Context, request engine.CloseSessionRequest) error {
+	if err := s.requireReady(ctx); err != nil {
+		return err
+	}
+	if err := validateLogicalSessionID(request.SessionID); err != nil {
+		return engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return err
+	}
+	if _, err := s.findSession(request.SessionID); err != nil {
+		return err
+	}
+	active, err := s.runtime.Operations.HasActiveOperation(ctx, request.SessionID)
+	if err != nil {
+		return err
+	}
+	if active {
+		return engine.NewServiceError(engine.CodeConflict, "session has an unresolved operation and cannot be closed", false, nil)
+	}
+
+	conversationID, err := s.runtime.Sessions.LoadConversationID(request.SessionID)
+	if err != nil {
+		return mapSessionStoreError("could not load session conversation", err)
+	}
+	if err := s.runtime.agentProvider.CloseSession(ctx, conversationID); err != nil {
+		return engine.NewServiceError(engine.CodeUnavailable, "could not release the active conversation", true, err)
+	}
+	if err := s.runtime.Sessions.MarkInactive(request.SessionID); err != nil {
+		return mapSessionStoreError("could not close session", err)
+	}
+	if s.runtime.SessionID == request.SessionID {
+		s.runtime.HasActiveSession = false
+	}
+	return nil
+}
+
+func (s *engineService) SubmitOperation(
+	ctx context.Context,
+	request engine.SubmitOperationRequest,
+) (engine.Operation, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Operation{}, err
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Operation{}, err
+	}
+	if err := validateLogicalSessionID(request.SessionID); err != nil {
+		return engine.Operation{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+	summary, err := s.findSession(request.SessionID)
+	if err != nil {
+		return engine.Operation{}, err
+	}
+	if existing, found, lookupErr := s.runtime.Operations.FindIdempotentOperation(ctx, request); lookupErr != nil {
+		return engine.Operation{}, lookupErr
+	} else if found {
+		return existing, nil
+	}
+	if !summary.Active {
+		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "session must be resumed before submitting a prompt", false, nil)
+	}
+	latest, err := s.runtime.Operations.LatestOperationForSession(ctx, request.SessionID)
+	if err != nil {
+		return engine.Operation{}, err
+	}
+	recovery := s.recoveryForSession(request.SessionID, sessionOperationSnapshot(latest))
+	if recovery.State != engine.RecoveryStateClean && recovery.State != engine.RecoveryStateRecovered {
+		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "session recovery must be completed before submitting a prompt", false, nil)
+	}
+	return s.runtime.Operations.SubmitOperation(ctx, request)
+}
+
+func (s *engineService) GetOperation(ctx context.Context, request engine.GetOperationRequest) (engine.Operation, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Operation{}, err
+	}
+	return s.runtime.Operations.GetOperation(ctx, request)
+}
+
+func (s *engineService) ListPendingApprovals(ctx context.Context, request engine.ListPendingApprovalsRequest) ([]engine.Approval, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return nil, err
+	}
+	return s.runtime.Operations.ListPendingApprovals(ctx, request)
+}
+
+func (s *engineService) CancelOperation(ctx context.Context, request engine.CancelOperationRequest) (engine.Operation, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Operation{}, err
+	}
+	return s.runtime.Operations.CancelOperation(ctx, request)
+}
+
+func (s *engineService) ReconcileOperation(ctx context.Context, request engine.ReconcileOperationRequest) (engine.Operation, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Operation{}, err
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Operation{}, err
+	}
+	operation, err := s.runtime.Operations.ReconcileOperation(ctx, request)
+	if err != nil {
+		return engine.Operation{}, err
+	}
+	if operation.Reconciliation != nil {
+		s.setRecovery(operation.SessionID, recoveryFromOperation(&operation))
+	}
+	return operation, nil
+}
+
+func (s *engineService) SubscribeOperationEvents(
+	ctx context.Context,
+	request engine.SubscribeOperationEventsRequest,
+) (<-chan engine.Event, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return nil, err
+	}
+	return s.runtime.Operations.SubscribeOperationEvents(ctx, request)
+}
+
+func (s *engineService) RespondToApproval(ctx context.Context, request engine.ApprovalResponse) error {
+	if err := s.requireReady(ctx); err != nil {
+		return err
+	}
+	return s.runtime.Operations.RespondToApproval(ctx, request)
+}
+
+// Close starts process resource cleanup once and lets the caller bound its wait
+// independently. A timed-out caller does not abandon the cleanup goroutine.
+func (s *engineService) Close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.state = engine.ServiceStateStopping
+		s.mu.Unlock()
+		go func() {
+			s.sessionMu.Lock()
+			if s.runtime != nil {
+				s.runtime.Close(nil)
+			}
+			s.sessionMu.Unlock()
+			s.mu.Lock()
+			s.state = engine.ServiceStateStopped
+			s.mu.Unlock()
+			close(s.closeDone)
+		}()
+	})
+	select {
+	case <-s.closeDone:
+		return s.closeErr
+	case <-ctx.Done():
+		return requestContextError(ctx)
+	}
+}
+
+func (s *engineService) requireReady(ctx context.Context) error {
+	if err := requestContextError(ctx); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	state := s.state
+	s.mu.RUnlock()
+	if state != engine.ServiceStateReady {
+		return engine.NewServiceError(engine.CodeUnavailable, "engine service is not ready", true, nil)
+	}
+	if s.runtime == nil || s.runtime.Sessions == nil || s.runtime.Operations == nil {
+		return engine.NewServiceError(engine.CodeUnavailable, "engine runtime is unavailable", true, nil)
+	}
+	return nil
+}
+
+func (s *engineService) sessionFromSummary(ctx context.Context, summary session.Summary) (engine.Session, error) {
+	if err := validateLogicalSessionID(summary.ID); err != nil {
+		return engine.Session{}, engine.NewServiceError(engine.CodeInternal, "stored session has an invalid identifier", false, err)
+	}
+	value := engine.Session{
+		ID:        summary.ID,
+		Title:     activityevents.FormatText(summary.Title),
+		Workspace: summary.Workspace,
+		Model:     summary.Model,
+		State:     engine.SessionStateInactive,
+		CreatedAt: summary.CreatedAt,
+	}
+	if summary.Active {
+		value.State = engine.SessionStateActive
+	}
+	latest, err := s.runtime.Operations.LatestOperationForSession(ctx, summary.ID)
+	if err != nil {
+		return engine.Session{}, err
+	}
+	value.LastOperation = sessionOperationSnapshot(latest)
+	return value, nil
+}
+
+func (s *engineService) findSession(sessionID string) (session.Summary, error) {
+	summaries, err := s.runtime.Sessions.List()
+	if err != nil {
+		return session.Summary{}, engine.NewServiceError(engine.CodeUnavailable, "could not read workspace sessions", true, err)
+	}
+	for _, summary := range summaries {
+		if summary.ID == sessionID {
+			return summary, nil
+		}
+	}
+	return session.Summary{}, engine.NewServiceError(engine.CodeNotFound, "session was not found", false, os.ErrNotExist)
+}
+
+func (s *engineService) recoverSession(ctx context.Context, sessionID string) engine.SessionRecovery {
+	ctx = session.WithID(ctx, sessionID)
+	conversationID, history, err := conversationForSession(s.runtime.Sessions, sessionID)
+	if err != nil {
+		return engine.SessionRecovery{
+			State:       engine.RecoveryStateNeedsAttention,
+			Warnings:    []string{"The session checkpoint could not be loaded; inspect the session before continuing."},
+			RecoveredAt: time.Now().UTC(),
+		}
+	}
+	_, uncertainTools, err := s.runtime.agentProvider.RecoverSession(ctx, conversationID, history)
+	if err != nil {
+		if ctx.Err() != nil {
+			return engine.SessionRecovery{State: engine.RecoveryStateNeedsAttention, Warnings: []string{"Session recovery was interrupted."}}
+		}
+		return engine.SessionRecovery{
+			State:       engine.RecoveryStateNeedsAttention,
+			Warnings:    []string{"The previous execution checkpoint could not be reconciled; inspect the session before continuing."},
+			RecoveredAt: time.Now().UTC(),
+		}
+	}
+	if len(uncertainTools) > 0 {
+		return engine.SessionRecovery{
+			State:              engine.RecoveryStateRecovered,
+			UncertainToolNames: append([]string(nil), uncertainTools...),
+			Warnings:           []string{"Indeterminate tool outcomes were recorded as unknown; inspect their side effects before assuming success or failure."},
+			RecoveredAt:        time.Now().UTC(),
+		}
+	}
+	return engine.SessionRecovery{State: engine.RecoveryStateClean, RecoveredAt: time.Now().UTC()}
+}
+
+func (s *engineService) recoveryForSession(sessionID string, lastOperation *engine.SessionOperationSnapshot) engine.SessionRecovery {
+	s.mu.RLock()
+	cached, ok := s.recoveryBySession[sessionID]
+	s.mu.RUnlock()
+	if ok {
+		return cloneSessionRecovery(cached)
+	}
+	if lastOperation != nil && lastOperation.Reconciliation != nil {
+		return recoveryFromOperationSnapshot(lastOperation)
+	}
+	return engine.SessionRecovery{State: engine.RecoveryStateUnknown}
+}
+
+func (s *engineService) setRecovery(sessionID string, recovery engine.SessionRecovery) {
+	s.mu.Lock()
+	s.recoveryBySession[sessionID] = cloneSessionRecovery(recovery)
+	s.mu.Unlock()
+}
+
+func sessionOperationSnapshot(operation *engine.Operation) *engine.SessionOperationSnapshot {
+	if operation == nil {
+		return nil
+	}
+	snapshot := &engine.SessionOperationSnapshot{
+		EventCursor: operation.EventCursor,
+		ID:          operation.ID,
+		State:       operation.State,
+		SubmittedAt: operation.SubmittedAt,
+		StartedAt:   operation.StartedAt,
+		UpdatedAt:   operation.UpdatedAt,
+		FinishedAt:  operation.FinishedAt,
+	}
+	if operation.Reconciliation != nil {
+		snapshot.Reconciliation = &engine.OperationReconciliationSnapshot{
+			State:              operation.Reconciliation.State,
+			UncertainToolNames: append([]string(nil), operation.Reconciliation.UncertainToolNames...),
+			Warnings:           append([]string(nil), operation.Reconciliation.Warnings...),
+			ReconciledAt:       operation.Reconciliation.ReconciledAt,
+		}
+	}
+	return snapshot
+}
+
+func recoveryFromOperation(operation *engine.Operation) engine.SessionRecovery {
+	if operation == nil {
+		return engine.SessionRecovery{State: engine.RecoveryStateUnknown}
+	}
+	return recoveryFromOperationSnapshot(sessionOperationSnapshot(operation))
+}
+
+func recoveryFromOperationSnapshot(operation *engine.SessionOperationSnapshot) engine.SessionRecovery {
+	if operation == nil || operation.Reconciliation == nil {
+		return engine.SessionRecovery{State: engine.RecoveryStateUnknown}
+	}
+	return engine.SessionRecovery{
+		State:              operation.Reconciliation.State,
+		UncertainToolNames: append([]string(nil), operation.Reconciliation.UncertainToolNames...),
+		Warnings:           append([]string(nil), operation.Reconciliation.Warnings...),
+		RecoveredAt:        operation.Reconciliation.ReconciledAt,
+	}
+}
+
+func cloneSessionRecovery(recovery engine.SessionRecovery) engine.SessionRecovery {
+	recovery.UncertainToolNames = append([]string(nil), recovery.UncertainToolNames...)
+	recovery.Warnings = append([]string(nil), recovery.Warnings...)
+	return recovery
+}
+
+func validateLogicalSessionID(id string) error {
+	if len(id) != 24 {
+		return errors.New("session ID must contain exactly 24 hexadecimal characters")
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return errors.New("session ID must contain exactly 24 hexadecimal characters")
+	}
+	return nil
+}
+
+func requestContextError(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return engine.NewServiceError(engine.CodeDeadlineExceeded, "request deadline exceeded", true, err)
+		}
+		return engine.NewServiceError(engine.CodeCancelled, "request was cancelled", false, err)
+	}
+	return nil
+}
+
+func mapSessionStoreError(message string, err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return engine.NewServiceError(engine.CodeNotFound, "session was not found", false, err)
+	}
+	return engine.NewServiceError(engine.CodeUnavailable, fmt.Sprintf("%s", message), true, err)
+}

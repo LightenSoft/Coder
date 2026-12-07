@@ -34,6 +34,10 @@ type EngineService interface {
 	// newest first.
 	ListSessions(ctx context.Context) ([]Session, error)
 
+	// GetSessionRecoverySnapshot returns metadata and the last-known operation
+	// state without loading a transcript or provider history.
+	GetSessionRecoverySnapshot(ctx context.Context, request GetSessionRecoverySnapshotRequest) (SessionRecoverySnapshot, error)
+
 	// CreateSession creates and activates a new durable logical session.
 	CreateSession(ctx context.Context, request CreateSessionRequest) (Session, error)
 

@@ -70,6 +70,9 @@ func TestNewConstructsResolvedRuntimeWithoutTerminalHost(t *testing.T) {
 	if runtime.Engine == nil {
 		t.Fatal("runtime engine was not initialized")
 	}
+	if runtime.Service == nil {
+		t.Fatal("runtime engine service was not initialized")
+	}
 	if runtime.Workspace == nil || runtime.Sessions == nil {
 		t.Fatal("runtime workspace and session store must be initialized")
 	}

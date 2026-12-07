@@ -33,12 +33,35 @@ const (
 
 // Session is a transport-neutral summary of a durable workspace session.
 type Session struct {
-	ID        string
-	Title     string
-	Workspace string
-	Model     string
-	State     SessionState
-	CreatedAt time.Time
+	ID            string                    `json:"id"`
+	Title         string                    `json:"title,omitempty"`
+	Workspace     string                    `json:"workspace"`
+	Model         string                    `json:"model,omitempty"`
+	State         SessionState              `json:"state"`
+	CreatedAt     time.Time                 `json:"created_at"`
+	LastOperation *SessionOperationSnapshot `json:"last_operation,omitempty"`
+}
+
+// SessionOperationSnapshot is a compact, safe summary of the last operation
+// associated with a session. It deliberately excludes the prompt, provider
+// history, local error causes, and tool arguments.
+type SessionOperationSnapshot struct {
+	EventCursor    uint64                           `json:"event_cursor"`
+	ID             string                           `json:"id"`
+	State          OperationState                   `json:"state"`
+	SubmittedAt    time.Time                        `json:"submitted_at"`
+	StartedAt      time.Time                        `json:"started_at,omitempty"`
+	UpdatedAt      time.Time                        `json:"updated_at"`
+	FinishedAt     time.Time                        `json:"finished_at,omitempty"`
+	Reconciliation *OperationReconciliationSnapshot `json:"reconciliation,omitempty"`
+}
+
+// SessionRecoverySnapshot is a metadata-only view used to refresh a session
+// after reconnect. Transcript and provider history are returned only by the
+// explicit ResumeSession operation.
+type SessionRecoverySnapshot struct {
+	Session  Session         `json:"session"`
+	Recovery SessionRecovery `json:"recovery"`
 }
 
 // TranscriptRole identifies the author of a visible transcript entry.
@@ -51,9 +74,9 @@ const (
 
 // TranscriptEntry is a user-visible message, not provider protocol history.
 type TranscriptEntry struct {
-	Role      TranscriptRole
-	Content   string
-	CreatedAt time.Time
+	Role      TranscriptRole `json:"role"`
+	Content   string         `json:"content"`
+	CreatedAt time.Time      `json:"created_at"`
 }
 
 // RecoveryState describes the outcome of restoring a session's execution
@@ -61,6 +84,7 @@ type TranscriptEntry struct {
 type RecoveryState string
 
 const (
+	RecoveryStateUnknown        RecoveryState = "unknown"
 	RecoveryStateClean          RecoveryState = "clean"
 	RecoveryStateRecovered      RecoveryState = "recovered"
 	RecoveryStateNeedsAttention RecoveryState = "needs_attention"
@@ -68,22 +92,28 @@ const (
 
 // SessionRecovery reports what happened while restoring a durable session.
 type SessionRecovery struct {
-	State              RecoveryState
-	UncertainToolNames []string
-	Warnings           []string
-	RecoveredAt        time.Time
+	State              RecoveryState `json:"state"`
+	UncertainToolNames []string      `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string      `json:"warnings,omitempty"`
+	RecoveredAt        time.Time     `json:"recovered_at,omitempty"`
 }
 
 // ResumeSessionRequest identifies the durable session to activate.
 type ResumeSessionRequest struct {
-	SessionID string
+	SessionID string `json:"session_id"`
+}
+
+// GetSessionRecoverySnapshotRequest identifies the session whose metadata and
+// last-known operation state should be refreshed after reconnect.
+type GetSessionRecoverySnapshotRequest struct {
+	SessionID string `json:"session_id"`
 }
 
 // ResumeSessionResult contains the restored session and its visible transcript.
 type ResumeSessionResult struct {
-	Session    Session
-	Transcript []TranscriptEntry
-	Recovery   SessionRecovery
+	Session    Session           `json:"session"`
+	Transcript []TranscriptEntry `json:"transcript"`
+	Recovery   SessionRecovery   `json:"recovery"`
 }
 
 // CreateSessionRequest optionally selects the model recorded for the new

@@ -14,26 +14,40 @@ import (
 )
 
 type fakeAgentRuntime struct {
-	stream       *agentic.StreamResult
-	runErr       error
-	uncertain    []string
-	recoverErr   error
-	runCalls     int
-	recoverCalls int
-	beforeRun    func()
+	stream                *agentic.StreamResult
+	runErr                error
+	uncertain             []string
+	recoverErr            error
+	runCalls              int
+	recoverCalls          int
+	runConversationID     string
+	runHistory            []agentic.Message
+	recoverConversationID string
+	recoverHistory        []agentic.Message
+	closedConversationID  string
+	beforeRun             func()
 }
 
-func (f *fakeAgentRuntime) RunStream(context.Context, string, string, []agentic.Message) (*agentic.StreamResult, []string, error) {
+func (f *fakeAgentRuntime) RunStream(_ context.Context, conversationID, _ string, history []agentic.Message) (*agentic.StreamResult, []string, error) {
 	f.runCalls++
+	f.runConversationID = conversationID
+	f.runHistory = append([]agentic.Message(nil), history...)
 	if f.beforeRun != nil {
 		f.beforeRun()
 	}
 	return f.stream, append([]string(nil), f.uncertain...), f.runErr
 }
 
-func (f *fakeAgentRuntime) RecoverSession(context.Context, string, []agentic.Message) ([]agentic.Message, []string, error) {
+func (f *fakeAgentRuntime) RecoverSession(_ context.Context, conversationID string, history []agentic.Message) ([]agentic.Message, []string, error) {
 	f.recoverCalls++
+	f.recoverConversationID = conversationID
+	f.recoverHistory = append([]agentic.Message(nil), history...)
 	return nil, append([]string(nil), f.uncertain...), f.recoverErr
+}
+
+func (f *fakeAgentRuntime) CloseSession(_ context.Context, conversationID string) error {
+	f.closedConversationID = conversationID
+	return nil
 }
 
 func makeAgentStream(events ...agentic.StreamEvent) *agentic.StreamResult {
@@ -45,6 +59,46 @@ func makeAgentStream(events ...agentic.StreamEvent) *agentic.StreamResult {
 	stream := agentic.NewStreamResult(ch)
 	stream.SetSnapshot(agentic.ExecutionSnapshot{Status: agentic.ExecutionCompleted})
 	return stream
+}
+
+func TestAgentOperationExecutorUsesCurrentConversationAndLegacyHistory(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversationID, err := store.ResetConversation(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := []agentic.Message{
+		agentic.NewTextMessage(agentic.RoleUser, "legacy user turn"),
+		agentic.NewTextMessage(agentic.RoleAssistant, "legacy assistant turn"),
+	}
+	historyData, err := agentic.NewHistory(messages...).SaveJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveHistory(sessionID, historyData); err != nil {
+		t.Fatal(err)
+	}
+	agent := &fakeAgentRuntime{stream: makeAgentStream()}
+	executor := agentOperationExecutor{agent: agent, sessions: store}
+	_, err = executor.ExecuteOperation(context.Background(), engine.Operation{SessionID: sessionID}, "next prompt", func(engine.Event) {})
+	if err != nil {
+		t.Fatalf("ExecuteOperation() error = %v", err)
+	}
+	if agent.runConversationID != conversationID {
+		t.Fatalf("RunStream conversation ID = %q, want current generation %q", agent.runConversationID, conversationID)
+	}
+	if len(agent.runHistory) != 2 ||
+		agent.runHistory[0].GetTextContent() != "legacy user turn" ||
+		agent.runHistory[1].GetTextContent() != "legacy assistant turn" {
+		t.Fatalf("legacy history forwarded to execution = %#v", agent.runHistory)
+	}
 }
 
 func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {

@@ -17,6 +17,9 @@ func (*contractFake) Health(context.Context) (HealthSnapshot, error) {
 	return HealthSnapshot{State: ServiceStateReady}, nil
 }
 func (*contractFake) ListSessions(context.Context) ([]Session, error) { return nil, nil }
+func (*contractFake) GetSessionRecoverySnapshot(context.Context, GetSessionRecoverySnapshotRequest) (SessionRecoverySnapshot, error) {
+	return SessionRecoverySnapshot{}, nil
+}
 func (*contractFake) CreateSession(context.Context, CreateSessionRequest) (Session, error) {
 	return Session{}, nil
 }
