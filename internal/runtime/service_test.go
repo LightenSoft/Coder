@@ -451,7 +451,7 @@ func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID stri
 	now := time.Now().UTC()
 	request := engine.SubmitOperationRequest{SessionID: sessionID, IdempotencyKey: "crashed-submit", Prompt: "maybe applied"}
 	idempotencyHash := sha256.Sum256([]byte(request.IdempotencyKey))
-	fingerprint := sha256.Sum256([]byte(request.SessionID + "\\x00" + request.Prompt))
+	fingerprint := sha256.Sum256([]byte(request.SessionID + "\x00" + request.Prompt))
 	record := struct {
 		Version            int            `json:"version"`
 		IdempotencyKeyHash string         `json:"idempotency_key_hash"`
