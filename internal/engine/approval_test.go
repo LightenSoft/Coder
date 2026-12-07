@@ -14,6 +14,7 @@ type approvalTestExecutor struct {
 	pending int
 	calls   []ApprovalResponse
 	err     error
+	approvals []Approval
 }
 
 func newApprovalTestExecutor() *approvalTestExecutor {
@@ -37,6 +38,15 @@ func (e *approvalTestExecutor) PendingApprovalCount(string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.pending
+}
+
+func (e *approvalTestExecutor) ListPendingApprovals(ctx context.Context, _ string) ([]Approval, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]Approval(nil), e.approvals...), nil
 }
 
 func TestOperationManagerBridgesApprovalStateAndResponses(t *testing.T) {
@@ -124,5 +134,42 @@ func TestOperationManagerRejectsInvalidApprovalResponses(t *testing.T) {
 		OperationID: operation.ID, Type: EventApprovalRequested, Approval: approval,
 	}); !IsCode(err, CodePermissionDenied) {
 		t.Fatalf("mismatched approval owner error = %v, want permission_denied", err)
+	}
+}
+
+
+func TestOperationManagerListsPendingApprovalsFromExecutor(t *testing.T) {
+	executor := newApprovalTestExecutor()
+	executor.approvals = []Approval{
+		{ID: "approval-1", OperationID: "operation", State: ApprovalStatePending},
+		{ID: "approval-2", OperationID: "operation", State: ApprovalStatePending},
+	}
+	manager := testManager(t, &memoryOperationJournal{}, executor, OperationManagerOptions{})
+	operation, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "approval-list", Prompt: "wait for approval",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+	select {
+	case <-executor.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("operation executor did not start")
+	}
+
+	approvals, err := manager.ListPendingApprovals(context.Background(), ListPendingApprovalsRequest{
+		OperationID: operation.ID,
+	})
+	if err != nil {
+		t.Fatalf("ListPendingApprovals() error = %v", err)
+	}
+	if len(approvals) != 2 || approvals[0].ID != "approval-1" || approvals[1].ID != "approval-2" {
+		t.Fatalf("pending approvals = %#v", approvals)
+	}
+
+	if _, err := manager.ListPendingApprovals(context.Background(), ListPendingApprovalsRequest{
+		OperationID: "unknown-operation",
+	}); !IsCode(err, CodeNotFound) {
+		t.Fatalf("unknown operation error = %v, want not_found", err)
 	}
 }
