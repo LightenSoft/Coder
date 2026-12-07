@@ -193,6 +193,8 @@ type GetPlanningSnapshotRequest struct {
 	SessionID string `json:"session_id"`
 }
 
+// DecideRecommendationRequest applies a decision only against the workflow revision
+// returned by the planning snapshot the user reviewed.
 type DecideRecommendationRequest struct {
 	SessionID               string                 `json:"session_id"`
 	RecommendationID        string                 `json:"recommendation_id"`
@@ -201,6 +203,8 @@ type DecideRecommendationRequest struct {
 	Feedback                string                 `json:"feedback,omitempty"`
 }
 
+// DecidePlanApprovalRequest applies the final-plan decision only against the
+// exact workflow and plan revisions reviewed by the user.
 type DecidePlanApprovalRequest struct {
 	SessionID                string                 `json:"session_id"`
 	ExpectedWorkflowRevision int                    `json:"expected_workflow_revision"`
@@ -209,12 +213,14 @@ type DecidePlanApprovalRequest struct {
 	Feedback                 string                 `json:"feedback,omitempty"`
 }
 
+// AmendPlanRequest applies an amendment only against the reviewed plan revision.
 type AmendPlanRequest struct {
 	SessionID            string             `json:"session_id"`
 	ExpectedPlanRevision int                `json:"expected_plan_revision"`
 	Input                PlanAmendmentInput `json:"amendment"`
 }
 
+// SetPlanStatusRequest applies a status transition only against the reviewed plan revision.
 type SetPlanStatusRequest struct {
 	SessionID            string     `json:"session_id"`
 	ExpectedPlanRevision int        `json:"expected_plan_revision"`
