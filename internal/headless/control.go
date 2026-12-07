@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/protocol"
@@ -56,11 +55,7 @@ func serveControlProtocol(
 		return errors.New("control protocol requires an engine service")
 	}
 
-	type inbound struct {
-		message protocol.Message
-		err     error
-	}
-	incoming := make(chan inbound, maxControlInFlight)
+	incoming := make(chan controlInbound, maxControlInFlight)
 	if closer, ok := input.(io.Closer); ok {
 		go func() {
 			<-ctx.Done()
@@ -72,7 +67,7 @@ func serveControlProtocol(
 		for {
 			message, err := decoder.Read()
 			select {
-			case incoming <- inbound{message: message, err: err}:
+			case incoming <- controlInbound{message: message, err: err}:
 			case <-ctx.Done():
 				return
 			}
@@ -125,10 +120,7 @@ func serveControlProtocol(
 	return dispatcher.serve(incoming)
 }
 
-func receiveControlMessage(ctx context.Context, incoming <-chan struct {
-	message protocol.Message
-	err     error
-}) (protocol.Message, error) {
+func receiveControlMessage(ctx context.Context, incoming <-chan controlInbound) (protocol.Message, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
