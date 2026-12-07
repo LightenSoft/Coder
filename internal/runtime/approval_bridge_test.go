@@ -53,6 +53,7 @@ func TestMapApprovalEventProducesBoundedRedactedEngineDTO(t *testing.T) {
 		t.Fatalf("approval pending state/timestamp = %#v", event.Approval)
 	}
 	if strings.Contains(event.Approval.ArgumentsPreview, "private-value") ||
+		strings.Contains(event.Approval.ArgumentsPreview, "super-secret") ||
 		!strings.Contains(event.Approval.ArgumentsPreview, "[REDACTED]") {
 		t.Fatalf("approval arguments were not redacted: %s", event.Approval.ArgumentsPreview)
 	}
