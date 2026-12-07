@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -324,6 +325,32 @@ func (b *Broker) Subscribe(operationID string, bufferSize int) (<-chan Event, fu
 		})
 	}
 	return ch, unsubscribe, nil
+}
+
+// PendingRequests returns detached snapshots of the currently pending requests
+// for an operation. Internal reply channels are deliberately omitted.
+func (b *Broker) PendingRequests(operationID string) []Request {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	requests := make([]Request, 0)
+	for _, record := range b.records {
+		if record.request.OperationID != operationID || record.request.State != RequestStatePending {
+			continue
+		}
+		request := record.request
+		request.Reply = nil
+		requests = append(requests, request)
+	}
+	sort.Slice(requests, func(i, j int) bool {
+		if requests[i].RequestedAt.Equal(requests[j].RequestedAt) {
+			return requests[i].ID < requests[j].ID
+		}
+		return requests[i].RequestedAt.Before(requests[j].RequestedAt)
+	})
+	return requests
 }
 
 // PendingCount reports how many approvals still block the specified operation.
