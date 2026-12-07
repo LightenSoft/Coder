@@ -39,6 +39,15 @@ func (s *engineService) DecideRecommendation(
 	if strings.TrimSpace(request.RecommendationID) == "" {
 		return engine.PlanningSnapshot{}, engine.NewServiceError(engine.CodeInvalidArgument, "recommendation_id is required", false, nil)
 	}
+	if err := validateExpectedRevision("expected_workflow_revision", request.ExpectedWorkflowRevision); err != nil {
+		return engine.PlanningSnapshot{}, err
+	}
+	if err := validateExpectedRevision("expected_workflow_revision", request.ExpectedWorkflowRevision); err != nil {
+		return engine.PlanningSnapshot{}, err
+	}
+	if err := validateExpectedRevision("expected_plan_revision", request.ExpectedPlanRevision); err != nil {
+		return engine.PlanningSnapshot{}, err
+	}
 	if err := validatePlanningDecision(request.Action, request.Feedback); err != nil {
 		return engine.PlanningSnapshot{}, err
 	}
@@ -54,11 +63,12 @@ func (s *engineService) DecideRecommendation(
 	if err := requestContextError(ctx); err != nil {
 		return engine.PlanningSnapshot{}, err
 	}
-	_, err := s.runtime.Sessions.DecideRecommendation(
+	_, err := s.runtime.Sessions.DecideRecommendationAtRevision(
 		request.SessionID,
 		request.RecommendationID,
 		session.PlanningDecisionAction(request.Action),
 		request.Feedback,
+		request.ExpectedWorkflowRevision,
 	)
 	if err != nil {
 		return engine.PlanningSnapshot{}, mapPlanningStoreError("recommendation decision could not be saved", err)
@@ -94,10 +104,12 @@ func (s *engineService) DecidePlanApproval(
 	if err := requestContextError(ctx); err != nil {
 		return engine.PlanningSnapshot{}, err
 	}
-	if _, _, err := s.runtime.Sessions.DecidePlanApproval(
+	if _, _, err := s.runtime.Sessions.DecidePlanApprovalAtRevision(
 		request.SessionID,
 		session.PlanningDecisionAction(request.Action),
 		request.Feedback,
+		request.ExpectedWorkflowRevision,
+		request.ExpectedPlanRevision,
 	); err != nil {
 		return engine.PlanningSnapshot{}, mapPlanningStoreError("final plan decision could not be saved", err)
 	}
@@ -116,6 +128,9 @@ func (s *engineService) AmendPlan(
 	}
 	if err := validateLogicalSessionID(request.SessionID); err != nil {
 		return engine.PlanningSnapshot{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+	if err := validateExpectedRevision("expected_plan_revision", request.ExpectedPlanRevision); err != nil {
+		return engine.PlanningSnapshot{}, err
 	}
 	if err := requestContextError(ctx); err != nil {
 		return engine.PlanningSnapshot{}, err
@@ -136,7 +151,7 @@ func (s *engineService) AmendPlan(
 		return engine.PlanningSnapshot{}, err
 	}
 	input := toSessionPlanAmendmentInput(request.Input)
-	if _, err := s.runtime.Sessions.AmendPlan(request.SessionID, input); err != nil {
+	if _, err := s.runtime.Sessions.AmendPlanAtRevision(request.SessionID, request.ExpectedPlanRevision, input); err != nil {
 		return engine.PlanningSnapshot{}, mapPlanningStoreError("plan amendment could not be saved", err)
 	}
 	if err := requestContextError(ctx); err != nil {
@@ -154,6 +169,9 @@ func (s *engineService) SetPlanStatus(
 	}
 	if err := validateLogicalSessionID(request.SessionID); err != nil {
 		return engine.PlanningSnapshot{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+	if err := validateExpectedRevision("expected_plan_revision", request.ExpectedPlanRevision); err != nil {
+		return engine.PlanningSnapshot{}, err
 	}
 	if request.Status != engine.PlanStatusActive &&
 		request.Status != engine.PlanStatusPaused &&
@@ -175,7 +193,7 @@ func (s *engineService) SetPlanStatus(
 	if err := requestContextError(ctx); err != nil {
 		return engine.PlanningSnapshot{}, err
 	}
-	if _, err := s.runtime.Sessions.SetPlanStatus(request.SessionID, session.PlanStatus(request.Status)); err != nil {
+	if _, err := s.runtime.Sessions.SetPlanStatusAtRevision(request.SessionID, session.PlanStatus(request.Status), request.ExpectedPlanRevision); err != nil {
 		return engine.PlanningSnapshot{}, mapPlanningStoreError("plan status could not be changed", err)
 	}
 	if err := requestContextError(ctx); err != nil {
@@ -220,6 +238,13 @@ func (s *engineService) requireNoActiveOperation(ctx context.Context, sessionID,
 	return nil
 }
 
+func validateExpectedRevision(name string, revision int) error {
+	if revision <= 0 {
+		return engine.NewServiceError(engine.CodeInvalidArgument, name+" must be a positive revision", false, nil)
+	}
+	return nil
+}
+
 func validatePlanningDecision(action engine.PlanningDecisionAction, feedback string) error {
 	switch action {
 	case engine.PlanningDecisionAccept, engine.PlanningDecisionReject, engine.PlanningDecisionSuggestChanges:
@@ -234,6 +259,8 @@ func validatePlanningDecision(action engine.PlanningDecisionAction, feedback str
 
 func mapPlanningStoreError(message string, err error) error {
 	switch {
+	case errors.Is(err, session.ErrStaleRevision):
+		return engine.NewServiceError(engine.CodeConflict, "planning state changed; refresh the snapshot and retry", false, nil)
 	case errors.Is(err, session.ErrPlanningNotFound), errors.Is(err, session.ErrPlanNotFound), errors.Is(err, os.ErrNotExist):
 		return engine.NewServiceError(engine.CodeNotFound, "planning data was not found", false, err)
 	case errors.Is(err, os.ErrPermission):
