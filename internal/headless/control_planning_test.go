@@ -105,10 +105,10 @@ func TestControlDispatcherDispatchesTypedPlanningRPCs(t *testing.T) {
 		params string
 	}{
 		{"planning.get", `{"session_id":"` + sessionID + `"}`},
-		{"planning.recommendation.decide", `{"session_id":"` + sessionID + `","recommendation_id":"rec-1","action":"suggest_changes","feedback":"Clarify the ownership boundary"}`},
-		{"planning.plan.decide", `{"session_id":"` + sessionID + `","action":"accept"}`},
-		{"planning.plan.amend", `{"session_id":"` + sessionID + `","amendment":{"reason":"scope update","summary":"add missing tests","add_tasks":[{"title":"Add tests"}]}}`},
-		{"planning.plan.status.set", `{"session_id":"` + sessionID + `","status":"paused"}`},
+		{"planning.recommendation.decide", `{"session_id":"` + sessionID + `","recommendation_id":"rec-1","expected_workflow_revision":4,"action":"suggest_changes","feedback":"Clarify the ownership boundary"}`},
+		{"planning.plan.decide", `{"session_id":"` + sessionID + `","expected_workflow_revision":4,"expected_plan_revision":3,"action":"accept"}`},
+		{"planning.plan.amend", `{"session_id":"` + sessionID + `","expected_plan_revision":3,"amendment":{"reason":"scope update","summary":"add missing tests","add_tasks":[{"title":"Add tests"}]}}`},
+		{"planning.plan.status.set", `{"session_id":"` + sessionID + `","expected_plan_revision":3,"status":"paused"}`},
 	}
 	for _, testCase := range cases {
 		result, failure := dispatcher.dispatch(dispatcherRequest(testCase.method, testCase.params))
@@ -126,18 +126,20 @@ func TestControlDispatcherDispatchesTypedPlanningRPCs(t *testing.T) {
 
 	if gotRecommendation.SessionID != sessionID || gotRecommendation.RecommendationID != "rec-1" ||
 		gotRecommendation.Action != engine.PlanningDecisionSuggestChanges ||
+		gotRecommendation.ExpectedWorkflowRevision != 4 ||
 		gotRecommendation.Feedback != "Clarify the ownership boundary" {
 		t.Fatalf("recommendation request = %#v", gotRecommendation)
 	}
-	if gotPlanDecision.SessionID != sessionID || gotPlanDecision.Action != engine.PlanningDecisionAccept {
+	if gotPlanDecision.SessionID != sessionID || gotPlanDecision.Action != engine.PlanningDecisionAccept ||
+		gotPlanDecision.ExpectedWorkflowRevision != 4 || gotPlanDecision.ExpectedPlanRevision != 3 {
 		t.Fatalf("plan decision request = %#v", gotPlanDecision)
 	}
-	if gotAmendment.SessionID != sessionID || gotAmendment.Input.Reason != "scope update" ||
+	if gotAmendment.SessionID != sessionID || gotAmendment.ExpectedPlanRevision != 3 || gotAmendment.Input.Reason != "scope update" ||
 		gotAmendment.Input.Summary != "add missing tests" || len(gotAmendment.Input.AddTasks) != 1 ||
 		gotAmendment.Input.AddTasks[0].Title != "Add tests" {
 		t.Fatalf("amendment request = %#v", gotAmendment)
 	}
-	if gotStatus.SessionID != sessionID || gotStatus.Status != engine.PlanStatusPaused {
+	if gotStatus.SessionID != sessionID || gotStatus.ExpectedPlanRevision != 3 || gotStatus.Status != engine.PlanStatusPaused {
 		t.Fatalf("plan status request = %#v", gotStatus)
 	}
 }
