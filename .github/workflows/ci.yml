@@ -60,6 +60,9 @@ jobs:
       - name: Build headless engine
         run: go build ./cmd/coder-engine
 
+      - name: Verify desktop sidecar cross-build matrix
+        run: make build-engine-sidecar-matrix SIDECAR_DIR="${RUNNER_TEMP}/coder-engine"
+
       - name: Build CLI
         run: go build ./cmd/coder
 
