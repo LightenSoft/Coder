@@ -284,89 +284,115 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		return engineDispatchResult(value, err)
 
 	case "sessions.resume":
-		var params engine.ResumeSessionRequest
+		var params struct {
+			SessionID string `json:"session_id"`
+		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "sessions.resume parameters are invalid", false)
 		}
-		value, err := d.service.ResumeSession(ctx, params)
+		value, err := d.service.ResumeSession(ctx, engine.ResumeSessionRequest{SessionID: params.SessionID})
 		return engineDispatchResult(value, err)
 
 	case "sessions.close":
-		var params engine.CloseSessionRequest
+		var params struct {
+			SessionID string `json:"session_id"`
+		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "sessions.close parameters are invalid", false)
 		}
-		if err := d.service.CloseSession(ctx, params); err != nil {
+		if err := d.service.CloseSession(ctx, engine.CloseSessionRequest{SessionID: params.SessionID}); err != nil {
 			return engineDispatchResult(nil, err)
 		}
 		return controlDispatchResult{value: nil}, nil
 
 	case "sessions.recovery.get":
-		var params engine.GetSessionRecoverySnapshotRequest
+		var params struct {
+			SessionID string `json:"session_id"`
+		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "sessions.recovery.get parameters are invalid", false)
 		}
-		value, err := d.service.GetSessionRecoverySnapshot(ctx, params)
+		value, err := d.service.GetSessionRecoverySnapshot(ctx, engine.GetSessionRecoverySnapshotRequest{SessionID: params.SessionID})
 		return engineDispatchResult(value, err)
 
 	case "operations.submit":
-		var params engine.SubmitOperationRequest
+		var params struct {
+			SessionID      string `json:"session_id"`
+			IdempotencyKey string `json:"idempotency_key"`
+			Prompt         string `json:"prompt"`
+		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "operations.submit parameters are invalid", false)
 		}
-		value, err := d.service.SubmitOperation(ctx, params)
+		value, err := d.service.SubmitOperation(ctx, engine.SubmitOperationRequest{
+			SessionID: params.SessionID, IdempotencyKey: params.IdempotencyKey, Prompt: params.Prompt,
+		})
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
 		return controlDispatchResult{value: toWireOperation(value)}, nil
 
 	case "operations.get":
-		var params engine.GetOperationRequest
+		var params struct {
+			OperationID string `json:"operation_id"`
+		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "operations.get parameters are invalid", false)
 		}
-		value, err := d.service.GetOperation(ctx, params)
+		value, err := d.service.GetOperation(ctx, engine.GetOperationRequest{OperationID: params.OperationID})
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
 		return controlDispatchResult{value: toWireOperation(value)}, nil
 
 	case "operations.cancel":
-		var params engine.CancelOperationRequest
+		var params struct {
+			OperationID string `json:"operation_id"`
+		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "operations.cancel parameters are invalid", false)
 		}
-		value, err := d.service.CancelOperation(ctx, params)
+		value, err := d.service.CancelOperation(ctx, engine.CancelOperationRequest{OperationID: params.OperationID})
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
 		return controlDispatchResult{value: toWireOperation(value)}, nil
 
 	case "operations.reconcile":
-		var params engine.ReconcileOperationRequest
+		var params struct {
+			OperationID string `json:"operation_id"`
+		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "operations.reconcile parameters are invalid", false)
 		}
-		value, err := d.service.ReconcileOperation(ctx, params)
+		value, err := d.service.ReconcileOperation(ctx, engine.ReconcileOperationRequest{OperationID: params.OperationID})
 		if err != nil {
 			return engineDispatchResult(nil, err)
 		}
 		return controlDispatchResult{value: toWireOperation(value)}, nil
 
 	case "approvals.list_pending":
-		var params engine.ListPendingApprovalsRequest
+		var params struct {
+			OperationID string `json:"operation_id"`
+		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "approvals.list_pending parameters are invalid", false)
 		}
-		value, err := d.service.ListPendingApprovals(ctx, params)
+		value, err := d.service.ListPendingApprovals(ctx, engine.ListPendingApprovalsRequest{OperationID: params.OperationID})
 		return engineDispatchResult(value, err)
 
 	case "approvals.respond":
-		var params engine.ApprovalResponse
+		var params struct {
+			ApprovalID  string                  `json:"approval_id"`
+			OperationID string                  `json:"operation_id"`
+			Decision    engine.ApprovalDecision `json:"decision"`
+		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "approvals.respond parameters are invalid", false)
 		}
-		if err := d.service.RespondToApproval(ctx, params); err != nil {
+		if err := d.service.RespondToApproval(ctx, engine.ApprovalResponse{
+			ApprovalID: params.ApprovalID, OperationID: params.OperationID, Decision: params.Decision,
+		}); err != nil {
 			return engineDispatchResult(nil, err)
 		}
 		return controlDispatchResult{value: nil}, nil
