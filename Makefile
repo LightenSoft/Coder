@@ -35,9 +35,10 @@ test:
 	go test ./...
 
 # Run bounded coverage-guided fuzz sessions for protocol schema and NDJSON framing.
+# Double the dollar sign so GNU Make passes a literal $ to the shell.
 test-protocol-fuzz:
-	go test -run='^$' -fuzz=FuzzDecodeMessage -fuzztime=30s ./internal/protocol
-	go test -run='^$' -fuzz=FuzzReadMessageFrames -fuzztime=30s ./internal/protocol
+	go test -run='^$$' -fuzz=FuzzDecodeMessage -fuzztime=30s ./internal/protocol
+	go test -run='^$$' -fuzz=FuzzReadMessageFrames -fuzztime=30s ./internal/protocol
 
 test-race:
 	go test -race ./internal/engine ./internal/session ./internal/activity ./internal/runtime
