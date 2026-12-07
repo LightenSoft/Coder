@@ -142,12 +142,11 @@ func TestRunEmitsReadyMessageAndSupportsControlHandshake(t *testing.T) {
 		t.Fatalf("health result = %#v", health)
 	}
 
-	// Operation dispatch is intentionally absent from this lifecycle-only
-	// protocol stage. Unsupported methods must return a typed error, not hang
-	// the host or be mistaken for an accepted operation.
+	// Unknown methods must return a typed error rather than hang the host or
+	// be mistaken for an accepted operation.
 	if err := protocol.WriteMessage(stdinWriter, protocol.Request{
 		Protocol: protocol.Name, Version: protocol.CurrentVersion, Type: protocol.MessageRequest,
-		ID: "unsupported-1", Method: "operations.submit", Params: json.RawMessage("{}"),
+		ID: "unsupported-1", Method: "future.unsupported", Params: json.RawMessage("{}"),
 	}); err != nil {
 		t.Fatalf("write unsupported method request: %v", err)
 	}
