@@ -199,4 +199,3 @@ func requireEmptyParams(raw json.RawMessage) error {
 	}
 	return nil
 }
-
