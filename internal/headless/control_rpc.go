@@ -251,7 +251,7 @@ func (d *controlDispatcher) serve(incoming <-chan controlInbound) (runErr error)
 	}
 }
 
-func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchResult, *controlFailure, func(bool)) {
+func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchResult, *controlFailure) {
 	fail := func(code, message string, retryable bool) (controlDispatchResult, *controlFailure, func(bool)) {
 		return controlDispatchResult{}, &controlFailure{code: code, message: message, retryable: retryable}
 	}
@@ -466,7 +466,7 @@ func engineDispatchResult(value any, err error) (controlDispatchResult, *control
 		}
 		return controlDispatchResult{}, &controlFailure{
 			code: "internal", message: "engine request failed", retryable: false,
-		}, nil
+		}
 	}
 	return controlDispatchResult{value: value}, nil
 }
