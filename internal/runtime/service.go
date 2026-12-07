@@ -210,10 +210,11 @@ func (s *engineService) ResumeSession(
 				recovery = recoveryFromOperation(latest)
 				reconciledOperation = true
 			} else {
-				latest, err = s.runtime.Operations.ReconcileOperation(ctx, engine.ReconcileOperationRequest{OperationID: latest.ID})
-				if err != nil {
-					return engine.ResumeSessionResult{}, err
+				reconciled, reconcileErr := s.runtime.Operations.ReconcileOperation(ctx, engine.ReconcileOperationRequest{OperationID: latest.ID})
+				if reconcileErr != nil {
+					return engine.ResumeSessionResult{}, reconcileErr
 				}
+				latest = &reconciled
 				recovery = recoveryFromOperation(latest)
 				reconciledOperation = true
 			}
