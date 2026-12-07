@@ -42,7 +42,8 @@ func (m *OperationManager) ListPendingApprovals(ctx context.Context, request Lis
 		m.mu.Unlock()
 		return nil, NewServiceError(CodeNotFound, "operation was not found", false, nil)
 	}
-	if entry.operation.State.IsTerminal() || hasSuccessfulReconciliation(entry.operation) {
+	if entry.operation.State != OperationStateRunning &&
+		entry.operation.State != OperationStateAwaitingApproval {
 		m.mu.Unlock()
 		return []Approval{}, nil
 	}
@@ -135,7 +136,7 @@ func (m *OperationManager) PublishApprovalEvent(event Event) error {
 	if entry == nil {
 		return NewServiceError(CodeNotFound, "operation was not found", false, nil)
 	}
-	if event.SessionID != "" && event.SessionID != entry.operation.SessionID {
+	if event.SessionID != entry.operation.SessionID {
 		return NewServiceError(CodePermissionDenied, "approval event does not belong to the operation session", false, nil)
 	}
 	if entry.operation.State.IsTerminal() ||
