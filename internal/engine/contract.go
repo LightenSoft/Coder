@@ -54,6 +54,10 @@ type EngineService interface {
 	// GetOperation returns the latest authoritative operation snapshot.
 	GetOperation(ctx context.Context, request GetOperationRequest) (Operation, error)
 
+	// ListPendingApprovals returns the currently unresolved approvals for an
+	// operation. Hosts use it to recover after an event cursor expires.
+	ListPendingApprovals(ctx context.Context, request ListPendingApprovalsRequest) ([]Approval, error)
+
 	// CancelOperation requests cancellation. The returned state may be
 	// cancelling; callers observe the terminal outcome with GetOperation or
 	// operation events. Cancellation does not imply that external side effects
