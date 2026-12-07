@@ -87,7 +87,7 @@ func TestRunEmitsReadyMessageAndSupportsControlHandshake(t *testing.T) {
 
 	decoder := protocol.NewDecoder(stdoutReader)
 	initializeParams, err := json.Marshal(protocol.InitializeParams{
-		Client: protocol.ClientInfo{Name: "coder-ide", Version: "test-version"},
+		Client:            protocol.ClientInfo{Name: "coder-ide", Version: "test-version"},
 		SupportedVersions: []protocol.Version{protocol.CurrentVersion},
 		Capabilities: []protocol.Capability{
 			{Name: "health.get", Required: true},
