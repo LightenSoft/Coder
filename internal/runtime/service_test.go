@@ -328,6 +328,30 @@ func TestResumeSessionKeepsUnknownOutcomeBlockedWhenReconciliationFails(t *testi
 	}
 }
 
+func TestSubmitOperationRetryReturnsNeedsReconciliationRecord(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixtureWithSetup(t, true, nil, func(store *session.Store, sessionID string) {
+		seedInterruptedOperation(t, store, sessionID)
+	})
+	operation, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "crashed-submit",
+		Prompt:         "maybe applied",
+	})
+	if err != nil {
+		t.Fatalf("idempotent SubmitOperation() retry error = %v", err)
+	}
+	if operation.ID != "op_"+strings.Repeat("c", 32) || operation.State != engine.OperationStateNeedsReconciliation {
+		t.Fatalf("idempotent retry returned %#v, want original needs_reconciliation record", operation)
+	}
+	if _, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "crashed-submit",
+		Prompt:         "different prompt",
+	}); !engine.IsCode(err, engine.CodeConflict) {
+		t.Fatalf("idempotency key reuse error = %v, want conflict", err)
+	}
+}
+
 func TestSubmitOperationAcceptsDurablyReconciledSessionAfterRestart(t *testing.T) {
 	service, runtime, _ := newEngineServiceFixtureWithSetup(t, true, nil, func(store *session.Store, sessionID string) {
 		seedReconciledOperation(t, store, sessionID)
@@ -425,6 +449,9 @@ func TestEngineServiceCloseIsIdempotentAndUpdatesHealth(t *testing.T) {
 func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID string) {
 	t.Helper()
 	now := time.Now().UTC()
+	request := engine.SubmitOperationRequest{SessionID: sessionID, IdempotencyKey: "crashed-submit", Prompt: "maybe applied"}
+	idempotencyHash := sha256.Sum256([]byte(request.IdempotencyKey))
+	fingerprint := sha256.Sum256([]byte(request.SessionID + "\\x00" + request.Prompt))
 	record := struct {
 		Version            int            `json:"version"`
 		IdempotencyKeyHash string         `json:"idempotency_key_hash"`
@@ -433,9 +460,9 @@ func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID stri
 		Operation          engine.Operation `json:"operation"`
 	}{
 		Version:            1,
-		IdempotencyKeyHash: strings.Repeat("a", 64),
-		EventSequence:      0,
-		RequestFingerprint: strings.Repeat("b", 64),
+		IdempotencyKeyHash: hex.EncodeToString(idempotencyHash[:]),
+		EventSequence:      256,
+		RequestFingerprint: hex.EncodeToString(fingerprint[:]),
 		Operation: engine.Operation{
 			ID:          "op_" + strings.Repeat("c", 32),
 			SessionID:   sessionID,
