@@ -328,6 +328,70 @@ func TestResumeSessionKeepsUnknownOutcomeBlockedWhenReconciliationFails(t *testi
 	}
 }
 
+func TestSubmitOperationAcceptsDurablyReconciledSessionAfterRestart(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixtureWithSetup(t, true, nil, func(store *session.Store, sessionID string) {
+		seedReconciledOperation(t, store, sessionID)
+	})
+	snapshot, err := service.GetSessionRecoverySnapshot(context.Background(), engine.GetSessionRecoverySnapshotRequest{SessionID: runtime.SessionID})
+	if err != nil {
+		t.Fatalf("GetSessionRecoverySnapshot() error = %v", err)
+	}
+	if snapshot.Recovery.State != engine.RecoveryStateClean {
+		t.Fatalf("persisted recovery state = %q, want clean", snapshot.Recovery.State)
+	}
+	operation, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "after-reconciled-restart",
+		Prompt:         "continue from the durable checkpoint",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() after durable reconciliation error = %v", err)
+	}
+	if operation.ID == "" {
+		t.Fatal("SubmitOperation() returned an empty operation ID")
+	}
+	if _, err := service.CancelOperation(context.Background(), engine.CancelOperationRequest{OperationID: operation.ID}); err != nil {
+		t.Fatalf("CancelOperation() error = %v", err)
+	}
+}
+
+func seedReconciledOperation(t *testing.T, store *session.Store, sessionID string) {
+	t.Helper()
+	now := time.Now().UTC()
+	record := struct {
+		Version            int            `json:"version"`
+		IdempotencyKeyHash string         `json:"idempotency_key_hash"`
+		EventSequence      uint64         `json:"event_sequence"`
+		RequestFingerprint string         `json:"request_fingerprint"`
+		Operation          engine.Operation `json:"operation"`
+	}{
+		Version:            1,
+		IdempotencyKeyHash: strings.Repeat("d", 64),
+		EventSequence:      256,
+		RequestFingerprint: strings.Repeat("e", 64),
+		Operation: engine.Operation{
+			ID:          "op_" + strings.Repeat("f", 32),
+			SessionID:   sessionID,
+			Kind:        engine.OperationKindPrompt,
+			State:       engine.OperationStateInterrupted,
+			SubmittedAt: now.Add(-time.Minute),
+			StartedAt:   now.Add(-time.Minute),
+			UpdatedAt:   now,
+			Reconciliation: &engine.OperationReconciliation{
+				State:        engine.RecoveryStateClean,
+				ReconciledAt: now,
+			},
+		},
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendOperationRecord(sessionID, data); err != nil {
+		t.Fatalf("AppendOperationRecord() error = %v", err)
+	}
+}
+
 func TestSessionRecoverySnapshotRejectsInvalidAndMissingIDs(t *testing.T) {
 	service, _, _ := newEngineServiceFixture(t, false, nil)
 	if _, err := service.GetSessionRecoverySnapshot(context.Background(), engine.GetSessionRecoverySnapshotRequest{SessionID: "../../escape"}); !engine.IsCode(err, engine.CodeInvalidArgument) {
