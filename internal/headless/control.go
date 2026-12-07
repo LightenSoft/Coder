@@ -41,6 +41,12 @@ func serveControlProtocol(
 		err     error
 	}
 	incoming := make(chan inbound, 1)
+	if closer, ok := input.(io.Closer); ok {
+		go func() {
+			<-ctx.Done()
+			_ = closer.Close()
+		}()
+	}
 	go func() {
 		decoder := protocol.NewDecoder(input)
 		for {
