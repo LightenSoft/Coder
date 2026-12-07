@@ -80,6 +80,28 @@ type EngineService interface {
 	// from its EventCursor. Event cursors are scoped to one operation.
 	SubscribeOperationEvents(ctx context.Context, request SubscribeOperationEventsRequest) (<-chan Event, error)
 
+	// GetPlanningSnapshot returns the current durable recommendation workflow and
+	// implementation plan for a workspace session. Missing workflow/plan sections
+	// are represented as nil; a missing session is CodeNotFound.
+	GetPlanningSnapshot(ctx context.Context, request GetPlanningSnapshotRequest) (PlanningSnapshot, error)
+
+	// DecideRecommendation persists an explicit decision for one pending design
+	// recommendation. The store validates the workflow stage and recommendation ID.
+	DecideRecommendation(ctx context.Context, request DecideRecommendationRequest) (PlanningSnapshot, error)
+
+	// DecidePlanApproval persists the explicit user decision for a proposed final
+	// implementation plan. This is a separate gate from recommendation decisions.
+	DecidePlanApproval(ctx context.Context, request DecidePlanApprovalRequest) (PlanningSnapshot, error)
+
+	// AmendPlan applies a revisioned, audited change to an approved active or
+	// paused plan. Completed work remains immutable and in-progress work requires
+	// checkpoint notes before structural changes.
+	AmendPlan(ctx context.Context, request AmendPlanRequest) (PlanningSnapshot, error)
+
+	// SetPlanStatus changes an approved plan between active, paused and cancelled
+	// states using the durable store's transition rules.
+	SetPlanStatus(ctx context.Context, request SetPlanStatusRequest) (PlanningSnapshot, error)
+
 	// RespondToApproval resolves one pending tool approval. Repeating the same
 	// decision is idempotent; attempting to change an already recorded decision
 	// returns CodeConflict.
