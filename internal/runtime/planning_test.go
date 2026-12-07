@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -338,5 +339,58 @@ func TestEngineServiceRejectsStalePlanningRevisions(t *testing.T) {
 	})
 	if !engine.IsCode(err, engine.CodeConflict) {
 		t.Fatalf("stale plan status error = %v, want conflict", err)
+	}
+}
+
+func TestEngineServiceConcurrentPlanningDecisionsUseRevisionGuards(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, false, nil)
+	recommendation := seedPlanningRecommendations(t, store, runtime.SessionID)
+	workflow, err := store.LoadPlanningWorkflow(runtime.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var workers sync.WaitGroup
+	for _, action := range []engine.PlanningDecisionAction{
+		engine.PlanningDecisionAccept,
+		engine.PlanningDecisionReject,
+	} {
+		workers.Add(1)
+		go func(action engine.PlanningDecisionAction) {
+			defer workers.Done()
+			<-start
+			_, err := service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
+				SessionID: runtime.SessionID, RecommendationID: recommendation.ID,
+				ExpectedWorkflowRevision: workflow.Revision, Action: action,
+			})
+			results <- err
+		}(action)
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+
+	succeeded, conflicted := 0, 0
+	for err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case engine.IsCode(err, engine.CodeConflict):
+			conflicted++
+		default:
+			t.Fatalf("concurrent decision error = %v, want success or conflict", err)
+		}
+	}
+	if succeeded != 1 || conflicted != 1 {
+		t.Fatalf("concurrent outcomes: succeeded=%d conflicted=%d, want one each", succeeded, conflicted)
+	}
+	finalWorkflow, err := store.LoadPlanningWorkflow(runtime.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finalWorkflow.Decisions) != 1 || finalWorkflow.Revision != workflow.Revision+1 {
+		t.Fatalf("concurrent decisions produced workflow revision=%d decisions=%d", finalWorkflow.Revision, len(finalWorkflow.Decisions))
 	}
 }
