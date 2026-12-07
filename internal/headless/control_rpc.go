@@ -397,6 +397,46 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		}
 		return controlDispatchResult{value: nil}, nil
 
+	case "planning.get":
+		var params engine.GetPlanningSnapshotRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "planning.get parameters are invalid", false)
+		}
+		value, err := d.service.GetPlanningSnapshot(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "planning.recommendation.decide":
+		var params engine.DecideRecommendationRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "planning.recommendation.decide parameters are invalid", false)
+		}
+		value, err := d.service.DecideRecommendation(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "planning.plan.decide":
+		var params engine.DecidePlanApprovalRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "planning.plan.decide parameters are invalid", false)
+		}
+		value, err := d.service.DecidePlanApproval(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "planning.plan.amend":
+		var params engine.AmendPlanRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "planning.plan.amend parameters are invalid", false)
+		}
+		value, err := d.service.AmendPlan(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "planning.plan.status.set":
+		var params engine.SetPlanStatusRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "planning.plan.status.set parameters are invalid", false)
+		}
+		value, err := d.service.SetPlanStatus(ctx, params)
+		return engineDispatchResult(value, err)
+
 	case "operations.events.subscribe":
 		var params struct {
 			OperationID   string  `json:"operation_id"`
