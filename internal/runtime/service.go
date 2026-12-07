@@ -328,6 +328,11 @@ func (s *engineService) SubmitOperation(
 	if err != nil {
 		return engine.Operation{}, err
 	}
+	if existing, found, lookupErr := s.runtime.Operations.FindIdempotentOperation(ctx, request); lookupErr != nil {
+		return engine.Operation{}, lookupErr
+	} else if found {
+		return existing, nil
+	}
 	if !summary.Active {
 		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "session must be resumed before submitting a prompt", false, nil)
 	}
