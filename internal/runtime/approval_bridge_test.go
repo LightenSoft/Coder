@@ -21,8 +21,8 @@ func TestMapApprovalEventProducesBoundedRedactedEngineDTO(t *testing.T) {
 		OperationID: "operation-123",
 		SessionID:   "0123456789abcdef01234567",
 		Call: agentic.ToolUse{
-			ID:   "tool-call-456", 
-			Name:  "run_command",
+			ID:   "tool-call-456",
+			Name: "run_command",
 			Input: map[string]any{
 				"command": "deploy --token super-secret",
 				"api_key": "private-value",
@@ -127,7 +127,7 @@ func (e *approvalBridgeTestExecutor) ExecuteOperation(
 ) (engine.OperationResult, error) {
 	e.once.Do(func() { close(e.started) })
 	approved, err := e.broker.AskWithRisk(ctx, agentic.ToolUse{
-		Name: "run_command",
+		Name:  "run_command",
 		Input: map[string]any{"command": "go test ./...", "api_key": "should-be-redacted"},
 	}, "medium", "Execution needs explicit approval.")
 	if err != nil {
