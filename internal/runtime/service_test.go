@@ -1,0 +1,333 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	agentic "github.com/regularkevvv/agentic"
+
+	"github.com/ubpat16/coder/internal/config"
+	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/session"
+)
+
+func newEngineServiceFixture(
+	t *testing.T,
+	hasExistingSession bool,
+	agent *fakeAgentRuntime,
+) (*engineService, *Runtime, *session.Store) {
+	t.Helper()
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/provider-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent == nil {
+		agent = &fakeAgentRuntime{}
+	}
+	holder := &agentRuntimeHolder{}
+	holder.Set(agent)
+
+	executor := engine.OperationExecutorFunc(func(ctx context.Context, _ engine.Operation, _ string, _ func(engine.Event)) (engine.OperationResult, error) {
+		<-ctx.Done()
+		return engine.OperationResult{}, ctx.Err()
+	})
+	operations, err := engine.NewOperationManager(context.Background(), store, executor, engine.OperationManagerOptions{
+		Reconciler: agentOperationReconciler{agent: holder, sessions: store},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &Runtime{
+		Config:            config.Default(),
+		Version:           "test-version",
+		Sessions:          store,
+		SessionID:         sessionID,
+		HasActiveSession:  hasExistingSession,
+		Operations:        operations,
+		agentProvider:     holder,
+	}
+	service := newEngineService(runtime)
+	runtime.Service = service
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = operations.Close(ctx)
+	})
+	return service, runtime, store
+}
+
+func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, false, nil)
+
+	listed, err := service.ListSessions(context.Background())
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != runtime.SessionID || listed[0].State != engine.SessionStateActive {
+		t.Fatalf("initial sessions = %#v", listed)
+	}
+
+	created, err := service.CreateSession(context.Background(), engine.CreateSessionRequest{Model: "  local/model-v2  "})
+	if err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+	if created.ID == runtime.SessionID || created.Model != "local/model-v2" || created.State != engine.SessionStateActive {
+		t.Fatalf("created session = %#v", created)
+	}
+	if runtime.SessionID != created.ID {
+		t.Fatalf("runtime active session = %q, want %q", runtime.SessionID, created.ID)
+	}
+
+	listed, err = service.ListSessions(context.Background())
+	if err != nil {
+		t.Fatalf("ListSessions() after create error = %v", err)
+	}
+	states := make(map[string]engine.SessionState, len(listed))
+	for _, value := range listed {
+		states[value.ID] = value.State
+	}
+	if states[created.ID] != engine.SessionStateActive || states[listed[len(listed)-1].ID] != engine.SessionStateInactive {
+		t.Fatalf("session activation states after create = %#v", states)
+	}
+
+	if err := service.CloseSession(context.Background(), engine.CloseSessionRequest{SessionID: created.ID}); err != nil {
+		t.Fatalf("CloseSession() error = %v", err)
+	}
+	listed, err = service.ListSessions(context.Background())
+	if err != nil {
+		t.Fatalf("ListSessions() after close error = %v", err)
+	}
+	var closed engine.Session
+	for _, value := range listed {
+		if value.ID == created.ID {
+			closed = value
+		}
+	}
+	if closed.ID == "" || closed.State != engine.SessionStateInactive {
+		t.Fatalf("closed session summary = %#v", closed)
+	}
+	conversationID, err := store.LoadConversationID(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.agentProvider.current().(*fakeAgentRuntime).closedConversationID != conversationID {
+		t.Fatal("closing the logical session did not release its active conversation generation")
+	}
+}
+
+func TestSessionRecoverySnapshotIsMetadataOnlyAndRedactsTitle(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, true, nil)
+	if err := store.Append(runtime.SessionID, session.Record{Type: "user", Content: "Inspect API_KEY=super-secret-value safely"}); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := service.GetSessionRecoverySnapshot(context.Background(), engine.GetSessionRecoverySnapshotRequest{SessionID: runtime.SessionID})
+	if err != nil {
+		t.Fatalf("GetSessionRecoverySnapshot() error = %v", err)
+	}
+	if snapshot.Recovery.State != engine.RecoveryStateUnknown {
+		t.Fatalf("recovery state = %q, want unknown before resume", snapshot.Recovery.State)
+	}
+	if strings.Contains(snapshot.Session.Title, "super-secret-value") {
+		t.Fatalf("session title leaked a credential: %q", snapshot.Session.Title)
+	}
+
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "Inspect API_KEY") || strings.Contains(string(encoded), "super-secret-value") {
+		t.Fatalf("recovery snapshot unexpectedly contains transcript or credential data: %s", encoded)
+	}
+	if snapshot.Session.LastOperation != nil {
+		t.Fatalf("session without operations has a last-operation snapshot: %#v", snapshot.Session.LastOperation)
+	}
+}
+
+func TestResumeSessionRestoresTranscriptAndConversationGeneration(t *testing.T) {
+	agent := &fakeAgentRuntime{}
+	service, runtime, store := newEngineServiceFixture(t, true, agent)
+
+	if err := store.Append(runtime.SessionID, session.Record{Type: "user", Content: "Old conversation should be hidden"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(runtime.SessionID, session.Record{Type: "assistant", Content: "Old response"}); err != nil {
+		t.Fatal(err)
+	}
+	conversationID, err := store.ResetConversation(runtime.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(runtime.SessionID, session.Record{Type: "user", Content: "Restore the current session"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(runtime.SessionID, session.Record{Type: "assistant", Content: "Session restored"}); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := service.ResumeSession(context.Background(), engine.ResumeSessionRequest{SessionID: runtime.SessionID})
+	if err != nil {
+		t.Fatalf("ResumeSession() error = %v", err)
+	}
+	if result.Recovery.State != engine.RecoveryStateClean {
+		t.Fatalf("recovery = %#v, want clean", result.Recovery)
+	}
+	if len(result.Transcript) != 2 ||
+		result.Transcript[0].Role != engine.TranscriptRoleUser ||
+		result.Transcript[0].Content != "Restore the current session" ||
+		result.Transcript[1].Role != engine.TranscriptRoleAssistant {
+		t.Fatalf("restored transcript = %#v", result.Transcript)
+	}
+	if agent.recoverCalls != 1 || agent.recoverConversationID != conversationID {
+		t.Fatalf("recovery calls=%d conversation=%q, want one call for generation %q", agent.recoverCalls, agent.recoverConversationID, conversationID)
+	}
+	if result.Session.State != engine.SessionStateActive {
+		t.Fatalf("resumed session state = %q, want active", result.Session.State)
+	}
+}
+
+func TestCloseSessionRejectsUnresolvedOperation(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	operation, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "close-session-test",
+		Prompt:         "wait until cancelled",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+
+	err = service.CloseSession(context.Background(), engine.CloseSessionRequest{SessionID: runtime.SessionID})
+	if !engine.IsCode(err, engine.CodeConflict) {
+		t.Fatalf("CloseSession() error = %v, want conflict", err)
+	}
+	if _, err := service.CancelOperation(context.Background(), engine.CancelOperationRequest{OperationID: operation.ID}); err != nil {
+		t.Fatalf("CancelOperation() error = %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		active, activeErr := runtime.Operations.HasActiveOperation(context.Background(), runtime.SessionID)
+		if activeErr != nil {
+			t.Fatal(activeErr)
+		}
+		if !active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cancelled operation did not release its session")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := service.CloseSession(context.Background(), engine.CloseSessionRequest{SessionID: runtime.SessionID}); err != nil {
+		t.Fatalf("CloseSession() after cancellation error = %v", err)
+	}
+}
+
+func TestResumeSessionReconcilesInterruptedOperationAfterRestart(t *testing.T) {
+	agent := &fakeAgentRuntime{uncertain: []string{"run_command"}}
+	service, runtime, store := newEngineServiceFixture(t, true, agent)
+	seedInterruptedOperation(t, store, runtime.SessionID)
+
+	result, err := service.ResumeSession(context.Background(), engine.ResumeSessionRequest{SessionID: runtime.SessionID})
+	if err != nil {
+		t.Fatalf("ResumeSession() error = %v", err)
+	}
+	if result.Recovery.State != engine.RecoveryStateRecovered ||
+		len(result.Recovery.UncertainToolNames) != 1 ||
+		result.Recovery.UncertainToolNames[0] != "run_command" {
+		t.Fatalf("recovery = %#v, want recovered with unknown run_command outcome", result.Recovery)
+	}
+	if result.Session.LastOperation == nil || result.Session.LastOperation.State != engine.OperationStateInterrupted {
+		t.Fatalf("last operation = %#v, want interrupted after reconciliation", result.Session.LastOperation)
+	}
+	if agent.recoverCalls != 1 {
+		t.Fatalf("RecoverSession called %d times, want once through operation reconciliation", agent.recoverCalls)
+	}
+}
+
+func TestResumeSessionKeepsUnknownOutcomeBlockedWhenReconciliationFails(t *testing.T) {
+	agent := &fakeAgentRuntime{recoverErr: errors.New("private checkpoint details")}
+	service, runtime, store := newEngineServiceFixture(t, true, agent)
+	seedInterruptedOperation(t, store, runtime.SessionID)
+
+	result, err := service.ResumeSession(context.Background(), engine.ResumeSessionRequest{SessionID: runtime.SessionID})
+	if err != nil {
+		t.Fatalf("ResumeSession() error = %v", err)
+	}
+	if result.Recovery.State != engine.RecoveryStateNeedsAttention {
+		t.Fatalf("recovery = %#v, want needs_attention", result.Recovery)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "private checkpoint details") {
+		t.Fatalf("resume response leaked local recovery error: %s", encoded)
+	}
+	_, err = service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "must-not-replay",
+		Prompt:         "do not blindly rerun uncertain work",
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("SubmitOperation() error = %v, want failed_precondition", err)
+	}
+	if result.Session.LastOperation == nil || result.Session.LastOperation.State != engine.OperationStateNeedsReconciliation {
+		t.Fatalf("last operation = %#v, want needs_reconciliation", result.Session.LastOperation)
+	}
+}
+
+func TestSessionRecoverySnapshotRejectsInvalidAndMissingIDs(t *testing.T) {
+	service, _, _ := newEngineServiceFixture(t, false, nil)
+	if _, err := service.GetSessionRecoverySnapshot(context.Background(), engine.GetSessionRecoverySnapshotRequest{SessionID: "../../escape"}); !engine.IsCode(err, engine.CodeInvalidArgument) {
+		t.Fatalf("invalid session ID error = %v, want invalid_argument", err)
+	}
+	if _, err := service.GetSessionRecoverySnapshot(context.Background(), engine.GetSessionRecoverySnapshotRequest{SessionID: "0123456789abcdef01234567"}); !engine.IsCode(err, engine.CodeNotFound) {
+		t.Fatalf("missing session error = %v, want not_found", err)
+	}
+}
+
+func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID string) {
+	t.Helper()
+	now := time.Now().UTC()
+	record := struct {
+		Version            int            `json:"version"`
+		IdempotencyKeyHash string         `json:"idempotency_key_hash"`
+		EventSequence      uint64         `json:"event_sequence"`
+		RequestFingerprint string         `json:"request_fingerprint"`
+		Operation          engine.Operation `json:"operation"`
+	}{
+		Version:            1,
+		IdempotencyKeyHash: strings.Repeat("a", 64),
+		EventSequence:      0,
+		RequestFingerprint: strings.Repeat("b", 64),
+		Operation: engine.Operation{
+			ID:          "op_" + strings.Repeat("c", 32),
+			SessionID:   sessionID,
+			Kind:        engine.OperationKindPrompt,
+			State:       engine.OperationStateRunning,
+			SubmittedAt: now,
+			StartedAt:   now,
+			UpdatedAt:   now,
+		},
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendOperationRecord(sessionID, data); err != nil {
+		t.Fatalf("AppendOperationRecord() error = %v", err)
+	}
+}
+
+// Keep the imported Agentic type referenced in this test package so the fake
+// agent's legacy history capture remains compile-checked as that adapter evolves.
+var _ []agentic.Message
