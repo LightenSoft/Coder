@@ -144,7 +144,39 @@ func (s *Store) LoadPlanningWorkflow(sessionID string) (*PlanningWorkflow, error
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	workflow, err := s.loadPlanningLocked(sessionID)
+	return s.loadPlanningWorkflowLocked(sessionID)
+}
+
+// LoadPlanningSnapshot returns a mutually consistent workflow and plan snapshot.
+// Workflow reconciliation and both reads execute under one store lock.
+func (s *Store) LoadPlanningSnapshot(sessionID string) (*PlanningWorkflow, *Plan, error) {
+	if !validID(sessionID) {
+		return nil, nil, fmt.Errorf("invalid session id")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	workflow, workflowErr := s.loadPlanningWorkflowLocked(sessionID)
+	if workflowErr != nil && !errors.Is(workflowErr, ErrPlanningNotFound) {
+		return nil, nil, workflowErr
+	}
+	plan, planErr := s.loadPlanLocked(sessionID)
+	if planErr != nil && !errors.Is(planErr, ErrPlanNotFound) {
+		return nil, nil, planErr
+	}
+	var planCopy *Plan
+	if plan != nil {
+		copy, err := clonePlan(*plan)
+		if err != nil {
+			return nil, nil, err
+		}
+		planCopy = &copy
+	}
+	return workflow, planCopy, nil
+}
+
+func (s *Store) loadPlanningWorkflowLocked(sessionID string) (*PlanningWorkflow, error) {
+workflow, err := s.loadPlanningLocked(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -228,6 +260,7 @@ func (s *Store) LoadPlanningWorkflow(sessionID string) (*PlanningWorkflow, error
 		return nil, err
 	}
 	return &copy, nil
+
 }
 
 // ProposeRecommendation persists one recommendation and makes it an explicit
