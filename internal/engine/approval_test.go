@@ -8,12 +8,12 @@ import (
 )
 
 type approvalTestExecutor struct {
-	entered chan struct{}
-	once    sync.Once
-	mu      sync.Mutex
-	pending int
-	calls   []ApprovalResponse
-	err     error
+	entered   chan struct{}
+	once      sync.Once
+	mu        sync.Mutex
+	pending   int
+	calls     []ApprovalResponse
+	err       error
 	approvals []Approval
 }
 
@@ -136,7 +136,6 @@ func TestOperationManagerRejectsInvalidApprovalResponses(t *testing.T) {
 		t.Fatalf("mismatched approval owner error = %v, want permission_denied", err)
 	}
 }
-
 
 func TestOperationManagerListsPendingApprovalsFromExecutor(t *testing.T) {
 	executor := newApprovalTestExecutor()
