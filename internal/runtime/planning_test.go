@@ -164,7 +164,9 @@ func TestEngineServiceAmendsPlansAndControlsPlanStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AmendPlan() error = %v", err)
 	}
-	if snapshot.Plan == nil || snapshot.Plan.Revision != 2 || len(snapshot.Plan.Amendments) != 1 ||
+	// Accepting the final plan creates revision 2; this amendment creates revision 3.
+	if snapshot.Plan == nil || snapshot.Plan.Revision != 3 || len(snapshot.Plan.Amendments) != 1 ||
+		snapshot.Plan.Amendments[0].Revision != 3 ||
 		snapshot.Plan.Tasks[0].Title != newTitle || len(snapshot.Plan.Tasks) != 3 {
 		t.Fatalf("amended plan = %#v", snapshot.Plan)
 	}
