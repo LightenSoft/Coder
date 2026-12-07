@@ -14,17 +14,17 @@ import (
 )
 
 var (
-	ErrNotFound         = errors.New("approval request was not found")
-	ErrConflict         = errors.New("approval request is no longer pending or has a different decision")
+	ErrNotFound          = errors.New("approval request was not found")
+	ErrConflict          = errors.New("approval request is no longer pending or has a different decision")
 	ErrOperationMismatch = errors.New("approval request does not belong to the specified operation")
 )
 
 type RequestState string
 
 const (
-	RequestStatePending  RequestState = "pending"
-	RequestStateApproved RequestState = "approved"
-	RequestStateRejected RequestState = "rejected"
+	RequestStatePending   RequestState = "pending"
+	RequestStateApproved  RequestState = "approved"
+	RequestStateRejected  RequestState = "rejected"
 	RequestStateCancelled RequestState = "cancelled"
 )
 
@@ -98,11 +98,11 @@ type subscriber struct {
 type Broker struct {
 	requests chan Request
 
-	mu              sync.Mutex
-	legacyConsumer  bool
-	records         map[string]*requestRecord
-	subscribers     map[uint64]subscriber
-	nextSubscriber  uint64
+	mu             sync.Mutex
+	legacyConsumer bool
+	records        map[string]*requestRecord
+	subscribers    map[uint64]subscriber
+	nextSubscriber uint64
 }
 
 const (
