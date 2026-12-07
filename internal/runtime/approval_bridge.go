@@ -116,6 +116,29 @@ func (x *approvalBridgeExecutor) PendingApprovalCount(operationID string) int {
 	return x.broker.PendingCount(operationID)
 }
 
+// ListPendingApprovals projects the broker's authoritative current state into
+// engine-owned DTOs, allowing hosts to recover even when event replay expires.
+func (x *approvalBridgeExecutor) ListPendingApprovals(ctx context.Context, operationID string) ([]engine.Approval, error) {
+	if x.broker == nil {
+		return nil, engine.NewServiceError(engine.CodeUnavailable, "approval broker is unavailable", true, nil)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	requests := x.broker.PendingRequests(operationID)
+	approvals := make([]engine.Approval, 0, len(requests))
+	for _, request := range requests {
+		event, ok := mapApprovalEvent(approval.Event{Type: approval.EventRequested, Request: request})
+		if !ok || event.Approval == nil {
+			continue
+		}
+		approvals = append(approvals, *event.Approval)
+	}
+	return approvals, nil
+}
+
 func mapApprovalEvent(value approval.Event) (engine.Event, bool) {
 	request := value.Request
 	state := engine.ApprovalStatePending
