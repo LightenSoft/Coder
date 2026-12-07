@@ -180,9 +180,16 @@ func TestApprovalBridgeSurvivesHostDisconnectAndResolvesThroughEngineService(t *
 		t.Fatal("expected one pending approval")
 	}
 
-	// The first host has disconnected. The durable operation event journal and
-	// in-memory broker retain the pending request for a replacement host.
-	snapshot, err := manager.GetOperation(context.Background(), engine.GetOperationRequest{OperationID: operation.ID})
+	// The broker records the request before the bridge goroutine publishes the
+	// corresponding operation event. Wait for the authoritative state transition.
+	var snapshot engine.Operation
+	for time.Now().Before(waitUntil) {
+		snapshot, err = manager.GetOperation(context.Background(), engine.GetOperationRequest{OperationID: operation.ID})
+		if err == nil && snapshot.State == engine.OperationStateAwaitingApproval {
+			break
+		}
+		time.Sleep(time.Millisecond * 5)
+	}
 	if err != nil {
 		t.Fatalf("GetOperation() error = %v", err)
 	}
