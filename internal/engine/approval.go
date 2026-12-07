@@ -8,7 +8,7 @@ import (
 // approvalResponder is implemented by the runtime host adapter that owns the
 // approval broker. The operation manager remains independent of broker internals.
 type approvalResponder interface {
-	RespondToApproval(ctx context.Context, request ApprovalResponse) error
+	RespondToApproval(ctx context.Context, request ApprovalResponse, allowPending bool) error
 }
 
 type pendingApprovalCounter interface {
@@ -81,22 +81,29 @@ func (m *OperationManager) RespondToApproval(ctx context.Context, request Approv
 		return invalidArgument("approval decision must be approve or reject")
 	}
 
+	responder, ok := m.executor.(approvalResponder)
+	if !ok {
+		return NewServiceError(CodeFailedPrecondition, "approval responses are not supported by this operation executor", false, nil)
+	}
+
+	// Keep the manager lock while the broker resolves the request. This
+	// serializes a new approval decision against CancelOperation, terminal
+	// completion, and restart reconciliation.
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return NewServiceError(CodeUnavailable, "operation manager is closed", true, nil)
 	}
-	if m.operations[request.OperationID] == nil {
+	entry := m.operations[request.OperationID]
+	if entry == nil {
 		m.mu.Unlock()
 		return NewServiceError(CodeNotFound, "operation was not found", false, nil)
 	}
+	allowPending := entry.operation.State == OperationStateRunning ||
+		entry.operation.State == OperationStateAwaitingApproval
+	err := responder.RespondToApproval(ctx, request, allowPending)
 	m.mu.Unlock()
-
-	responder, ok := m.executor.(approvalResponder)
-	if !ok {
-		return NewServiceError(CodeFailedPrecondition, "approval responses are not supported by this operation executor", false, nil)
-	}
-	if err := responder.RespondToApproval(ctx, request); err != nil {
+	if err != nil {
 		return serviceErrorFrom(err)
 	}
 	return nil
