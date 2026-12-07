@@ -15,6 +15,53 @@ type pendingApprovalCounter interface {
 	PendingApprovalCount(operationID string) int
 }
 
+type pendingApprovalLister interface {
+	ListPendingApprovals(ctx context.Context, operationID string) ([]Approval, error)
+}
+
+// ListPendingApprovals returns the operation's current pending approval
+// snapshots. Unlike event replay, this query remains authoritative after the
+// bounded event history has expired.
+func (m *OperationManager) ListPendingApprovals(ctx context.Context, request ListPendingApprovalsRequest) ([]Approval, error) {
+	ctx = nonNilContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, contextServiceError(err)
+	}
+	request.OperationID = strings.TrimSpace(request.OperationID)
+	if err := validateOperationID(request.OperationID); err != nil {
+		return nil, invalidArgument(err.Error())
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, NewServiceError(CodeUnavailable, "operation manager is closed", true, nil)
+	}
+	entry := m.operations[request.OperationID]
+	if entry == nil {
+		m.mu.Unlock()
+		return nil, NewServiceError(CodeNotFound, "operation was not found", false, nil)
+	}
+	if entry.operation.State.IsTerminal() || hasSuccessfulReconciliation(entry.operation) {
+		m.mu.Unlock()
+		return []Approval{}, nil
+	}
+	m.mu.Unlock()
+
+	lister, ok := m.executor.(pendingApprovalLister)
+	if !ok {
+		return nil, NewServiceError(CodeFailedPrecondition, "pending approval queries are not supported by this operation executor", false, nil)
+	}
+	approvals, err := lister.ListPendingApprovals(ctx, request.OperationID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, contextServiceError(err)
+	}
+	return approvals, nil
+}
+
 // RespondToApproval resolves one pending approval through the operation's
 // executor adapter. The broker performs the authoritative ID, ownership,
 // pending-state, and idempotency checks.
