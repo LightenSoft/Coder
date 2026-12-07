@@ -175,8 +175,8 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 		)
 	}
 	operationExecutor := &approvalBridgeExecutor{
-		inner:   agentOperationExecutor{agent: r.agentProvider, activity: r.Activity, sessions: r.Sessions},
-		broker:  r.Approval,
+		inner:  agentOperationExecutor{agent: r.agentProvider, activity: r.Activity, sessions: r.Sessions},
+		broker: r.Approval,
 	}
 	r.Operations, err = enginecontract.NewOperationManager(
 		appContext,
