@@ -3,6 +3,7 @@ package approval
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -313,4 +314,76 @@ func TestHeadlessApprovalDoesNotBlockOnLegacyTUIChannel(t *testing.T) {
 	if err := <-result; err != nil {
 		t.Fatalf("Ask() error = %v", err)
 	}
+}
+
+
+func TestResolveByIDConcurrentOppositeDecisionsHaveSingleWinner(t *testing.T) {
+	broker := NewBroker()
+	operationID := "operation-race"
+	ctx := WithOperationScope(context.Background(), operationID, "0123456789abcdef01234567")
+	events, unsubscribe, err := broker.Subscribe(operationID, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+
+	result := make(chan error, 1)
+	go func() {
+		_, askErr := broker.Ask(ctx, agentic.ToolUse{Name: "write_file"})
+		result <- askErr
+	}()
+
+	var request Event
+	select {
+	case request = <-events:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pending approval")
+	}
+
+	type decisionResult struct {
+		approved bool
+		err      error
+	}
+	decisions := make(chan decisionResult, 2)
+	var wg sync.WaitGroup
+	for _, approved := range []bool{true, false} {
+		wg.Add(1)
+		go func(approved bool) {
+			defer wg.Done()
+			decisions <- decisionResult{
+				approved: approved,
+				err: broker.ResolveByID(context.Background(), request.Request.ID, operationID, approved),
+			}
+		}(approved)
+	}
+	wg.Wait()
+	close(decisions)
+
+	successes := 0
+	conflicts := 0
+	winner := false
+	for decision := range decisions {
+		switch {
+		case decision.err == nil:
+			successes++
+			winner = decision.approved
+		case errors.Is(decision.err, ErrConflict):
+			conflicts++
+		default:
+			t.Fatalf("unexpected concurrent decision error: %v", decision.err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("concurrent decisions: successes=%d conflicts=%d, want one each", successes, conflicts)
+	}
+
+	select {
+	case askErr := <-result:
+		if askErr != nil {
+			t.Fatalf("Ask() error = %v", askErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the winning approval decision")
+	}
+	_ = winner // The winning decision is the only value released to the tool.
 }
