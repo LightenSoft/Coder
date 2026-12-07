@@ -386,7 +386,6 @@ func TestResolveByIDConcurrentOppositeDecisionsHaveSingleWinner(t *testing.T) {
 	_ = winner // The winning decision is the only value released to the tool.
 }
 
-
 func TestResolveByIDWithPolicyRejectsPendingDecisionAfterOperationCancellation(t *testing.T) {
 	broker := NewBroker()
 	operationID := "operation-inactive"
