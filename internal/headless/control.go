@@ -80,7 +80,7 @@ func serveControlProtocol(
 	writer := &controlProtocolWriter{output: output}
 	first, err := receiveControlMessage(ctx, incoming)
 	if err != nil {
-		if errors.Is(err, io.EOF) {
+		if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 			cancel()
 			return nil
 		}
