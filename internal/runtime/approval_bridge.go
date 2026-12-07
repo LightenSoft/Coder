@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 
 	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/approval"
@@ -11,6 +12,10 @@ import (
 )
 
 const approvalObserverBufferSize = 128
+
+var commandSecretFlagPattern = regexp.MustCompile(
+	`(?i)(--?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|secret|authorization)(?:=|\\s+))(?:"[^"]*"|'[^']*'|[^\\s,"';&]+)`,
+)
 
 // approvalBridgeExecutor preserves the agent executor while adapting the
 // approval broker to engine-owned events and explicit host responses.
@@ -137,7 +142,7 @@ func mapApprovalEvent(value approval.Event) (engine.Event, bool) {
 		return engine.Event{}, false
 	}
 
-	arguments := activityevents.FormatPayload(request.Call.Input)
+	arguments := formatApprovalArguments(request.Call.Input)
 	preview, _, _ := activityevents.FormatOutputPreview(arguments, 4*1024)
 	approvalDTO := &engine.Approval{
 		ID:               request.ID,
@@ -158,4 +163,12 @@ func mapApprovalEvent(value approval.Event) (engine.Event, bool) {
 		OccurredAt:  occurredAt,
 		Approval:    approvalDTO,
 	}, true
+}
+
+
+// formatApprovalArguments redacts both structured credential fields and
+// credential values commonly passed as command-line flags.
+func formatApprovalArguments(value any) string {
+	preview := activityevents.FormatPayload(value)
+	return commandSecretFlagPattern.ReplaceAllString(preview, "$1[REDACTED]")
 }
