@@ -456,10 +456,10 @@ func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID stri
 	idempotencyHash := sha256.Sum256([]byte(request.IdempotencyKey))
 	fingerprint := sha256.Sum256([]byte(request.SessionID + "\x00" + request.Prompt))
 	record := struct {
-		Version            int            `json:"version"`
-		IdempotencyKeyHash string         `json:"idempotency_key_hash"`
-		EventSequence      uint64         `json:"event_sequence"`
-		RequestFingerprint string         `json:"request_fingerprint"`
+		Version            int              `json:"version"`
+		IdempotencyKeyHash string           `json:"idempotency_key_hash"`
+		EventSequence      uint64           `json:"event_sequence"`
+		RequestFingerprint string           `json:"request_fingerprint"`
 		Operation          engine.Operation `json:"operation"`
 	}{
 		Version:            1,
@@ -484,4 +484,3 @@ func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID stri
 		t.Fatalf("AppendOperationRecord() error = %v", err)
 	}
 }
-
