@@ -190,28 +190,28 @@ type PlanningSnapshot struct {
 }
 
 type GetPlanningSnapshotRequest struct {
-	SessionID string
+	SessionID string `json:"session_id"`
 }
 
 type DecideRecommendationRequest struct {
-	SessionID        string
-	RecommendationID string
-	Action            PlanningDecisionAction
-	Feedback          string
+	SessionID        string                 `json:"session_id"`
+	RecommendationID string                 `json:"recommendation_id"`
+	Action            PlanningDecisionAction `json:"action"`
+	Feedback          string                 `json:"feedback,omitempty"`
 }
 
 type DecidePlanApprovalRequest struct {
-	SessionID string
-	Action    PlanningDecisionAction
-	Feedback  string
+	SessionID string                 `json:"session_id"`
+	Action    PlanningDecisionAction `json:"action"`
+	Feedback  string                 `json:"feedback,omitempty"`
 }
 
 type AmendPlanRequest struct {
-	SessionID string
-	Input     PlanAmendmentInput
+	SessionID string             `json:"session_id"`
+	Input     PlanAmendmentInput `json:"amendment"`
 }
 
 type SetPlanStatusRequest struct {
-	SessionID string
-	Status    PlanStatus
+	SessionID string     `json:"session_id"`
+	Status    PlanStatus `json:"status"`
 }
