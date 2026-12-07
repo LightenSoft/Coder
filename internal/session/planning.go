@@ -243,9 +243,6 @@ func (s *Store) ProposeRecommendation(sessionID string, recommendation PlanningR
 	if err != nil {
 		return PlanningWorkflow{}, err
 	}
-	if expectedRevision > 0 && workflow.Revision != expectedRevision {
-		return PlanningWorkflow{}, fmt.Errorf("%w: workflow is at revision %d, expected %d", ErrStaleRevision, workflow.Revision, expectedRevision)
-	}
 	if workflow.Stage != PlanningRecommendations {
 		return PlanningWorkflow{}, fmt.Errorf("recommendations cannot be changed while planning stage is %s", workflow.Stage)
 	}
@@ -309,6 +306,9 @@ func (s *Store) DecideRecommendationAtRevision(sessionID, recommendationID strin
 	workflow, err := s.loadPlanningLocked(sessionID)
 	if err != nil {
 		return PlanningWorkflow{}, err
+	}
+	if expectedRevision > 0 && workflow.Revision != expectedRevision {
+		return PlanningWorkflow{}, fmt.Errorf("%w: workflow is at revision %d, expected %d", ErrStaleRevision, workflow.Revision, expectedRevision)
 	}
 	if workflow.Stage != PlanningRecommendations {
 		return PlanningWorkflow{}, fmt.Errorf("recommendation decisions are not expected during %s", workflow.Stage)
