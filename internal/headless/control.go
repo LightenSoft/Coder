@@ -1,8 +1,8 @@
 package headless
 
 import (
-	"context"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +34,9 @@ func serveControlProtocol(
 	}
 	if output == nil {
 		return errors.New("control protocol requires stdout")
+	}
+	if service == nil {
+		return errors.New("control protocol requires an engine service")
 	}
 
 	type inbound struct {
