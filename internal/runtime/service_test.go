@@ -20,6 +20,15 @@ func newEngineServiceFixture(
 	hasExistingSession bool,
 	agent *fakeAgentRuntime,
 ) (*engineService, *Runtime, *session.Store) {
+	return newEngineServiceFixtureWithSetup(t, hasExistingSession, agent, nil)
+}
+
+func newEngineServiceFixtureWithSetup(
+	t *testing.T,
+	hasExistingSession bool,
+	agent *fakeAgentRuntime,
+	setup func(*session.Store, string),
+) (*engineService, *Runtime, *session.Store) {
 	t.Helper()
 	store, err := session.NewStore(t.TempDir(), "/workspace/project")
 	if err != nil {
@@ -31,6 +40,9 @@ func newEngineServiceFixture(
 	}
 	if agent == nil {
 		agent = &fakeAgentRuntime{}
+	}
+	if setup != nil {
+		setup(store, sessionID)
 	}
 	holder := &agentRuntimeHolder{}
 	holder.Set(agent)
@@ -233,8 +245,9 @@ func TestCloseSessionRejectsUnresolvedOperation(t *testing.T) {
 
 func TestResumeSessionReconcilesInterruptedOperationAfterRestart(t *testing.T) {
 	agent := &fakeAgentRuntime{uncertain: []string{"run_command"}}
-	service, runtime, store := newEngineServiceFixture(t, true, agent)
-	seedInterruptedOperation(t, store, runtime.SessionID)
+	service, runtime, _ := newEngineServiceFixtureWithSetup(t, true, agent, func(store *session.Store, sessionID string) {
+		seedInterruptedOperation(t, store, sessionID)
+	})
 
 	result, err := service.ResumeSession(context.Background(), engine.ResumeSessionRequest{SessionID: runtime.SessionID})
 	if err != nil {
@@ -255,8 +268,9 @@ func TestResumeSessionReconcilesInterruptedOperationAfterRestart(t *testing.T) {
 
 func TestResumeSessionKeepsUnknownOutcomeBlockedWhenReconciliationFails(t *testing.T) {
 	agent := &fakeAgentRuntime{recoverErr: errors.New("private checkpoint details")}
-	service, runtime, store := newEngineServiceFixture(t, true, agent)
-	seedInterruptedOperation(t, store, runtime.SessionID)
+	service, runtime, _ := newEngineServiceFixtureWithSetup(t, true, agent, func(store *session.Store, sessionID string) {
+		seedInterruptedOperation(t, store, sessionID)
+	})
 
 	result, err := service.ResumeSession(context.Background(), engine.ResumeSessionRequest{SessionID: runtime.SessionID})
 	if err != nil {
