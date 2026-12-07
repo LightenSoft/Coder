@@ -101,10 +101,10 @@ func TestEngineServicePersistsRecommendationAndFinalPlanDecisions(t *testing.T) 
 
 	snapshot, err := service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
 		SessionID:                runtime.SessionID,
-		RecommendationID:        recommendation.ID,
+		RecommendationID:         recommendation.ID,
 		ExpectedWorkflowRevision: workflow.Revision,
-		Action:           engine.PlanningDecisionSuggestChanges,
-		Feedback:         "Keep the typed contract independent from session storage types",
+		Action:                   engine.PlanningDecisionSuggestChanges,
+		Feedback:                 "Keep the typed contract independent from session storage types",
 	})
 	if err != nil {
 		t.Fatalf("request recommendation changes: %v", err)
@@ -231,7 +231,7 @@ func TestEngineServiceRejectsPlanMutationDuringActiveOperation(t *testing.T) {
 
 	_, amendErr := service.AmendPlan(context.Background(), engine.AmendPlanRequest{
 		SessionID: runtime.SessionID, ExpectedPlanRevision: planRevision + 1,
-		Input:     engine.PlanAmendmentInput{Reason: "Change scope", Summary: "Add a task", AddTasks: []engine.PlanTask{{Title: "New task"}}},
+		Input: engine.PlanAmendmentInput{Reason: "Change scope", Summary: "Add a task", AddTasks: []engine.PlanTask{{Title: "New task"}}},
 	})
 	if !engine.IsCode(amendErr, engine.CodeConflict) {
 		t.Fatalf("AmendPlan() error = %v, want conflict", amendErr)
