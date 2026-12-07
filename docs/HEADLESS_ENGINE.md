@@ -9,6 +9,21 @@ local sidecar.
     make build-engine
     ./bin/coder-engine --config ~/.coder/config.toml --workspace /path/to/project
 
+The Tauri host embeds `coder-engine` as an external binary. From the Go
+repository, build all three initial desktop targets into the adjacent
+Coder-IDE checkout with:
+
+    make build-engine-sidecar-matrix
+
+Or build one target explicitly:
+
+    make build-engine-sidecar GOOS=darwin GOARCH=arm64 SIDECAR_TARGET_TRIPLE=aarch64-apple-darwin
+
+Override `SIDECAR_DIR` when the desktop checkout is not at
+`../Coder-IDE/desktop/src-tauri/binaries`. The matrix uses
+`CGO_ENABLED=0` and Go's native cross-compilers; it does not replace native
+launch/smoke validation on each OS.
+
 The configuration must contain a selected `model.provider`, `model.base_url`,
 and `model.model`. The executable does not perform local model discovery,
 prompt for a selection, or write configuration changes. The `--workspace` flag
