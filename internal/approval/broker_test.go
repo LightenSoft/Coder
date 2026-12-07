@@ -428,7 +428,6 @@ func TestResolveByIDWithPolicyRejectsPendingDecisionAfterOperationCancellation(t
 	}
 }
 
-
 func TestResolvePreservesLegacyIDLessTUIRequests(t *testing.T) {
 	broker := NewBroker()
 	reply := make(chan bool, 1)
