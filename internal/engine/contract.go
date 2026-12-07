@@ -86,20 +86,23 @@ type EngineService interface {
 	GetPlanningSnapshot(ctx context.Context, request GetPlanningSnapshotRequest) (PlanningSnapshot, error)
 
 	// DecideRecommendation persists an explicit decision for one pending design
-	// recommendation. The store validates the workflow stage and recommendation ID.
+	// recommendation. The request must include the workflow revision from the
+	// reviewed snapshot; stale revisions return CodeConflict.
 	DecideRecommendation(ctx context.Context, request DecideRecommendationRequest) (PlanningSnapshot, error)
 
 	// DecidePlanApproval persists the explicit user decision for a proposed final
-	// implementation plan. This is a separate gate from recommendation decisions.
+	// implementation plan against the reviewed workflow and plan revisions. This
+	// is a separate gate from recommendation decisions.
 	DecidePlanApproval(ctx context.Context, request DecidePlanApprovalRequest) (PlanningSnapshot, error)
 
 	// AmendPlan applies a revisioned, audited change to an approved active or
-	// paused plan. Completed work remains immutable and in-progress work requires
-	// checkpoint notes before structural changes.
+	// paused plan. The request must identify the reviewed plan revision.
+	// Completed work remains immutable and in-progress work requires checkpoint
+	// notes before structural changes.
 	AmendPlan(ctx context.Context, request AmendPlanRequest) (PlanningSnapshot, error)
 
 	// SetPlanStatus changes an approved plan between active, paused and cancelled
-	// states using the durable store's transition rules.
+	// states using the durable store's transition rules and the reviewed revision.
 	SetPlanStatus(ctx context.Context, request SetPlanStatusRequest) (PlanningSnapshot, error)
 
 	// RespondToApproval resolves one pending tool approval. Repeating the same
