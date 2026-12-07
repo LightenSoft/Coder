@@ -385,3 +385,46 @@ func TestResolveByIDConcurrentOppositeDecisionsHaveSingleWinner(t *testing.T) {
 	}
 	_ = winner // The winning decision is the only value released to the tool.
 }
+
+
+func TestResolveByIDWithPolicyRejectsPendingDecisionAfterOperationCancellation(t *testing.T) {
+	broker := NewBroker()
+	operationID := "operation-inactive"
+	ctx := WithOperationScope(context.Background(), operationID, "0123456789abcdef01234567")
+	events, unsubscribe, err := broker.Subscribe(operationID, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+
+	result := make(chan error, 1)
+	go func() {
+		_, askErr := broker.Ask(ctx, agentic.ToolUse{Name: "run_command"})
+		result <- askErr
+	}()
+
+	var request Event
+	select {
+	case request = <-events:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pending approval")
+	}
+	if err := broker.ResolveByIDWithPolicy(context.Background(), request.Request.ID, operationID, true, false); !errors.Is(err, ErrOperationInactive) {
+		t.Fatalf("inactive decision error = %v, want ErrOperationInactive", err)
+	}
+	if broker.PendingCount(operationID) != 1 {
+		t.Fatal("inactive decision unexpectedly resolved the approval")
+	}
+	if err := broker.ResolveByIDWithPolicy(context.Background(), request.Request.ID, operationID, true, true); err != nil {
+		t.Fatalf("active decision error = %v", err)
+	}
+	if err := broker.ResolveByIDWithPolicy(context.Background(), request.Request.ID, operationID, true, false); err != nil {
+		t.Fatalf("same-decision retry after resolution = %v, want idempotent success", err)
+	}
+	if err := broker.ResolveByIDWithPolicy(context.Background(), request.Request.ID, operationID, false, false); !errors.Is(err, ErrConflict) {
+		t.Fatalf("opposite decision retry = %v, want ErrConflict", err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("Ask() error = %v", err)
+	}
+}
