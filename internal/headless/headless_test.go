@@ -15,7 +15,7 @@ import (
 	"github.com/ubpat16/coder/internal/protocol"
 )
 
-func TestRunEmitsReadyMessageAndStopsOnCancellation(t *testing.T) {
+func TestRunEmitsReadyMessageAndSupportsControlHandshake(t *testing.T) {
 	root := t.TempDir()
 	workspaceRoot := filepath.Join(root, "workspace")
 	if err := os.MkdirAll(workspaceRoot, 0o700); err != nil {
@@ -34,12 +34,16 @@ func TestRunEmitsReadyMessageAndStopsOnCancellation(t *testing.T) {
 
 	reader, writer := io.Pipe()
 	defer reader.Close()
+	stdin, stdinWriter := io.Pipe()
+	defer stdinWriter.Close()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		err := Run(ctx, Options{
 			ConfigPath:    configPath,
 			WorkspaceRoot: workspaceRoot,
+			Stdin:         stdin,
 			Stdout:        writer,
 			Stderr:        io.Discard,
 			Version:       "test-version",
@@ -48,7 +52,8 @@ func TestRunEmitsReadyMessageAndStopsOnCancellation(t *testing.T) {
 		done <- err
 	}()
 
-	line, err := bufio.NewReader(reader).ReadString('\n')
+	stdoutReader := bufio.NewReader(reader)
+	line, err := stdoutReader.ReadString('\n')
 	if err != nil {
 		cancel()
 		t.Fatalf("read readiness message: %v", err)
@@ -80,21 +85,85 @@ func TestRunEmitsReadyMessageAndStopsOnCancellation(t *testing.T) {
 		t.Errorf("model identity = %s/%s, want %s/%s", ready.Provider, ready.Model, cfg.Model.Provider, cfg.Model.Model)
 	}
 
-	cancel()
+	decoder := protocol.NewDecoder(stdoutReader)
+	initializeParams, err := json.Marshal(protocol.InitializeParams{
+		Client:            protocol.ClientInfo{Name: "coder-ide", Version: "test-version"},
+		SupportedVersions: []protocol.Version{protocol.CurrentVersion},
+		Capabilities: []protocol.Capability{
+			{Name: "health.get", Required: true},
+			{Name: "shutdown", Required: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.WriteMessage(stdinWriter, protocol.Request{
+		Protocol: protocol.Name, Version: protocol.CurrentVersion, Type: protocol.MessageRequest,
+		ID: "initialize-1", Method: "initialize", Params: initializeParams,
+	}); err != nil {
+		t.Fatalf("write initialize request: %v", err)
+	}
+	message, err := decoder.Read()
+	if err != nil {
+		t.Fatalf("read initialize response: %v", err)
+	}
+	initializeResponse, ok := message.(protocol.Response)
+	if !ok || initializeResponse.ID != "initialize-1" {
+		t.Fatalf("initialize response = %#v", message)
+	}
+	var initializeResult protocol.InitializeResult
+	if err := json.Unmarshal(initializeResponse.Result, &initializeResult); err != nil {
+		t.Fatalf("decode initialize result: %v", err)
+	}
+	if initializeResult.ProtocolVersion != protocol.CurrentVersion ||
+		len(initializeResult.Capabilities) != 2 {
+		t.Fatalf("initialize result = %#v", initializeResult)
+	}
+
+	if err := protocol.WriteMessage(stdinWriter, protocol.Request{
+		Protocol: protocol.Name, Version: protocol.CurrentVersion, Type: protocol.MessageRequest,
+		ID: "health-1", Method: "health.get", Params: json.RawMessage("{}"),
+	}); err != nil {
+		t.Fatalf("write health request: %v", err)
+	}
+	message, err = decoder.Read()
+	if err != nil {
+		t.Fatalf("read health response: %v", err)
+	}
+	healthResponse, ok := message.(protocol.Response)
+	if !ok || healthResponse.ID != "health-1" {
+		t.Fatalf("health response = %#v", message)
+	}
+	var health map[string]any
+	if err := json.Unmarshal(healthResponse.Result, &health); err != nil {
+		t.Fatalf("decode health result: %v", err)
+	}
+	if health["state"] != "ready" || health["workspace"] != workspaceRoot {
+		t.Fatalf("health result = %#v", health)
+	}
+
+	if err := protocol.WriteMessage(stdinWriter, protocol.Request{
+		Protocol: protocol.Name, Version: protocol.CurrentVersion, Type: protocol.MessageRequest,
+		ID: "shutdown-1", Method: "shutdown", Params: json.RawMessage("{}"),
+	}); err != nil {
+		t.Fatalf("write shutdown request: %v", err)
+	}
+	message, err = decoder.Read()
+	if err != nil {
+		t.Fatalf("read shutdown response: %v", err)
+	}
+	shutdownResponse, ok := message.(protocol.Response)
+	if !ok || shutdownResponse.ID != "shutdown-1" {
+		t.Fatalf("shutdown response = %#v", message)
+	}
+
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("Run() after cancellation = %v", err)
+			t.Fatalf("Run() after protocol shutdown = %v", err)
 		}
 	case <-time.After(8 * time.Second):
 		t.Fatal("headless runtime did not shut down within its bounded cleanup window")
-	}
-	remaining, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatalf("read remaining stdout: %v", err)
-	}
-	if len(remaining) != 0 {
-		t.Errorf("stdout contains data after readiness line: %q", remaining)
 	}
 }
 

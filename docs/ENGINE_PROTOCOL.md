@@ -44,10 +44,13 @@ diagnostics, stack traces, and human-readable errors belong on stderr. The host
 must not write diagnostics to engine stdout. Concurrent writes to either stream
 must be serialized by the stream owner.
 
-At this phase, `coder-engine` still emits the readiness prelude and remains
-alive until process cancellation. DTOs, validation, framing and handshake
-semantics are defined here; reading requests and dispatching them onto
-`EngineService` are later phase work.
+The control plane currently accepts `initialize`, `health.get`, and
+`shutdown`. Initialization negotiates the `health.get` and `shutdown`
+capabilities. Health responses expose the transport-neutral engine health
+snapshot. Shutdown acknowledges the request and begins bounded runtime
+cleanup. Prompt/session/approval RPC dispatch is intentionally not part of
+this lifecycle-control slice and will be added in the subsequent protocol
+integration work.
 
 ## Common message envelope
 
@@ -158,9 +161,22 @@ capability is unsupported, initialization fails with `unsupported_capability`.
 Unknown optional capabilities are omitted from the result. The host must treat
 only returned capabilities as enabled.
 
-This bootstrap release advertises no operation capabilities. Later work adds
-operation submission, snapshots, event subscriptions, approvals and
-cancellation as negotiated capabilities/methods.
+The current lifecycle-control release advertises `health.get` and
+`shutdown`. Later work adds operation submission, session snapshots, event
+subscriptions, approvals and cancellation as negotiated capabilities/methods.
+
+### Lifecycle control methods
+
+- `health.get` takes an empty object and returns the engine's current service
+  state, binary version, workspace, startup time and active operation count.
+- `shutdown` takes an empty object, acknowledges with
+  `{ "stopping": true }`, and starts bounded engine resource cleanup.
+  Closing stdin without a partial frame is also treated as a graceful host
+  disconnect and starts the same cleanup path.
+
+The host must not restart a crashed process automatically and replay requests.
+It should surface the exit state and require an explicit restart so operation
+reconciliation can run before further work is submitted.
 
 ## NDJSON framing and failure behavior
 

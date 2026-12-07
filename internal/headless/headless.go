@@ -24,6 +24,7 @@ type Options struct {
 	ConfigPath    string
 	WorkspaceRoot string
 	Version       string
+	Stdin         io.Reader
 	Stdout        io.Writer
 	Stderr        io.Writer
 }
@@ -42,14 +43,18 @@ type ReadyMessage struct {
 }
 
 // Run loads an already-configured model, creates the shared runtime, writes a
-// single readiness message to stdout, and waits for process cancellation.
+// single readiness message to stdout, then serves the initialize/health/shutdown
+// lifecycle control protocol over stdin/stdout.
 //
 // It never discovers models, prompts on stdin, persists configuration changes,
-// or initializes Bubble Tea. After startup, ctx cancellation triggers the
-// runtime's bounded resource shutdown.
+// or initializes Bubble Tea. Parent cancellation, stdin EOF, or the explicit
+// shutdown method triggers the runtime's bounded resource cleanup.
 func Run(ctx context.Context, opts Options) (runErr error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if opts.Stdin == nil {
+		opts.Stdin = os.Stdin
 	}
 	if opts.Stdout == nil {
 		opts.Stdout = os.Stdout
@@ -60,6 +65,9 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 
 	restoreLogging := routeDiagnosticsTo(opts.Stderr)
 	defer restoreLogging()
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 
 	configPath := strings.TrimSpace(opts.ConfigPath)
 	if configPath == "" {
@@ -99,7 +107,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("resolve workspace: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := runCtx.Err(); err != nil {
 		return nil
 	}
 
@@ -107,7 +115,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if version == "" {
 		version = "dev"
 	}
-	appRuntime, err := applicationruntime.New(ctx, applicationruntime.Options{
+	appRuntime, err := applicationruntime.New(runCtx, applicationruntime.Options{
 		Config:        cfg,
 		ConfigPath:    configPath,
 		WorkspaceRoot: resolvedWorkspace.Root,
@@ -120,7 +128,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		appRuntime.Close(runErr)
 	}()
 
-	if err := ctx.Err(); err != nil {
+	if err := runCtx.Err(); err != nil {
 		return nil
 	}
 
@@ -140,8 +148,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		return fmt.Errorf("write startup readiness message: %w", err)
 	}
 
-	<-ctx.Done()
-	return nil
+	return serveControlProtocol(runCtx, cancelRun, opts.Stdin, opts.Stdout, appRuntime.Service, version)
 }
 
 // routeDiagnosticsTo keeps slog and the standard logger off stdout, which is
