@@ -61,6 +61,46 @@ func makeAgentStream(events ...agentic.StreamEvent) *agentic.StreamResult {
 	return stream
 }
 
+func TestAgentOperationExecutorUsesCurrentConversationAndLegacyHistory(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversationID, err := store.ResetConversation(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := []agentic.Message{
+		agentic.NewTextMessage(agentic.RoleUser, "legacy user turn"),
+		agentic.NewTextMessage(agentic.RoleAssistant, "legacy assistant turn"),
+	}
+	historyData, err := agentic.NewHistory(messages...).SaveJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveHistory(sessionID, historyData); err != nil {
+		t.Fatal(err)
+	}
+	agent := &fakeAgentRuntime{stream: makeAgentStream()}
+	executor := agentOperationExecutor{agent: agent, sessions: store}
+	_, err = executor.ExecuteOperation(context.Background(), engine.Operation{SessionID: sessionID}, "next prompt", func(engine.Event) {})
+	if err != nil {
+		t.Fatalf("ExecuteOperation() error = %v", err)
+	}
+	if agent.runConversationID != conversationID {
+		t.Fatalf("RunStream conversation ID = %q, want current generation %q", agent.runConversationID, conversationID)
+	}
+	if len(agent.runHistory) != 2 ||
+		agent.runHistory[0].GetTextContent() != "legacy user turn" ||
+		agent.runHistory[1].GetTextContent() != "legacy assistant turn" {
+		t.Fatalf("legacy history forwarded to execution = %#v", agent.runHistory)
+	}
+}
+
 func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 	stream := makeAgentStream(
 		agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "Hello "},
