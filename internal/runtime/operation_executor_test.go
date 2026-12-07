@@ -14,11 +14,11 @@ import (
 )
 
 type fakeAgentRuntime struct {
-	stream       *agentic.StreamResult
-	runErr       error
-	uncertain    []string
-	recoverErr   error
-	runCalls     int
+	stream                *agentic.StreamResult
+	runErr                error
+	uncertain             []string
+	recoverErr            error
+	runCalls              int
 	recoverCalls          int
 	runConversationID     string
 	runHistory            []agentic.Message
