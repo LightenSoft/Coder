@@ -18,6 +18,14 @@ type dispatcherStub struct {
 	respondFn   func(context.Context, engine.ApprovalResponse) error
 	subscribeFn func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
 	createFn    func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
+	healthFn    func(context.Context) (engine.HealthSnapshot, error)
+}
+
+func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
+	if s.healthFn != nil {
+		return s.healthFn(ctx)
+	}
+	return engine.HealthSnapshot{State: engine.ServiceStateReady}, nil
 }
 
 func (s *dispatcherStub) ListSessions(ctx context.Context) ([]engine.Session, error) {
