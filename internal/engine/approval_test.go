@@ -8,13 +8,13 @@ import (
 )
 
 type approvalTestExecutor struct {
-	entered   chan struct{}
-	once      sync.Once
-	mu        sync.Mutex
-	pending   int
-	calls     []ApprovalResponse
-	err       error
-	approvals   []Approval
+	entered      chan struct{}
+	once         sync.Once
+	mu           sync.Mutex
+	pending      int
+	calls        []ApprovalResponse
+	err          error
+	approvals    []Approval
 	allowPending []bool
 }
 
@@ -177,7 +177,6 @@ func TestOperationManagerListsPendingApprovalsFromExecutor(t *testing.T) {
 		t.Fatalf("unknown operation error = %v, want not_found", err)
 	}
 }
-
 
 func TestOperationManagerDisallowsNewApprovalAfterCancellation(t *testing.T) {
 	executor := newApprovalTestExecutor()
