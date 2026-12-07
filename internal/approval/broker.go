@@ -18,6 +18,7 @@ var (
 	ErrNotFound          = errors.New("approval request was not found")
 	ErrConflict          = errors.New("approval request is no longer pending or has a different decision")
 	ErrOperationMismatch = errors.New("approval request does not belong to the specified operation")
+	ErrOperationInactive = errors.New("operation is no longer accepting approval decisions")
 )
 
 type RequestState string
@@ -212,6 +213,13 @@ func (b *Broker) Resolve(req Request, approved bool) error {
 // ResolveByID validates the opaque request ID and operation ownership before
 // releasing a waiting tool. Repeating the same decision is idempotent.
 func (b *Broker) ResolveByID(ctx context.Context, approvalID, operationID string, approved bool) error {
+	return b.ResolveByIDWithPolicy(ctx, approvalID, operationID, approved, true)
+}
+
+// ResolveByIDWithPolicy optionally blocks a new decision after the owning
+// operation has entered a state that no longer accepts approval changes.
+// Already-recorded identical decisions remain idempotent.
+func (b *Broker) ResolveByIDWithPolicy(ctx context.Context, approvalID, operationID string, approved, allowPending bool) error {
 	if b == nil {
 		return errors.New("approval broker is unavailable")
 	}
@@ -250,6 +258,9 @@ func (b *Broker) ResolveByID(ctx context.Context, approvalID, operationID string
 	case RequestStateCancelled:
 		return ErrConflict
 	case RequestStatePending:
+		if !allowPending {
+			return ErrOperationInactive
+		}
 	default:
 		return ErrConflict
 	}
