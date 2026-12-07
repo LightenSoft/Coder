@@ -203,9 +203,19 @@ func (b *Broker) AskWithRisk(ctx context.Context, call agentic.ToolUse, riskLeve
 }
 
 // Resolve is the compatibility entry point used by the terminal UI.
+// ID-less requests are supported for legacy in-process callers that already
+// hold the private reply channel. Engine hosts must use ResolveByID instead.
 func (b *Broker) Resolve(req Request, approved bool) error {
 	if req.ID == "" {
-		return errors.New("approval request ID is required")
+		if req.Reply == nil {
+			return fmt.Errorf("approval request is no longer active")
+		}
+		select {
+		case req.Reply <- approved:
+			return nil
+		default:
+			return fmt.Errorf("approval request already resolved")
+		}
 	}
 	return b.ResolveByID(context.Background(), req.ID, req.OperationID, approved)
 }
