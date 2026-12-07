@@ -127,7 +127,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		appRuntime.Close(runErr)
 	}()
 
-	if err := ctx.Err(); err != nil {
+	if err := runCtx.Err(); err != nil {
 		return nil
 	}
 
