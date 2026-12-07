@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/session"
@@ -403,6 +402,3 @@ func cloneStringSlicePointer(value *[]string) *[]string {
 	copy := append([]string(nil), (*value)...)
 	return &copy
 }
-
-// Keep a compile-time reminder that our public timestamps are concrete UTC values.
-var _ = time.Time{}
