@@ -14,7 +14,7 @@ import (
 const approvalObserverBufferSize = 128
 
 var commandSecretFlagPattern = regexp.MustCompile(
-	`(?i)(--?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|secret|authorization)(?:=|\\s+))(?:"[^"]*"|'[^']*'|[^\\s,"';&]+)`,
+	`(?i)(--?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|secret|authorization)(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s,"';&]+)`,
 )
 
 // approvalBridgeExecutor preserves the agent executor while adapting the
@@ -164,7 +164,6 @@ func mapApprovalEvent(value approval.Event) (engine.Event, bool) {
 		Approval:    approvalDTO,
 	}, true
 }
-
 
 // formatApprovalArguments redacts both structured credential fields and
 // credential values commonly passed as command-line flags.
