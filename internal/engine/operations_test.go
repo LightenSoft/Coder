@@ -514,7 +514,6 @@ func TestOperationErrorsUseStableServiceCodes(t *testing.T) {
 	}
 }
 
-
 func TestRestoreMarksAwaitingApprovalForReconciliationWithoutRestartingPrompt(t *testing.T) {
 	request := SubmitOperationRequest{SessionID: testSessionID, IdempotencyKey: "approval-crashed", Prompt: "waiting for approval"}
 	record := operationJournalRecord{
