@@ -10,8 +10,7 @@ import (
 	"sync"
 	"time"
 
-	agentic "github.com/regularkevvv/agentic"
-
+	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/session"
 )
@@ -232,16 +231,15 @@ func (s *engineService) ResumeSession(
 	if err := requestContextError(ctx); err != nil {
 		return engine.ResumeSessionResult{}, err
 	}
+	transcript, err := s.runtime.Sessions.LoadTranscript(request.SessionID)
+	if err != nil {
+		return engine.ResumeSessionResult{}, mapSessionStoreError("could not load session transcript", err)
+	}
 	if err := s.runtime.Sessions.MarkActive(request.SessionID); err != nil {
 		return engine.ResumeSessionResult{}, mapSessionStoreError("could not activate session", err)
 	}
 	s.setRecovery(request.SessionID, recovery)
 	s.runtime.SessionID = request.SessionID
-
-	transcript, err := s.runtime.Sessions.LoadTranscript(request.SessionID)
-	if err != nil {
-		return engine.ResumeSessionResult{}, mapSessionStoreError("could not load session transcript", err)
-	}
 	entries := make([]engine.TranscriptEntry, 0, len(transcript.Records))
 	for _, record := range transcript.Records {
 		var role engine.TranscriptRole
@@ -304,9 +302,6 @@ func (s *engineService) CloseSession(ctx context.Context, request engine.CloseSe
 	if err := s.runtime.Sessions.MarkInactive(request.SessionID); err != nil {
 		return mapSessionStoreError("could not close session", err)
 	}
-	s.mu.Lock()
-	delete(s.recoveryBySession, request.SessionID)
-	s.mu.Unlock()
 	return nil
 }
 
@@ -436,7 +431,7 @@ func (s *engineService) sessionFromSummary(ctx context.Context, summary session.
 	}
 	value := engine.Session{
 		ID:        summary.ID,
-		Title:     summary.Title,
+		Title:     activityevents.FormatText(summary.Title),
 		Workspace: summary.Workspace,
 		Model:     summary.Model,
 		State:     engine.SessionStateInactive,
@@ -594,14 +589,4 @@ func mapSessionStoreError(message string, err error) error {
 		return engine.NewServiceError(engine.CodeNotFound, "session was not found", false, err)
 	}
 	return engine.NewServiceError(engine.CodeUnavailable, fmt.Sprintf("%s", message), true, err)
-}
-
-// ensureAgenticHistoryIsValid is kept close to the adapter to make legacy
-// history imports explicit and testable without exposing provider messages.
-func ensureAgenticHistoryIsValid(data []byte) error {
-	if len(data) == 0 {
-		return nil
-	}
-	_, err := agentic.LoadHistory(data)
-	return err
 }
