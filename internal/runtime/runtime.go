@@ -42,6 +42,7 @@ type Runtime struct {
 
 	Config                    config.Config
 	ConfigPath                string
+	Version                   string
 	Workspace                 *workspace.Workspace
 	Sessions                  *session.Store
 	SessionID                 string
@@ -51,6 +52,7 @@ type Runtime struct {
 	PlanEvents                <-chan session.PlanEvent
 	Engine                    *agent.Engine
 	Operations                *enginecontract.OperationManager
+	Service                   enginecontract.EngineService
 	agentProvider             *agentRuntimeHolder
 	CostService               *cost.Service
 	CostExportDir             string
@@ -91,6 +93,7 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 		AppContext:                appContext,
 		Config:                    opts.Config,
 		ConfigPath:                opts.ConfigPath,
+		Version:                   opts.Version,
 		AutoDetectCommandProfiles: opts.Config.Workspace.AutoDetectCommandProfiles,
 		telemetry:                 telemetry,
 		appSpan:                   appSpan,
@@ -183,13 +186,14 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 		store,
 		operationExecutor,
 		enginecontract.OperationManagerOptions{
-			Reconciler: agentOperationReconciler{agent: r.agentProvider},
+			Reconciler: agentOperationReconciler{agent: r.agentProvider, sessions: store},
 		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("initialize operation manager: %w", err)
 	}
 	operationExecutor.manager = r.Operations
+	r.Service = newEngineService(r)
 	return r, nil
 }
 
