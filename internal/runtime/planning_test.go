@@ -270,7 +270,7 @@ func TestEngineServicePlanningAPIsRejectMissingSessionsAndInvalidDecisions(t *te
 	}
 
 	_, err = service.DecideRecommendation(context.Background(), engine.DecideRecommendationRequest{
-		SessionID: missingSession, RecommendationID: "rec-missing", Action: engine.PlanningDecisionAction("maybe"),
+		SessionID: missingSession, RecommendationID: "rec-missing", ExpectedWorkflowRevision: 1, Action: engine.PlanningDecisionAction("maybe"),
 	})
 	if !engine.IsCode(err, engine.CodeInvalidArgument) {
 		t.Fatalf("invalid decision error = %v, want invalid_argument", err)
