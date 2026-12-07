@@ -143,7 +143,7 @@ func (s *engineService) CreateSession(
 	}
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
-	if err := requestContextError(ctx); err != nil {
+	if err := s.requireReady(ctx); err != nil {
 		return engine.Session{}, err
 	}
 
@@ -181,7 +181,7 @@ func (s *engineService) ResumeSession(
 
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
-	if err := requestContextError(ctx); err != nil {
+	if err := s.requireReady(ctx); err != nil {
 		return engine.ResumeSessionResult{}, err
 	}
 	summary, err := s.findSession(request.SessionID)
@@ -278,7 +278,7 @@ func (s *engineService) CloseSession(ctx context.Context, request engine.CloseSe
 
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
-	if err := requestContextError(ctx); err != nil {
+	if err := s.requireReady(ctx); err != nil {
 		return err
 	}
 	if _, err := s.findSession(request.SessionID); err != nil {
@@ -309,6 +309,11 @@ func (s *engineService) SubmitOperation(
 	ctx context.Context,
 	request engine.SubmitOperationRequest,
 ) (engine.Operation, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Operation{}, err
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
 	if err := s.requireReady(ctx); err != nil {
 		return engine.Operation{}, err
 	}
@@ -354,6 +359,11 @@ func (s *engineService) ReconcileOperation(ctx context.Context, request engine.R
 	if err := s.requireReady(ctx); err != nil {
 		return engine.Operation{}, err
 	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return engine.Operation{}, err
+	}
 	operation, err := s.runtime.Operations.ReconcileOperation(ctx, request)
 	if err != nil {
 		return engine.Operation{}, err
@@ -392,9 +402,11 @@ func (s *engineService) Close(ctx context.Context) error {
 		s.state = engine.ServiceStateStopping
 		s.mu.Unlock()
 		go func() {
+			s.sessionMu.Lock()
 			if s.runtime != nil {
 				s.runtime.Close(nil)
 			}
+			s.sessionMu.Unlock()
 			s.mu.Lock()
 			s.state = engine.ServiceStateStopped
 			s.mu.Unlock()
