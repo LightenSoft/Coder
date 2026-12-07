@@ -384,17 +384,19 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 		if params.AfterSequence != nil {
 			after = *params.AfterSequence
 		}
-		events, err := d.service.SubscribeOperationEvents(d.ctx, engine.SubscribeOperationEventsRequest{
+		subCtx, subCancel := context.WithCancel(d.ctx)
+		events, err := d.service.SubscribeOperationEvents(subCtx, engine.SubscribeOperationEventsRequest{
 			OperationID: params.OperationID, AfterSequence: after,
 		})
 		if err != nil {
+			subCancel()
 			return engineDispatchResult(nil, err)
 		}
 		id, err := newControlSubscriptionID()
 		if err != nil {
+			subCancel()
 			return fail("internal", "could not create event subscription", false)
 		}
-		subCtx, subCancel := context.WithCancel(d.ctx)
 		subscription := &controlSubscription{
 			id: id, operationID: params.OperationID, events: events, ctx: subCtx, cancel: subCancel,
 		}
