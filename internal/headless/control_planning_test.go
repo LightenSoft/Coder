@@ -10,12 +10,12 @@ import (
 
 type planningDispatcherStub struct {
 	engine.EngineService
-	snapshot engine.PlanningSnapshot
-	getFn func(context.Context, engine.GetPlanningSnapshotRequest) (engine.PlanningSnapshot, error)
+	snapshot         engine.PlanningSnapshot
+	getFn            func(context.Context, engine.GetPlanningSnapshotRequest) (engine.PlanningSnapshot, error)
 	recommendationFn func(context.Context, engine.DecideRecommendationRequest) (engine.PlanningSnapshot, error)
-	planDecisionFn func(context.Context, engine.DecidePlanApprovalRequest) (engine.PlanningSnapshot, error)
-	amendFn func(context.Context, engine.AmendPlanRequest) (engine.PlanningSnapshot, error)
-	statusFn func(context.Context, engine.SetPlanStatusRequest) (engine.PlanningSnapshot, error)
+	planDecisionFn   func(context.Context, engine.DecidePlanApprovalRequest) (engine.PlanningSnapshot, error)
+	amendFn          func(context.Context, engine.AmendPlanRequest) (engine.PlanningSnapshot, error)
+	statusFn         func(context.Context, engine.SetPlanStatusRequest) (engine.PlanningSnapshot, error)
 }
 
 func (s *planningDispatcherStub) GetPlanningSnapshot(ctx context.Context, request engine.GetPlanningSnapshotRequest) (engine.PlanningSnapshot, error) {
