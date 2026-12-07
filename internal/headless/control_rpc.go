@@ -16,10 +16,10 @@ import (
 )
 
 const (
-	maxControlInFlight       = 16
-	maxControlSubscriptions   = 8
-	controlEventName          = "operation.event"
-	controlStreamClosedName   = "operation.stream.closed"
+	maxControlInFlight      = 16
+	maxControlSubscriptions = 8
+	controlEventName        = "operation.event"
+	controlStreamClosedName = "operation.stream.closed"
 )
 
 type controlInbound struct {
@@ -365,7 +365,7 @@ func (d *controlDispatcher) dispatch(request protocol.Request) (controlDispatchR
 
 	case "operations.events.subscribe":
 		var params struct {
-			OperationID  string  `json:"operation_id"`
+			OperationID   string  `json:"operation_id"`
 			AfterSequence *uint64 `json:"after_sequence"`
 		}
 		if err := decodeControlParams(request.Params, &params); err != nil || params.OperationID == "" {
@@ -559,17 +559,17 @@ func decodeControlParams(raw json.RawMessage, target any) error {
 }
 
 type wireOperation struct {
-	EventCursor    uint64                     `json:"event_cursor"`
-	ID             string                     `json:"id"`
-	SessionID      string                     `json:"session_id"`
-	Kind           engine.OperationKind       `json:"kind"`
-	State          engine.OperationState      `json:"state"`
-	SubmittedAt    time.Time                  `json:"submitted_at"`
-	StartedAt      time.Time                  `json:"started_at,omitempty"`
-	UpdatedAt      time.Time                  `json:"updated_at"`
-	FinishedAt     time.Time                  `json:"finished_at,omitempty"`
-	Result         *wireOperationResult        `json:"result,omitempty"`
-	Failure        *wireServiceError           `json:"failure,omitempty"`
+	EventCursor    uint64                       `json:"event_cursor"`
+	ID             string                       `json:"id"`
+	SessionID      string                       `json:"session_id"`
+	Kind           engine.OperationKind         `json:"kind"`
+	State          engine.OperationState        `json:"state"`
+	SubmittedAt    time.Time                    `json:"submitted_at"`
+	StartedAt      time.Time                    `json:"started_at,omitempty"`
+	UpdatedAt      time.Time                    `json:"updated_at"`
+	FinishedAt     time.Time                    `json:"finished_at,omitempty"`
+	Result         *wireOperationResult         `json:"result,omitempty"`
+	Failure        *wireServiceError            `json:"failure,omitempty"`
 	Reconciliation *wireOperationReconciliation `json:"reconciliation,omitempty"`
 }
 
@@ -580,21 +580,21 @@ type wireOperationResult struct {
 
 type wireServiceError struct {
 	Code      engine.ErrorCode `json:"code"`
-	Message   string            `json:"message"`
-	Retryable bool              `json:"retryable"`
+	Message   string           `json:"message"`
+	Retryable bool             `json:"retryable"`
 }
 
 type wireOperationReconciliation struct {
 	State              engine.RecoveryState `json:"state"`
-	UncertainToolNames []string              `json:"uncertain_tool_names,omitempty"`
-	Warnings           []string              `json:"warnings,omitempty"`
-	ReconciledAt       time.Time              `json:"reconciled_at"`
+	UncertainToolNames []string             `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string             `json:"warnings,omitempty"`
+	ReconciledAt       time.Time            `json:"reconciled_at"`
 }
 
 func toWireOperation(operation engine.Operation) wireOperation {
 	value := wireOperation{
 		EventCursor: operation.EventCursor,
-		ID: operation.ID, SessionID: operation.SessionID, Kind: operation.Kind,
+		ID:          operation.ID, SessionID: operation.SessionID, Kind: operation.Kind,
 		State: operation.State, SubmittedAt: operation.SubmittedAt,
 		StartedAt: operation.StartedAt, UpdatedAt: operation.UpdatedAt,
 		FinishedAt: operation.FinishedAt,
@@ -613,10 +613,10 @@ func toWireOperation(operation engine.Operation) wireOperation {
 	}
 	if operation.Reconciliation != nil {
 		value.Reconciliation = &wireOperationReconciliation{
-			State: operation.Reconciliation.State,
+			State:              operation.Reconciliation.State,
 			UncertainToolNames: append([]string(nil), operation.Reconciliation.UncertainToolNames...),
-			Warnings: append([]string(nil), operation.Reconciliation.Warnings...),
-			ReconciledAt: operation.Reconciliation.ReconciledAt,
+			Warnings:           append([]string(nil), operation.Reconciliation.Warnings...),
+			ReconciledAt:       operation.Reconciliation.ReconciledAt,
 		}
 	}
 	return value
