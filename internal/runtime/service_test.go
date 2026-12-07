@@ -94,7 +94,7 @@ func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSession() error = %v", err)
 	}
-	if created.ID == runtime.SessionID || created.Model != "local/model-v2" || created.State != engine.SessionStateActive {
+	if created.ID == originalSessionID || created.Model != "local/model-v2" || created.State != engine.SessionStateActive {
 		t.Fatalf("created session = %#v", created)
 	}
 	if runtime.SessionID != created.ID {
