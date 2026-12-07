@@ -19,6 +19,7 @@ import (
 type agentRuntime interface {
 	RunStream(context.Context, string, string, []agentic.Message) (*agentic.StreamResult, []string, error)
 	RecoverSession(context.Context, string, []agentic.Message) ([]agentic.Message, []string, error)
+	CloseSession(context.Context, string) error
 }
 
 // agentRuntimeHolder keeps the operation service pointed at the currently
@@ -66,6 +67,42 @@ func (h *agentRuntimeHolder) RecoverSession(
 	return engine.RecoverSession(ctx, conversationID, history)
 }
 
+func (h *agentRuntimeHolder) CloseSession(ctx context.Context, conversationID string) error {
+	engine := h.current()
+	if engine == nil {
+		return nil
+	}
+	return engine.CloseSession(ctx, conversationID)
+}
+
+// conversationForSession resolves the current Agentic generation while
+// importing legacy CLI history only when the durable harness has not yet been
+// initialized for that generation.
+func conversationForSession(store *session.Store, sessionID string) (string, []agentic.Message, error) {
+	conversationID := sessionID
+	if store == nil {
+		return conversationID, nil, nil
+	}
+	resolvedID, err := store.LoadConversationID(sessionID)
+	if err != nil {
+		return "", nil, fmt.Errorf("load session conversation generation: %w", err)
+	}
+	conversationID = resolvedID
+
+	data, err := store.LoadHistory(sessionID)
+	if err != nil {
+		return "", nil, fmt.Errorf("load legacy session history: %w", err)
+	}
+	if len(data) == 0 {
+		return conversationID, nil, nil
+	}
+	history, err := agentic.LoadHistory(data)
+	if err != nil {
+		return "", nil, fmt.Errorf("decode legacy session history: %w", err)
+	}
+	return conversationID, history.Messages, nil
+}
+
 const (
 	operationActivityBufferSize = 256
 	maxToolOutputPreviewBytes   = 16 * 1024
@@ -105,7 +142,12 @@ func (x agentOperationExecutor) ExecuteOperation(
 		defer unsubscribePlans()
 	}
 
-	stream, uncertainTools, err := x.agent.RunStream(ctx, operation.SessionID, prompt, nil)
+	ctx = session.WithID(ctx, operation.SessionID)
+	conversationID, history, err := conversationForSession(x.sessions, operation.SessionID)
+	if err != nil {
+		return engine.OperationResult{}, err
+	}
+	stream, uncertainTools, err := x.agent.RunStream(ctx, conversationID, prompt, history)
 	result := engine.OperationResult{Warnings: append([]string(nil), uncertainTools...)}
 	if err != nil {
 		return result, err
@@ -413,21 +455,30 @@ func mapActivityEvent(value activityevents.Event) (engine.Event, bool) {
 }
 
 type agentOperationReconciler struct {
-	agent agentRuntime
+	agent    agentRuntime
+	sessions *session.Store
 }
 
 func (x agentOperationReconciler) ReconcileOperation(
 	ctx context.Context,
 	operation engine.Operation,
 ) (engine.OperationReconciliation, error) {
-	_, uncertainTools, err := x.agent.RecoverSession(ctx, operation.SessionID, nil)
+	ctx = session.WithID(ctx, operation.SessionID)
+	conversationID, history, loadErr := conversationForSession(x.sessions, operation.SessionID)
+	if loadErr != nil {
+		return engine.OperationReconciliation{
+			State:    engine.RecoveryStateNeedsAttention,
+			Warnings: []string{"The previous session checkpoint could not be loaded; inspect the session before continuing."},
+		}, nil
+	}
+	_, uncertainTools, err := x.agent.RecoverSession(ctx, conversationID, history)
 	if err != nil {
 		if ctx.Err() != nil {
 			return engine.OperationReconciliation{}, ctx.Err()
 		}
 		return engine.OperationReconciliation{
 			State:    engine.RecoveryStateNeedsAttention,
-			Warnings: []string{activityevents.FormatText(err.Error())},
+			Warnings: []string{"The previous execution checkpoint could not be reconciled; inspect the session before continuing."},
 		}, nil
 	}
 	if len(uncertainTools) > 0 {
