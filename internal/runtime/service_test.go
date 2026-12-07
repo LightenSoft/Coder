@@ -2,12 +2,15 @@ package runtime
 
 import (
 	"context"
-	agentic "github.com/regularkevvv/agentic"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	agentic "github.com/regularkevvv/agentic"
 
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/engine"
@@ -57,13 +60,13 @@ func newEngineServiceFixtureWithSetup(
 		t.Fatal(err)
 	}
 	runtime := &Runtime{
-		Config:            config.Default(),
-		Version:           "test-version",
-		Sessions:          store,
-		SessionID:         sessionID,
-		HasActiveSession:  hasExistingSession,
-		Operations:        operations,
-		agentProvider:     holder,
+		Config:           config.Default(),
+		Version:          "test-version",
+		Sessions:         store,
+		SessionID:        sessionID,
+		HasActiveSession: hasExistingSession,
+		Operations:       operations,
+		agentProvider:    holder,
 	}
 	service := newEngineService(runtime)
 	runtime.Service = service
@@ -383,10 +386,10 @@ func seedReconciledOperation(t *testing.T, store *session.Store, sessionID strin
 	t.Helper()
 	now := time.Now().UTC()
 	record := struct {
-		Version            int            `json:"version"`
-		IdempotencyKeyHash string         `json:"idempotency_key_hash"`
-		EventSequence      uint64         `json:"event_sequence"`
-		RequestFingerprint string         `json:"request_fingerprint"`
+		Version            int              `json:"version"`
+		IdempotencyKeyHash string           `json:"idempotency_key_hash"`
+		EventSequence      uint64           `json:"event_sequence"`
+		RequestFingerprint string           `json:"request_fingerprint"`
 		Operation          engine.Operation `json:"operation"`
 	}{
 		Version:            1,
