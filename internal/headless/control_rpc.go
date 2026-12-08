@@ -315,6 +315,46 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		value, err := d.service.GetSessionRecoverySnapshot(ctx, engine.GetSessionRecoverySnapshotRequest{SessionID: params.SessionID})
 		return engineDispatchResult(value, err)
 
+	case "sessions.checkpoints.list":
+		var params struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "sessions.checkpoints.list parameters are invalid", false)
+		}
+		value, err := d.service.ListSessionCheckpoints(ctx, engine.ListSessionCheckpointsRequest{SessionID: params.SessionID})
+		return engineDispatchResult(value, err)
+
+	case "sessions.checkpoints.restore":
+		var params struct {
+			SessionID               string `json:"session_id"`
+			CheckpointID            string `json:"checkpoint_id"`
+			ExpectedLastOperationID string `json:"expected_last_operation_id"`
+		}
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "sessions.checkpoints.restore parameters are invalid", false)
+		}
+		value, err := d.service.RestoreSessionCheckpoint(ctx, engine.RestoreSessionCheckpointRequest{
+			SessionID: params.SessionID,
+			CheckpointID: params.CheckpointID,
+			ExpectedLastOperationID: params.ExpectedLastOperationID,
+		})
+		return engineDispatchResult(value, err)
+
+	case "sessions.checkpoints.review.acknowledge":
+		var params struct {
+			SessionID    string `json:"session_id"`
+			CheckpointID string `json:"checkpoint_id"`
+		}
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "sessions.checkpoints.review.acknowledge parameters are invalid", false)
+		}
+		value, err := d.service.AcknowledgeSessionCheckpointReview(ctx, engine.AcknowledgeSessionCheckpointReviewRequest{
+			SessionID: params.SessionID,
+			CheckpointID: params.CheckpointID,
+		})
+		return engineDispatchResult(value, err)
+
 	case "operations.submit":
 		var params struct {
 			SessionID      string `json:"session_id"`
