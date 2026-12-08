@@ -14,7 +14,6 @@ func TestRecoveryDetailsExposeOnlyDurableFrontierMetadata(t *testing.T) {
 	snapshot := harness.Snapshot{
 		Cursor: 42, State: harness.SessionSuspended, RunID: "run-safe-01",
 		Pending: []harness.QueueEntry{{
-			ID: "queue-1", Kind: harness.QueueFollowUp,
 			Message: agentic.NewTextMessage(agentic.RoleUser, "private pending prompt"),
 		}},
 		Messages: []agentic.Message{agentic.NewTextMessage(agentic.RoleUser, "private transcript")},
