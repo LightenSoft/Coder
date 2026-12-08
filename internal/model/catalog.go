@@ -38,6 +38,21 @@ const (
 	maxModelIDBytes     = 256
 )
 
+// DefaultBaseURL returns the built-in endpoint for a first-party provider.
+// A custom OpenAI-compatible endpoint must be supplied explicitly.
+func DefaultBaseURL(provider string) string {
+	switch provider {
+	case "lm_studio":
+		return defaultLMStudioURL
+	case "ollama":
+		return defaultOllamaURL
+	case "openai":
+		return defaultOpenAIURL
+	default:
+		return ""
+	}
+}
+
 func defaultProviderDefinitions() []providerDefinition {
 	return []providerDefinition{
 		{id: "lm_studio", label: "LM Studio", baseURL: defaultLMStudioURL, discovery: true},
@@ -177,6 +192,12 @@ func safeBaseURL(value string) string {
 	parsed.ForceQuery = false
 	parsed.Fragment = ""
 	return strings.TrimRight(parsed.String(), "/")
+}
+
+// SafeBaseURL removes URL user-info, query strings and fragments before an
+// endpoint is returned to a desktop host.
+func SafeBaseURL(value string) string {
+	return safeBaseURL(value)
 }
 
 // HasConfiguredCredential reports only whether a credential is available. It
