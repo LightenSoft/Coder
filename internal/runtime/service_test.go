@@ -6,9 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -709,5 +712,77 @@ func TestMapModelPreflightErrorUsesStableServiceCodes(t *testing.T) {
 				t.Fatalf("mapped error = %v, want code %q", err, test.want)
 			}
 		})
+	}
+}
+
+
+func TestSelectModelDoesNotCarryCredentialsToAnotherProviderEndpoint(t *testing.T) {
+	root := t.TempDir()
+	workspaceRoot := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(workspaceRoot, 0o700); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	const previousSecret = "old-provider-secret"
+	const nextSecret = "new-openai-secret"
+	t.Setenv("CODER_OLD_PROVIDER_KEY", previousSecret)
+	t.Setenv("OPENAI_API_KEY", nextSecret)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if got := r.Header.Get("Authorization"); got != "Bearer "+nextSecret {
+			t.Errorf("new provider authorization = %q, want only the new provider credential", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-next"}]}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Model.Provider = "openai_compatible"
+	cfg.Model.BaseURL = "http://127.0.0.1:1/v1"
+	cfg.Model.Model = "old-model"
+	cfg.Model.APIKeyEnv = "CODER_OLD_PROVIDER_KEY"
+	cfg.Sessions.Directory = filepath.Join(root, "sessions")
+	configPath := filepath.Join(root, "config.toml")
+	if err := config.Save(configPath, cfg); err != nil {
+		t.Fatalf("save initial config: %v", err)
+	}
+
+	runtime, err := New(context.Background(), Options{
+		Config:        cfg,
+		ConfigPath:    configPath,
+		WorkspaceRoot: workspaceRoot,
+		Version:       "test",
+	})
+	if err != nil {
+		t.Fatalf("New() runtime error = %v", err)
+	}
+	defer runtime.Close(nil)
+
+	snapshot, err := runtime.Service.SelectModel(context.Background(), engine.SelectModelRequest{
+		Provider: "openai",
+		BaseURL:  server.URL + "/v1",
+		Model:    "gpt-next",
+	})
+	if err != nil {
+		t.Fatalf("SelectModel() error = %v", err)
+	}
+	if snapshot.Provider != "openai" || snapshot.Model != "gpt-next" {
+		t.Fatalf("selected model snapshot = %#v", snapshot)
+	}
+	if requests.Load() < 2 {
+		t.Fatalf("new provider received %d discovery/preflight requests, want preflight and snapshot discovery", requests.Load())
+	}
+
+	persisted, err := config.Load(configPath)
+	if err != nil {
+		t.Fatalf("load persisted config: %v", err)
+	}
+	if persisted.Model.APIKey == previousSecret || persisted.Model.APIKeyEnv == "CODER_OLD_PROVIDER_KEY" {
+		t.Fatalf("previous provider credential was persisted for the new endpoint: %#v", persisted.Model)
+	}
+	if runtime.Config.Model.APIKey == previousSecret || runtime.Config.Model.APIKeyEnv == "CODER_OLD_PROVIDER_KEY" {
+		t.Fatalf("previous provider credential remained in runtime config: %#v", runtime.Config.Model)
 	}
 }
