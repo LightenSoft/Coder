@@ -118,12 +118,14 @@ type RecoveryFrontier struct {
 
 // SessionRecovery reports what happened while restoring a durable session.
 type SessionRecovery struct {
-	State              RecoveryState     `json:"state"`
-	UncertainToolNames []string          `json:"uncertain_tool_names,omitempty"`
-	Warnings           []string          `json:"warnings,omitempty"`
-	RecoveredAt        time.Time         `json:"recovered_at,omitempty"`
-	Frontier           *RecoveryFrontier `json:"frontier,omitempty"`
-	AvailableActions   []RecoveryAction  `json:"available_actions,omitempty"`
+	State                RecoveryState     `json:"state"`
+	UncertainToolNames   []string          `json:"uncertain_tool_names,omitempty"`
+	Warnings             []string          `json:"warnings,omitempty"`
+	RecoveredAt          time.Time         `json:"recovered_at,omitempty"`
+	Frontier             *RecoveryFrontier `json:"frontier,omitempty"`
+	AvailableActions     []RecoveryAction  `json:"available_actions,omitempty"`
+	RequiresReview       bool              `json:"requires_review,omitempty"`
+	RestoredCheckpointID string            `json:"restored_checkpoint_id,omitempty"`
 }
 
 // ResumeSessionRequest identifies the durable session to activate.
@@ -142,6 +144,46 @@ type ResumeSessionResult struct {
 	Session    Session           `json:"session"`
 	Transcript []TranscriptEntry `json:"transcript"`
 	Recovery   SessionRecovery   `json:"recovery"`
+}
+
+// SessionCheckpoint is metadata for an immutable saved conversation context.
+// It does not represent a workspace-filesystem or external-system snapshot.
+type SessionCheckpoint struct {
+	ID                 string    `json:"id"`
+	SessionID          string    `json:"session_id"`
+	OperationID        string    `json:"operation_id"`
+	CreatedAt          time.Time `json:"created_at"`
+	JournalCursor      uint64    `json:"journal_cursor"`
+	MessageCount       int       `json:"message_count"`
+	TranscriptMessages int       `json:"transcript_messages"`
+}
+
+type ListSessionCheckpointsRequest struct {
+	SessionID string
+}
+
+type ListSessionCheckpointsResult struct {
+	SessionID   string             `json:"session_id"`
+	Checkpoints []SessionCheckpoint `json:"checkpoints"`
+	HasMore     bool               `json:"has_more"`
+}
+
+type RestoreSessionCheckpointRequest struct {
+	SessionID              string
+	CheckpointID           string
+	ExpectedLastOperationID string
+}
+
+type RestoreSessionCheckpointResult struct {
+	Session     Session           `json:"session"`
+	Transcript  []TranscriptEntry `json:"transcript"`
+	Recovery    SessionRecovery   `json:"recovery"`
+	Checkpoint  SessionCheckpoint `json:"checkpoint"`
+}
+
+type AcknowledgeSessionCheckpointReviewRequest struct {
+	SessionID    string
+	CheckpointID string
 }
 
 // CreateSessionRequest optionally selects the model recorded for the new
