@@ -17,6 +17,7 @@ import (
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/model"
 	"github.com/ubpat16/coder/internal/session"
 )
 
@@ -667,5 +668,46 @@ func TestSelectModelPersistsConfigAndSessionMetadataWithoutExposingCredential(t 
 	}
 	if strings.Contains(string(encoded), secret) {
 		t.Fatalf("model snapshot leaked environment credential: %s", encoded)
+	}
+}
+
+
+func TestSelectModelReturnsTypedUnavailableProviderError(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	previous := runtime.Config.Model
+	_, err := service.SelectModel(context.Background(), engine.SelectModelRequest{
+		Provider: "lm_studio",
+		BaseURL:  "http://127.0.0.1:1/v1",
+		Model:    "missing-model",
+	})
+	if !engine.IsCode(err, engine.CodeUnavailable) {
+		t.Fatalf("unavailable provider error = %v, want unavailable", err)
+	}
+	if runtime.Config.Model != previous {
+		t.Fatalf("runtime model changed after failed preflight: got %#v, want %#v", runtime.Config.Model, previous)
+	}
+}
+
+func TestMapModelPreflightErrorUsesStableServiceCodes(t *testing.T) {
+	for _, test := range []struct {
+		kind string
+		want engine.ErrorCode
+	}{
+		{kind: "invalid_model", want: engine.CodeInvalidArgument},
+		{kind: "credentials_required", want: engine.CodeFailedPrecondition},
+		{kind: "credentials_invalid", want: engine.CodeFailedPrecondition},
+		{kind: "model_not_found", want: engine.CodeNotFound},
+		{kind: "unavailable", want: engine.CodeUnavailable},
+		{kind: "unexpected", want: engine.CodeFailedPrecondition},
+	} {
+		t.Run(test.kind, func(t *testing.T) {
+			err := mapModelPreflightError(&model.PreflightError{
+				Kind:    test.kind,
+				Message: "safe summary",
+			})
+			if !engine.IsCode(err, test.want) {
+				t.Fatalf("mapped error = %v, want code %q", err, test.want)
+			}
+		})
 	}
 }
