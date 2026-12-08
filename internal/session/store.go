@@ -385,7 +385,7 @@ func (s *Store) LoadHistory(id string) ([]byte, error) {
 		case "conversation_reset":
 			latest = nil
 		case "conversation_restore":
-			checkpoint, loadErr := s.loadCheckpointFile(id, record.CheckpointID)
+			checkpoint, loadErr := s.loadCheckpointFile(id, record.CheckpointID, nil)
 			if loadErr != nil {
 				return nil, fmt.Errorf("load restored conversation checkpoint: %w", loadErr)
 			}
@@ -434,7 +434,7 @@ func (s *Store) LoadTranscript(id string) (Transcript, error) {
 		case "conversation_reset":
 			transcript.Records = nil
 		case "conversation_restore":
-			checkpoint, loadErr := s.loadCheckpointFile(id, record.CheckpointID)
+			checkpoint, loadErr := s.loadCheckpointFile(id, record.CheckpointID, nil)
 			if loadErr != nil {
 				return Transcript{}, fmt.Errorf("load restored conversation checkpoint: %w", loadErr)
 			}
