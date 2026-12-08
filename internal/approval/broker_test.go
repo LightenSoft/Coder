@@ -458,7 +458,6 @@ func TestResolveRejectsLegacyRequestWithoutReplyChannel(t *testing.T) {
 	}
 }
 
-
 func TestPendingTotalTracksApprovalsAcrossOperations(t *testing.T) {
 	broker := NewBroker()
 	requests := broker.Requests()
