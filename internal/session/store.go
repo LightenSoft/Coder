@@ -32,9 +32,10 @@ type Record struct {
 	ConversationID    string               `json:"conversation_id,omitempty"`
 	TranscriptVersion int                  `json:"transcript_version,omitempty"`
 	EngineData        json.RawMessage      `json:"engine_data,omitempty"`
-	CheckpointID      string               `json:"checkpoint_id,omitempty"`
-	CheckpointTitle   string               `json:"checkpoint_title,omitempty"`
-	Checkpoint        *CheckpointSummary   `json:"checkpoint,omitempty"`
+	CheckpointID            string             `json:"checkpoint_id,omitempty"`
+	CheckpointTitle         string             `json:"checkpoint_title,omitempty"`
+	RestoreLastOperationID  string             `json:"restore_last_operation_id,omitempty"`
+	Checkpoint              *CheckpointSummary `json:"checkpoint,omitempty"`
 }
 
 // Transcript contains visible chat records and the format version declared by
