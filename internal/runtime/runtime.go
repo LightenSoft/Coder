@@ -197,9 +197,9 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 	return r, nil
 }
 
-// NewAgent creates an agent against this runtime's shared workspace, stores,
-// brokers, telemetry provider, and usage recorder. Hosts can use it to switch
-// model configuration without rebuilding application-wide services.
+// buildAgent prepares an agent against this runtime's shared workspace, stores,
+// brokers, telemetry provider, and usage recorder without activating it. Model
+// selection can validate a replacement before committing runtime configuration.
 func (r *Runtime) buildAgent(cfg config.Config) (*agent.Engine, error) {
 	if r == nil || r.Workspace == nil || r.Sessions == nil || r.Approval == nil || r.Activity == nil {
 		return nil, fmt.Errorf("application runtime is not fully initialized")
