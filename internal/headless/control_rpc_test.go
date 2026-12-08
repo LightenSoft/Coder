@@ -221,7 +221,7 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"sessions.checkpoints.list", "{\"session_id\":\"" + sessionID + "\"}"},
 		{"sessions.checkpoints.restore", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\",\"expected_last_operation_id\":\"" + operationID + "\"}"},
 		{"sessions.checkpoints.review.acknowledge", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\"}"},
-		{"sessions.create", "{\"model\":\"provider/model\"}"}
+		{"sessions.create", "{\"model\":\"provider/model\"}"},
 		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\"}"},
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
 		{"models.get", "{}"},
