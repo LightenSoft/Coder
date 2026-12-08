@@ -419,6 +419,48 @@ func TestListDerivesConciseTitleFromFirstUserRequest(t *testing.T) {
 	}
 }
 
+func TestAppendUserPromptIsIdempotentAndSetsSessionTitle(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.AppendUserPrompt(id, "op-first", "  Start the   workspace\nsetup  "); err != nil {
+		t.Fatal(err)
+	}
+	// Retrying an accepted operation must not duplicate its visible prompt.
+	if err := store.AppendUserPrompt(id, "op-first", "duplicate retry must be ignored"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendUserPrompt(id, "op-second", "Add the next feature"); err != nil {
+		t.Fatal(err)
+	}
+
+	transcript, err := store.LoadTranscript(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcript.Records) != 2 {
+		t.Fatalf("transcript has %d records, want 2: %#v", len(transcript.Records), transcript.Records)
+	}
+	if transcript.Records[0].Content != "  Start the   workspace\nsetup  " ||
+		transcript.Records[1].Content != "Add the next feature" {
+		t.Fatalf("transcript records = %#v", transcript.Records)
+	}
+
+	summaries, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 1 || summaries[0].Title != "Start the workspace setup" {
+		t.Fatalf("session summaries = %#v, want title from first accepted prompt", summaries)
+	}
+}
+
 func TestListTitleFollowsLatestConversationGeneration(t *testing.T) {
 	store, err := NewStore(t.TempDir(), "/workspace/project")
 	if err != nil {
