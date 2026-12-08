@@ -110,6 +110,16 @@ type EngineService interface {
 	// returns CodeConflict.
 	RespondToApproval(ctx context.Context, request ApprovalResponse) error
 
+	// GetUsageReport returns bounded usage aggregates using the existing
+	// usage repository and persisted pricing snapshots. Unknown pricing remains
+	// distinct from a zero-cost request.
+	GetUsageReport(ctx context.Context, filter UsageReportFilter) (UsageReport, error)
+
+	// ExportUsageCSV returns bounded request metadata as CSV content and a
+	// suggested filename. It never accepts or returns a filesystem path; the
+	// native host owns the save destination.
+	ExportUsageCSV(ctx context.Context, filter UsageReportFilter) (UsageCSVExport, error)
+
 	// GetModelSnapshot returns the configured provider/model and safe availability
 	// information for supported provider discovery endpoints.
 	GetModelSnapshot(ctx context.Context) (ModelSnapshot, error)
