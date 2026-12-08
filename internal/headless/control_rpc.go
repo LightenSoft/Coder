@@ -452,6 +452,22 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		value, err := d.service.SelectModel(ctx, params)
 		return engineDispatchResult(value, err)
 
+	case "usage.report.get":
+		var filter engine.UsageReportFilter
+		if err := decodeControlParams(request.Params, &filter); err != nil {
+			return fail("invalid_argument", "usage.report.get parameters are invalid", false)
+		}
+		value, err := d.service.GetUsageReport(ctx, filter)
+		return engineDispatchResult(value, err)
+
+	case "usage.export.csv":
+		var filter engine.UsageReportFilter
+		if err := decodeControlParams(request.Params, &filter); err != nil {
+			return fail("invalid_argument", "usage.export.csv parameters are invalid", false)
+		}
+		value, err := d.service.ExportUsageCSV(ctx, filter)
+		return engineDispatchResult(value, err)
+
 	case "operations.events.subscribe":
 		var params struct {
 			OperationID   string  `json:"operation_id"`

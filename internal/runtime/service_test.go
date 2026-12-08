@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,9 +21,11 @@ import (
 
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
+	"github.com/ubpat16/coder/internal/cost"
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/model"
 	"github.com/ubpat16/coder/internal/session"
+	"github.com/ubpat16/coder/internal/usage"
 )
 
 func newEngineServiceFixture(
@@ -781,5 +785,391 @@ func TestSelectModelDoesNotCarryCredentialsToAnotherProviderEndpoint(t *testing.
 	}
 	if runtime.Config.Model.APIKey == previousSecret || runtime.Config.Model.APIKeyEnv == "CODER_OLD_PROVIDER_KEY" {
 		t.Fatalf("previous provider credential remained in runtime config: %#v", runtime.Config.Model)
+	}
+}
+
+type engineUsageRepository struct {
+	records  []usage.Record
+	filter   usage.Filter
+	queryErr error
+	events   *[]string
+}
+
+func (r *engineUsageRepository) Record(context.Context, usage.Record) error {
+	return nil
+}
+
+func (r *engineUsageRepository) Query(_ context.Context, filter usage.Filter) ([]usage.Record, error) {
+	if r.events != nil {
+		*r.events = append(*r.events, "query")
+	}
+	r.filter = filter
+	if r.queryErr != nil {
+		return nil, r.queryErr
+	}
+	records := make([]usage.Record, 0, len(r.records))
+	for _, record := range r.records {
+		if !filter.From.IsZero() && record.CreatedAt.Before(filter.From) {
+			continue
+		}
+		if !filter.Until.IsZero() && !record.CreatedAt.Before(filter.Until) {
+			continue
+		}
+		if filter.Provider != "" && record.Provider != filter.Provider {
+			continue
+		}
+		if filter.Model != "" && record.Model != filter.Model {
+			continue
+		}
+		if filter.SessionID != "" && record.SessionID != filter.SessionID {
+			continue
+		}
+		if filter.TaskID != "" && record.TaskID != filter.TaskID {
+			continue
+		}
+		records = append(records, record)
+	}
+	sort.Slice(records, func(i, j int) bool {
+		return records[i].CreatedAt.After(records[j].CreatedAt)
+	})
+	if filter.Limit > 0 && len(records) > filter.Limit {
+		records = records[:filter.Limit]
+	}
+	return records, nil
+}
+
+func setUsageCostService(runtime *Runtime, repository usage.Repository, events *[]string) {
+	var flush cost.FlushFunc
+	if events != nil {
+		flush = func(context.Context) error {
+			*events = append(*events, "flush")
+			return nil
+		}
+	}
+	runtime.CostService = cost.NewService(repository, flush)
+}
+
+func TestGetUsageReportFlushesAndAppliesEveryFilter(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	now := time.Now().UTC()
+	knownCost := 0.0125
+	events := []string{}
+	repository := &engineUsageRepository{
+		events: &events,
+		records: []usage.Record{
+			{
+				ID: "priced", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
+				TaskID: "task-a", EstimatedCostUSD: &knownCost, Currency: usage.CurrencyUSD,
+				PricingStatus: usage.PricingPriced, Succeeded: true,
+				ModelUsage: usage.ModelUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150},
+				CreatedAt:  now.Add(-time.Hour),
+			},
+			{
+				ID: "unknown", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
+				TaskID: "task-a", PricingStatus: usage.PricingUnknown, Succeeded: false,
+				ModelUsage: usage.ModelUsage{InputTokens: 20, TotalTokens: 20},
+				CreatedAt:  now.Add(-30 * time.Minute),
+			},
+			{
+				ID: "no-charge", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
+				TaskID: "task-a", PricingStatus: usage.PricingNoCharge, Succeeded: true,
+				ModelUsage: usage.ModelUsage{InputTokens: 5, TotalTokens: 5},
+				CreatedAt:  now.Add(-25 * time.Minute),
+			},
+			{
+				ID: "different-model", Provider: "openai_compatible", Model: "gpt-large", SessionID: runtime.SessionID,
+				TaskID: "task-a", EstimatedCostUSD: &knownCost, PricingStatus: usage.PricingPriced,
+				CreatedAt: now.Add(-20 * time.Minute),
+			},
+			{
+				ID: "different-provider", Provider: "ollama", Model: "gpt-mini", SessionID: runtime.SessionID,
+				TaskID: "task-a", EstimatedCostUSD: &knownCost, PricingStatus: usage.PricingPriced,
+				CreatedAt: now.Add(-10 * time.Minute),
+			},
+			{
+				ID: "different-task", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
+				TaskID: "task-b", EstimatedCostUSD: &knownCost, PricingStatus: usage.PricingPriced,
+				CreatedAt: now.Add(-5 * time.Minute),
+			},
+		},
+	}
+	setUsageCostService(runtime, repository, &events)
+
+	filter := engine.UsageReportFilter{
+		From: now.Add(-24 * time.Hour), Until: now,
+		Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID, TaskID: "task-a",
+	}
+	report, err := service.GetUsageReport(context.Background(), filter)
+	if err != nil {
+		t.Fatalf("GetUsageReport() error = %v", err)
+	}
+	if report.Requests != 3 || report.SucceededRequests != 2 || report.FailedRequests != 1 {
+		t.Fatalf("request summary = %#v", report)
+	}
+	if report.EstimatedSpendUSD != knownCost || report.UnknownPricingRequests != 1 || report.NoChargeRequests != 1 {
+		t.Fatalf("pricing summary = spend %.6f unknown %d no-charge %d", report.EstimatedSpendUSD, report.UnknownPricingRequests, report.NoChargeRequests)
+	}
+	if report.TotalTokens != 175 || report.TrackedTasks != 1 || report.AverageCostTasks != 0 {
+		t.Fatalf("token/task summary = %#v", report)
+	}
+	if len(report.ByProvider) != 1 || report.ByProvider[0].Key != "openai_compatible" || len(report.ByModel) != 1 {
+		t.Fatalf("report aggregates = provider %#v model %#v", report.ByProvider, report.ByModel)
+	}
+	if repository.filter.Provider != "openai_compatible" || repository.filter.Model != "gpt-mini" ||
+		repository.filter.SessionID != runtime.SessionID || repository.filter.TaskID != "task-a" ||
+		repository.filter.Limit != maxUsageReportRecords+1 {
+		t.Fatalf("repository filter = %#v", repository.filter)
+	}
+	if len(events) != 2 || events[0] != "flush" || events[1] != "query" {
+		t.Fatalf("report ordering = %#v, want flush then query", events)
+	}
+}
+
+func TestGetUsageReportDefaultsToLastThirtyDaysAndHandlesEmptyPeriod(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	repository := &engineUsageRepository{}
+	setUsageCostService(runtime, repository, nil)
+
+	before := time.Now().UTC()
+	report, err := service.GetUsageReport(context.Background(), engine.UsageReportFilter{})
+	if err != nil {
+		t.Fatalf("GetUsageReport() empty period error = %v", err)
+	}
+	after := time.Now().UTC()
+	if report.Requests != 0 || report.EstimatedSpendUSD != 0 || report.UnknownPricingRequests != 0 {
+		t.Fatalf("empty report should have no activity: %#v", report)
+	}
+	if report.Filter.Until.Before(before) || report.Filter.Until.After(after.Add(time.Second)) {
+		t.Fatalf("default until = %s, want current time", report.Filter.Until)
+	}
+	if delta := report.Filter.Until.Sub(report.Filter.From); delta < 30*24*time.Hour-time.Second || delta > 30*24*time.Hour+time.Second {
+		t.Fatalf("default report range = %s, want 30 days", delta)
+	}
+	if repository.filter.Limit != maxUsageReportRecords+1 {
+		t.Fatalf("default report query limit = %d", repository.filter.Limit)
+	}
+}
+
+func TestGetUsageReportRejectsInvalidOrUnboundedFilters(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	repository := &engineUsageRepository{}
+	setUsageCostService(runtime, repository, nil)
+	now := time.Now().UTC()
+	tests := []struct {
+		name   string
+		filter engine.UsageReportFilter
+	}{
+		{name: "only from", filter: engine.UsageReportFilter{From: now.Add(-time.Hour)}},
+		{name: "only until", filter: engine.UsageReportFilter{Until: now}},
+		{name: "reversed range", filter: engine.UsageReportFilter{From: now, Until: now.Add(-time.Hour)}},
+		{name: "range too long", filter: engine.UsageReportFilter{From: now.Add(-367 * 24 * time.Hour), Until: now}},
+		{name: "invalid session", filter: engine.UsageReportFilter{SessionID: "../outside"}},
+		{name: "control character", filter: engine.UsageReportFilter{TaskID: "task\nsecret"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := service.GetUsageReport(context.Background(), test.filter)
+			if !engine.IsCode(err, engine.CodeInvalidArgument) {
+				t.Fatalf("GetUsageReport() error = %v, want invalid_argument", err)
+			}
+		})
+	}
+	if repository.filter.Limit != 0 {
+		t.Fatalf("invalid filters reached repository query: %#v", repository.filter)
+	}
+}
+
+func TestGetUsageReportRejectsPeriodsOverRecordLimit(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	records := make([]usage.Record, maxUsageReportRecords+1)
+	for i := range records {
+		records[i] = usage.Record{
+			Provider: "openai", Model: "model", CreatedAt: time.Now().UTC(),
+			PricingStatus: usage.PricingUnknown,
+		}
+	}
+	repository := &engineUsageRepository{records: records}
+	setUsageCostService(runtime, repository, nil)
+
+	_, err := service.GetUsageReport(context.Background(), engine.UsageReportFilter{})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("oversized report error = %v, want failed_precondition", err)
+	}
+}
+
+func TestUsageReportingReturnsUnavailableWhenStorageIsMissing(t *testing.T) {
+	service, _, _ := newEngineServiceFixture(t, false, nil)
+	for name, call := range map[string]func() error{
+		"report": func() error {
+			_, err := service.GetUsageReport(context.Background(), engine.UsageReportFilter{})
+			return err
+		},
+		"export": func() error {
+			_, err := service.ExportUsageCSV(context.Background(), engine.UsageReportFilter{})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := call(); !engine.IsCode(err, engine.CodeUnavailable) {
+				t.Fatalf("usage operation error = %v, want unavailable", err)
+			}
+		})
+	}
+}
+
+func TestExportUsageCSVReturnsBoundedContentWithoutFilesystemPathOrConversationData(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	now := time.Now().UTC()
+	amount := 0.0001
+	repository := &engineUsageRepository{records: []usage.Record{{
+		ID: "usage-row", Provider: "openai", Model: "gpt-export", SessionID: runtime.SessionID,
+		TaskID: "task-export", RunID: "run-export", Attempt: 2,
+		EstimatedCostUSD: &amount, Currency: usage.CurrencyUSD, PricingStatus: usage.PricingPriced,
+		PricingVersion: "pricing-v1", InputRatePerMillion: 1.25, OutputRatePerMillion: 3.5,
+		Succeeded: true, ErrorType: "*errors.errorString", DurationMillis: 24,
+		ModelUsage: usage.ModelUsage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+		CreatedAt:  now.Add(-time.Minute),
+	}}}
+	setUsageCostService(runtime, repository, nil)
+
+	export, err := service.ExportUsageCSV(context.Background(), engine.UsageReportFilter{
+		From: now.Add(-time.Hour), Until: now,
+	})
+	if err != nil {
+		t.Fatalf("ExportUsageCSV() error = %v", err)
+	}
+	if export.RecordCount != 1 || export.SizeBytes != len(export.Content) || export.SizeBytes > maxUsageCSVBytes {
+		t.Fatalf("CSV export metadata = %#v", export)
+	}
+	if export.ContentType != "text/csv; charset=utf-8" || !strings.HasPrefix(export.Filename, "coder-usage-") ||
+		!strings.HasSuffix(export.Filename, ".csv") || strings.Contains(export.Filename, "/") || strings.Contains(export.Filename, "\\") {
+		t.Fatalf("unsafe export metadata = %#v", export)
+	}
+	for _, required := range []string{"estimated_cost_usd", "input_rate_per_million", "gpt-export", "0.0001", "*errors.errorString"} {
+		if !strings.Contains(export.Content, required) {
+			t.Errorf("CSV is missing %q: %s", required, export.Content)
+		}
+	}
+	for _, forbidden := range []string{"prompt-content", "assistant-response", "raw-tool-argument", "secret-token", "file_path"} {
+		if strings.Contains(export.Content, forbidden) {
+			t.Errorf("CSV contains forbidden content %q", forbidden)
+		}
+	}
+	encoded, err := json.Marshal(export)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"path":`) ||
+		(runtime.ConfigPath != "" && strings.Contains(string(encoded), runtime.ConfigPath)) {
+		t.Fatalf("CSV export DTO leaked a filesystem path: %s", encoded)
+	}
+}
+
+func TestExportUsageCSVRejectsRecordAndByteLimits(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	now := time.Now().UTC()
+	records := make([]usage.Record, maxUsageReportRecords+1)
+	for i := range records {
+		records[i] = usage.Record{
+			Provider: "openai", Model: "model", CreatedAt: now,
+		}
+	}
+	repository := &engineUsageRepository{records: records}
+	setUsageCostService(runtime, repository, nil)
+	_, err := service.ExportUsageCSV(context.Background(), engine.UsageReportFilter{})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("record limit error = %v, want failed_precondition", err)
+	}
+
+	oversized := &engineUsageRepository{records: []usage.Record{{
+		Provider: "openai", Model: strings.Repeat("x", maxUsageCSVBytes+1), CreatedAt: now,
+	}}}
+	setUsageCostService(runtime, oversized, nil)
+	_, err = service.ExportUsageCSV(context.Background(), engine.UsageReportFilter{})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("byte limit error = %v, want failed_precondition", err)
+	}
+}
+
+func TestGetUsageReportBoundsAggregateCountAndLabels(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	records := make([]usage.Record, maxUsageAggregateEntries+5)
+	for i := range records {
+		records[i] = usage.Record{
+			Provider: "openai", Model: "model",
+			SessionID: fmt.Sprintf("%024x", i+1),
+			TaskID:    fmt.Sprintf("task-%03d-%s", i, strings.Repeat("x", 20)),
+			CreatedAt: time.Now().UTC(),
+		}
+	}
+	records = append(records, usage.Record{
+		Provider: "openai", Model: "model",
+		SessionID: runtime.SessionID,
+		TaskID:    "!" + strings.Repeat("t", 700),
+		CreatedAt: time.Now().UTC(),
+	})
+	setUsageCostService(runtime, &engineUsageRepository{records: records}, nil)
+
+	report, err := service.GetUsageReport(context.Background(), engine.UsageReportFilter{})
+	if err != nil {
+		t.Fatalf("GetUsageReport() error = %v", err)
+	}
+	if len(report.BySession) != maxUsageAggregateEntries || !report.BySessionTruncated {
+		t.Fatalf("session aggregate count=%d truncated=%t", len(report.BySession), report.BySessionTruncated)
+	}
+	if len(report.ByTask) != maxUsageAggregateEntries || !report.ByTaskTruncated {
+		t.Fatalf("task aggregate count=%d truncated=%t", len(report.ByTask), report.ByTaskTruncated)
+	}
+	for _, aggregate := range report.ByTask {
+		if len(aggregate.Key) > 128 {
+			t.Fatalf("task aggregate label has %d bytes, maximum 128", len(aggregate.Key))
+		}
+	}
+}
+
+func TestGetUsageReportMaximumSnapshotFitsSidecarFrame(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	now := time.Now().UTC()
+	records := make([]usage.Record, maxUsageReportRecords)
+	for i := range records {
+		records[i] = usage.Record{
+			Provider:      "provider-" + strings.Repeat("p", 120),
+			Model:         fmt.Sprintf("model-%05d-%s", i, strings.Repeat("m", 240)),
+			SessionID:     fmt.Sprintf("%024x", i+1),
+			TaskID:        fmt.Sprintf("task-%05d-%s", i, strings.Repeat("t", 240)),
+			CreatedAt:     now.Add(-time.Duration(i%366)*24*time.Hour - time.Second),
+			PricingStatus: usage.PricingUnknown,
+		}
+	}
+	setUsageCostService(runtime, &engineUsageRepository{records: records}, nil)
+
+	report, err := service.GetUsageReport(context.Background(), engine.UsageReportFilter{
+		From: now.Add(-366 * 24 * time.Hour), Until: now,
+	})
+	if err != nil {
+		t.Fatalf("GetUsageReport() error = %v", err)
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) >= 1<<20 {
+		t.Fatalf("maximum usage report is %d bytes, must fit in a 1 MiB sidecar frame", len(encoded))
+	}
+	if report.Requests != maxUsageReportRecords || len(report.ByDay) > maxUsageDayEntries ||
+		len(report.BySession) > maxUsageAggregateEntries || len(report.ByTask) > maxUsageAggregateEntries ||
+		len(report.ByModel) > maxUsageAggregateEntries {
+		t.Fatalf("report exceeded its declared bounds: rows=%d day=%d sessions=%d tasks=%d models=%d",
+			report.Requests, len(report.ByDay), len(report.BySession), len(report.ByTask), len(report.ByModel))
+	}
+}
+
+func TestUsageReportMapsStorageFailureToUnavailable(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	repository := &engineUsageRepository{queryErr: errors.New("private database diagnostic")}
+	setUsageCostService(runtime, repository, nil)
+	_, err := service.GetUsageReport(context.Background(), engine.UsageReportFilter{})
+	if !engine.IsCode(err, engine.CodeUnavailable) || strings.Contains(err.Error(), "private database diagnostic") {
+		t.Fatalf("storage error = %v, want safe unavailable error", err)
 	}
 }

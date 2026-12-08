@@ -3,6 +3,7 @@ package cost
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -165,5 +166,50 @@ func TestCacheInputEconomicsCanReportNegativeSavings(t *testing.T) {
 	baseline, actual, ok := cacheInputEconomics(record)
 	if !ok || actual <= baseline {
 		t.Fatalf("cache economics baseline %.6f actual %.6f known %t; wanted cache write premium", baseline, actual, ok)
+	}
+}
+
+func TestExportCSVNeutralizesSpreadsheetFormulaMetadata(t *testing.T) {
+	repository := memoryUsageRepository{records: []usage.Record{{
+		Provider:       "=HYPERLINK(\"https://example.invalid\")",
+		Model:          "+SUM(1,1)",
+		SessionID:      "@danger",
+		TaskID:         "  =1+1",
+		RunID:          "-1+1",
+		PricingStatus:  usage.PricingPriced,
+		PricingVersion: "=pricing",
+		ErrorType:      "@error",
+		CreatedAt:      time.Now().UTC(),
+	}}}
+	var output bytes.Buffer
+	if err := NewService(repository).ExportCSV(context.Background(), usage.Filter{}, &output); err != nil {
+		t.Fatalf("ExportCSV() error = %v", err)
+	}
+	for _, safe := range []string{
+		"'=HYPERLINK", "'+SUM", "'  =1+1", ",'@danger,", ",'-1+1,", "'=pricing", "'@error",
+	} {
+		if !strings.Contains(output.String(), safe) {
+			t.Errorf("CSV is missing neutralized value %q: %s", safe, output.String())
+		}
+	}
+}
+
+func TestExportCSVWithLimitReturnsCountAndRejectsOversizedResult(t *testing.T) {
+	repository := memoryUsageRepository{records: []usage.Record{
+		{Provider: "openai", Model: "one", CreatedAt: time.Now().UTC()},
+		{Provider: "openai", Model: "two", CreatedAt: time.Now().UTC()},
+	}}
+	var output bytes.Buffer
+	count, err := NewService(repository).ExportCSVWithLimit(context.Background(), usage.Filter{}, &output, 2)
+	if err != nil || count != 2 {
+		t.Fatalf("ExportCSVWithLimit() count=%d error=%v, want 2 rows", count, err)
+	}
+	output.Reset()
+	_, err = NewService(repository).ExportCSVWithLimit(context.Background(), usage.Filter{}, &output, 1)
+	if !errors.Is(err, ErrExportRecordLimitExceeded) {
+		t.Fatalf("ExportCSVWithLimit() error = %v, want record limit exceeded", err)
+	}
+	if output.Len() != 0 {
+		t.Fatalf("oversized CSV unexpectedly wrote %d bytes", output.Len())
 	}
 }

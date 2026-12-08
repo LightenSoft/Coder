@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -10,12 +11,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/config"
+	"github.com/ubpat16/coder/internal/cost"
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/model"
 	"github.com/ubpat16/coder/internal/session"
+	"github.com/ubpat16/coder/internal/usage"
 )
 
 // engineService combines the durable session store and operation manager into
@@ -406,6 +411,272 @@ func (s *engineService) RespondToApproval(ctx context.Context, request engine.Ap
 		return err
 	}
 	return s.runtime.Operations.RespondToApproval(ctx, request)
+}
+
+var errUsageCSVByteLimit = errors.New("usage CSV byte limit exceeded")
+
+const (
+	defaultUsageReportRange  = 30 * 24 * time.Hour
+	maxUsageReportRange      = 366 * 24 * time.Hour
+	maxUsageReportRecords    = 10000
+	maxUsageAggregateEntries = 100
+	maxUsageDayEntries       = 367
+	maxUsageCSVBytes         = 128 << 10
+)
+
+// boundedBuffer refuses writes that would exceed its configured size. It is
+// used only for a single bounded CSV response, never for arbitrary file paths.
+type boundedBuffer struct {
+	bytes.Buffer
+	maxBytes int
+}
+
+func (b *boundedBuffer) Write(value []byte) (int, error) {
+	if len(value) > b.maxBytes-b.Len() {
+		return 0, errUsageCSVByteLimit
+	}
+	return b.Buffer.Write(value)
+}
+
+func (s *engineService) GetUsageReport(
+	ctx context.Context,
+	requested engine.UsageReportFilter,
+) (engine.UsageReport, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.UsageReport{}, err
+	}
+	if s.runtime.CostService == nil {
+		return engine.UsageReport{}, engine.NewServiceError(
+			engine.CodeUnavailable,
+			"usage reporting is unavailable because usage storage could not be opened",
+			true,
+			nil,
+		)
+	}
+	filter, normalized, err := normalizeUsageReportFilter(requested)
+	if err != nil {
+		return engine.UsageReport{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, err)
+	}
+	filter.Limit = maxUsageReportRecords + 1
+
+	report, err := s.runtime.CostService.Report(ctx, filter)
+	if err != nil {
+		if ctxErr := requestContextError(ctx); ctxErr != nil {
+			return engine.UsageReport{}, ctxErr
+		}
+		return engine.UsageReport{}, engine.NewServiceError(
+			engine.CodeUnavailable,
+			"could not read usage records; usage storage may be unavailable",
+			true,
+			err,
+		)
+	}
+	if report.Requests > maxUsageReportRecords {
+		return engine.UsageReport{}, engine.NewServiceError(
+			engine.CodeFailedPrecondition,
+			fmt.Sprintf("usage report exceeds the %d-record limit; narrow the date range or filters", maxUsageReportRecords),
+			false,
+			nil,
+		)
+	}
+
+	byProvider, providerTruncated := mapUsageAggregates(report.ByProvider, maxUsageAggregateEntries)
+	byModel, modelTruncated := mapUsageAggregates(report.ByModel, maxUsageAggregateEntries)
+	bySession, sessionTruncated := mapUsageAggregates(report.BySession, maxUsageAggregateEntries)
+	byTask, taskTruncated := mapUsageAggregates(report.ByTask, maxUsageAggregateEntries)
+	byDay, dayTruncated := mapUsageAggregates(report.ByDay, maxUsageDayEntries)
+
+	return engine.UsageReport{
+		Filter:                    normalized,
+		Requests:                  report.Requests,
+		SucceededRequests:         report.SucceededRequests,
+		FailedRequests:            report.FailedRequests,
+		InputTokens:               report.InputTokens,
+		OutputTokens:              report.OutputTokens,
+		CachedInputTokens:         report.CachedInputTokens,
+		CacheWriteInputTokens:     report.CacheWriteInputTokens,
+		CacheReadRequests:         report.CacheReadRequests,
+		CacheWriteRequests:        report.CacheWriteRequests,
+		CacheHitRate:              report.CacheHitRate,
+		NoCacheInputCostUSD:       report.NoCacheInputCostUSD,
+		ActualInputCostUSD:        report.ActualInputCostUSD,
+		CacheSavingsUSD:           report.CacheSavingsUSD,
+		CacheSavingsKnownRequests: report.CacheSavingsKnownRequests,
+		ReasoningTokens:           report.ReasoningTokens,
+		TotalTokens:               report.TotalTokens,
+		EstimatedSpendUSD:         report.EstimatedSpendUSD,
+		UnknownPricingRequests:    report.UnknownPricingRequests,
+		UnavailableUsageRequests:  report.UnavailableUsageRequests,
+		NoChargeRequests:          report.NoChargeRequests,
+		TrackedTasks:              report.TrackedTasks,
+		AverageCostTasks:          report.AverageCostTasks,
+		AverageTaskCostUSD:        report.AverageTaskCostUSD,
+		ByProvider:                byProvider,
+		ByModel:                   byModel,
+		BySession:                 bySession,
+		ByTask:                    byTask,
+		ByDay:                     byDay,
+		ByProviderTruncated:       providerTruncated,
+		ByModelTruncated:          modelTruncated,
+		BySessionTruncated:        sessionTruncated,
+		ByTaskTruncated:           taskTruncated,
+		ByDayTruncated:            dayTruncated,
+	}, nil
+}
+
+func (s *engineService) ExportUsageCSV(
+	ctx context.Context,
+	requested engine.UsageReportFilter,
+) (engine.UsageCSVExport, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.UsageCSVExport{}, err
+	}
+	if s.runtime.CostService == nil {
+		return engine.UsageCSVExport{}, engine.NewServiceError(
+			engine.CodeUnavailable,
+			"usage export is unavailable because usage storage could not be opened",
+			true,
+			nil,
+		)
+	}
+	filter, _, err := normalizeUsageReportFilter(requested)
+	if err != nil {
+		return engine.UsageCSVExport{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, err)
+	}
+
+	output := &boundedBuffer{maxBytes: maxUsageCSVBytes}
+	recordCount, err := s.runtime.CostService.ExportCSVWithLimit(ctx, filter, output, maxUsageReportRecords)
+	if err != nil {
+		if ctxErr := requestContextError(ctx); ctxErr != nil {
+			return engine.UsageCSVExport{}, ctxErr
+		}
+		if errors.Is(err, cost.ErrExportRecordLimitExceeded) || errors.Is(err, errUsageCSVByteLimit) {
+			return engine.UsageCSVExport{}, engine.NewServiceError(
+				engine.CodeFailedPrecondition,
+				fmt.Sprintf("usage CSV exceeds the configured export limit of %d records or %d bytes; narrow the date range or filters", maxUsageReportRecords, maxUsageCSVBytes),
+				false,
+				err,
+			)
+		}
+		return engine.UsageCSVExport{}, engine.NewServiceError(
+			engine.CodeUnavailable,
+			"could not export usage records; usage storage may be unavailable",
+			true,
+			err,
+		)
+	}
+
+	generatedAt := time.Now().UTC()
+	return engine.UsageCSVExport{
+		Filename:    "coder-usage-" + generatedAt.Format("20060102-150405") + ".csv",
+		ContentType: "text/csv; charset=utf-8",
+		Content:     output.String(),
+		RecordCount: recordCount,
+		SizeBytes:   output.Len(),
+		GeneratedAt: generatedAt,
+	}, nil
+}
+
+func normalizeUsageReportFilter(requested engine.UsageReportFilter) (usage.Filter, engine.UsageReportFilter, error) {
+	now := time.Now().UTC()
+	normalized := requested
+	if requested.From.IsZero() && requested.Until.IsZero() {
+		normalized.Until = now
+		normalized.From = now.Add(-defaultUsageReportRange)
+	} else if requested.From.IsZero() || requested.Until.IsZero() {
+		return usage.Filter{}, engine.UsageReportFilter{}, fmt.Errorf("both from and until are required when specifying a date range")
+	}
+	normalized.From = normalized.From.UTC()
+	normalized.Until = normalized.Until.UTC()
+	if !normalized.From.Before(normalized.Until) {
+		return usage.Filter{}, engine.UsageReportFilter{}, fmt.Errorf("from must be earlier than until; until is exclusive")
+	}
+	if normalized.Until.Sub(normalized.From) > maxUsageReportRange {
+		return usage.Filter{}, engine.UsageReportFilter{}, fmt.Errorf("usage date ranges cannot exceed %d days", int(maxUsageReportRange/(24*time.Hour)))
+	}
+	if normalized.From.After(now.Add(time.Minute)) {
+		return usage.Filter{}, engine.UsageReportFilter{}, fmt.Errorf("usage date range cannot start in the future")
+	}
+
+	normalized.Provider = strings.TrimSpace(normalized.Provider)
+	normalized.Model = strings.TrimSpace(normalized.Model)
+	normalized.SessionID = strings.TrimSpace(normalized.SessionID)
+	normalized.TaskID = strings.TrimSpace(normalized.TaskID)
+	if err := validateUsageFilterValue("provider", normalized.Provider, 128); err != nil {
+		return usage.Filter{}, engine.UsageReportFilter{}, err
+	}
+	if err := validateUsageFilterValue("model", normalized.Model, 256); err != nil {
+		return usage.Filter{}, engine.UsageReportFilter{}, err
+	}
+	if err := validateUsageFilterValue("task ID", normalized.TaskID, 256); err != nil {
+		return usage.Filter{}, engine.UsageReportFilter{}, err
+	}
+	if normalized.SessionID != "" {
+		if err := validateLogicalSessionID(normalized.SessionID); err != nil {
+			return usage.Filter{}, engine.UsageReportFilter{}, fmt.Errorf("session_id is invalid")
+		}
+	}
+	return usage.Filter{
+		From: normalized.From, Until: normalized.Until,
+		Provider: normalized.Provider, Model: normalized.Model,
+		SessionID: normalized.SessionID, TaskID: normalized.TaskID,
+	}, normalized, nil
+}
+
+func validateUsageFilterValue(name, value string, maxBytes int) error {
+	if len(value) > maxBytes || strings.IndexFunc(value, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}) >= 0 {
+		return fmt.Errorf("%s filter must be no longer than %d bytes and contain no control characters", name, maxBytes)
+	}
+	return nil
+}
+
+func truncateUsageLabel(value string, maximum int) string {
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, value)
+	if len(value) <= maximum {
+		return value
+	}
+	end := maximum - 3
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end] + "..."
+}
+
+func mapUsageAggregates(values []cost.Aggregate, maximum int) ([]engine.UsageAggregate, bool) {
+	limit := min(len(values), maximum)
+	result := make([]engine.UsageAggregate, 0, limit)
+	for _, value := range values[:limit] {
+		result = append(result, engine.UsageAggregate{
+			Key:                      truncateUsageLabel(value.Key, 128),
+			Provider:                 truncateUsageLabel(value.Provider, 64),
+			Model:                    truncateUsageLabel(value.Model, 128),
+			Requests:                 value.Requests,
+			KnownCostRequests:        value.KnownCostRequests,
+			InputTokens:              value.InputTokens,
+			OutputTokens:             value.OutputTokens,
+			CachedInputTokens:        value.CachedInputTokens,
+			CacheWriteInputTokens:    value.CacheWriteInputTokens,
+			CacheReadRequests:        value.CacheReadRequests,
+			CacheWriteRequests:       value.CacheWriteRequests,
+			NoCacheInputCostUSD:      value.NoCacheInputCostUSD,
+			ActualInputCostUSD:       value.ActualInputCostUSD,
+			CacheSavingsUSD:          value.CacheSavingsUSD,
+			ReasoningTokens:          value.ReasoningTokens,
+			TotalTokens:              value.TotalTokens,
+			EstimatedSpendUSD:        value.EstimatedSpendUSD,
+			UnknownPricingRequests:   value.UnknownPricingRequests,
+			UnavailableUsageRequests: value.UnavailableUsageRequests,
+			NoChargeRequests:         value.NoChargeRequests,
+		})
+	}
+	return result, len(values) > limit
 }
 
 // GetModelSnapshot reports the current model and safe provider discovery

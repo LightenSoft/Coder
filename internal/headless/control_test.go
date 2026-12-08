@@ -29,3 +29,15 @@ func TestControlCapabilitiesIncludeProviderModelMethods(t *testing.T) {
 		}
 	}
 }
+
+func TestControlCapabilitiesIncludeUsageReportingMethods(t *testing.T) {
+	available := make(map[string]struct{}, len(controlCapabilities))
+	for _, capability := range controlCapabilities {
+		available[capability] = struct{}{}
+	}
+	for _, capability := range []string{"usage.report.get", "usage.export.csv"} {
+		if _, ok := available[capability]; !ok {
+			t.Errorf("control capabilities do not include %q", capability)
+		}
+	}
+}
