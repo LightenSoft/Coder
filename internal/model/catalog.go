@@ -207,7 +207,11 @@ func SafeBaseURL(value string) string {
 // HasConfiguredCredential reports only whether a credential is available. It
 // never returns the credential or the referenced environment variable value.
 func HasConfiguredCredential(cfg config.ModelConfig) bool {
-	if strings.TrimSpace(cfg.APIKey) != "" {
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if cfg.Provider == "openai" && apiKey == "lm-studio" {
+		apiKey = ""
+	}
+	if apiKey != "" {
 		return true
 	}
 	envName := strings.TrimSpace(cfg.APIKeyEnv)
