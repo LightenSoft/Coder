@@ -21,8 +21,8 @@ type dispatcherStub struct {
 	healthFn        func(context.Context) (engine.HealthSnapshot, error)
 	modelSnapshotFn func(context.Context) (engine.ModelSnapshot, error)
 	selectModelFn   func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
-	usageReportFn  func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
-	usageExportFn  func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
+	usageReportFn   func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
+	usageExportFn   func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
@@ -120,13 +120,13 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	var selectedModel engine.SelectModelRequest
 	var requestedUsageFilter engine.UsageReportFilter
 	usageReport := engine.UsageReport{
-		Requests: 4,
+		Requests:               4,
 		UnknownPricingRequests: 1,
 	}
 	usageExport := engine.UsageCSVExport{
-		Filename: "coder-usage-20261208-120000.csv",
+		Filename:    "coder-usage-20261208-120000.csv",
 		ContentType: "text/csv; charset=utf-8",
-		Content: "created_at,provider,model\n",
+		Content:     "created_at,provider,model\n",
 		RecordCount: 0,
 	}
 	modelSnapshot := engine.ModelSnapshot{
