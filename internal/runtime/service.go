@@ -1287,19 +1287,10 @@ func (s *engineService) sessionFromSummary(ctx context.Context, summary session.
 	if err != nil {
 		return engine.Session{}, err
 	}
-	restoreState, err := s.runtime.Sessions.CheckpointRestoreState(summary.ID)
-	if err != nil {
-		return engine.Session{}, mapSessionStoreError("could not load checkpoint restore marker", err)
-	}
-	// The operation that was latest before the fork belongs to the abandoned
-	// conversation branch. Keep it in the operation journal for audit, but do
-	// not attach it to the restored transcript as if it had happened there.
-	if latest != nil && restoreState.CheckpointID != "" &&
-		restoreState.OperationID == latest.ID {
-		value.LastOperation = nil
-	} else {
-		value.LastOperation = sessionOperationSnapshot(latest)
-	}
+	// Keep the latest operation ID visible to hosts so checkpoint restores can
+	// include a stale-view guard. Renderers must not attach this operation's
+	// timeline to a restored transcript while RestoredCheckpointID is set.
+	value.LastOperation = sessionOperationSnapshot(latest)
 	return value, nil
 }
 
