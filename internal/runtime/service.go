@@ -411,6 +411,8 @@ func (s *engineService) RespondToApproval(ctx context.Context, request engine.Ap
 	return s.runtime.Operations.RespondToApproval(ctx, request)
 }
 
+var errUsageCSVByteLimit = errors.New("usage CSV byte limit exceeded")
+
 const (
 	defaultUsageReportRange   = 30 * 24 * time.Hour
 	maxUsageReportRange       = 366 * 24 * time.Hour
@@ -428,7 +430,7 @@ type boundedBuffer struct {
 
 func (b *boundedBuffer) Write(value []byte) (int, error) {
 	if len(value) > b.maxBytes-b.Len() {
-		return 0, fmt.Errorf("usage CSV exceeds the %d-byte export limit", b.maxBytes)
+		return 0, errUsageCSVByteLimit
 	}
 	return b.Buffer.Write(value)
 }
@@ -545,8 +547,7 @@ func (s *engineService) ExportUsageCSV(
 		if ctxErr := requestContextError(ctx); ctxErr != nil {
 			return engine.UsageCSVExport{}, ctxErr
 		}
-		if strings.Contains(err.Error(), "record limit") || strings.Contains(err.Error(), "exceeds the") ||
-			strings.Contains(err.Error(), "export limit") {
+		if errors.Is(err, cost.ErrExportRecordLimitExceeded) || errors.Is(err, errUsageCSVByteLimit) {
 			return engine.UsageCSVExport{}, engine.NewServiceError(
 				engine.CodeFailedPrecondition,
 				fmt.Sprintf("usage CSV exceeds the configured export limit of %d records or %d bytes; narrow the date range or filters", maxUsageReportRecords, maxUsageCSVBytes),
