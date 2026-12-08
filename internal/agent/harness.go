@@ -279,6 +279,7 @@ type RecoveryDetails struct {
 	JournalCursor     uint64
 	SessionState      string
 	RunID             string
+	MessageCount      int
 	PendingInputCount int
 	SuspensionID      string
 	SuspensionKind    string
@@ -309,6 +310,7 @@ func recoveryDetailsFromSnapshot(snapshot harness.Snapshot) RecoveryDetails {
 	details.JournalCursor = snapshot.Cursor
 	details.SessionState = snapshot.State.String()
 	details.RunID = safeRecoveryIdentifier(snapshot.RunID)
+	details.MessageCount = len(snapshot.Messages)
 	details.PendingInputCount = len(snapshot.Pending)
 	if snapshot.Suspension != nil {
 		details.SuspensionID = safeRecoveryIdentifier(snapshot.Suspension.ID)
