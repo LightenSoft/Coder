@@ -335,8 +335,8 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 			return fail("invalid_argument", "sessions.checkpoints.restore parameters are invalid", false)
 		}
 		value, err := d.service.RestoreSessionCheckpoint(ctx, engine.RestoreSessionCheckpointRequest{
-			SessionID: params.SessionID,
-			CheckpointID: params.CheckpointID,
+			SessionID:               params.SessionID,
+			CheckpointID:            params.CheckpointID,
 			ExpectedLastOperationID: params.ExpectedLastOperationID,
 		})
 		return engineDispatchResult(value, err)
@@ -350,7 +350,7 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 			return fail("invalid_argument", "sessions.checkpoints.review.acknowledge parameters are invalid", false)
 		}
 		value, err := d.service.AcknowledgeSessionCheckpointReview(ctx, engine.AcknowledgeSessionCheckpointReviewRequest{
-			SessionID: params.SessionID,
+			SessionID:    params.SessionID,
 			CheckpointID: params.CheckpointID,
 		})
 		return engineDispatchResult(value, err)
