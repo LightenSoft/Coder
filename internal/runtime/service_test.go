@@ -1177,9 +1177,9 @@ func TestUsageReportMapsStorageFailureToUnavailable(t *testing.T) {
 func TestSessionRecoverySnapshotReturnsFrontierAndAvailableActions(t *testing.T) {
 	service, runtime, _ := newEngineServiceFixture(t, true, nil)
 	service.setRecovery(runtime.SessionID, engine.SessionRecovery{
-		State: engine.RecoveryStateRecovered,
+		State:              engine.RecoveryStateRecovered,
 		UncertainToolNames: []string{"run_command"},
-		Warnings: []string{"A command outcome remains unknown."},
+		Warnings:           []string{"A command outcome remains unknown."},
 		Frontier: &engine.RecoveryFrontier{
 			JournalCursor: 17, SessionState: "idle", RunID: "run-17",
 			PendingInputCount: 2, CheckpointSelectionSupported: false,
@@ -1214,11 +1214,11 @@ func TestSessionRecoverySnapshotReturnsFrontierAndAvailableActions(t *testing.T)
 
 func TestAvailableRecoveryActionsRespectDurableOperationState(t *testing.T) {
 	cases := []struct {
-		name string
+		name         string
 		sessionState engine.SessionState
-		opState engine.OperationState
-		recovery engine.RecoveryState
-		want []engine.RecoveryAction
+		opState      engine.OperationState
+		recovery     engine.RecoveryState
+		want         []engine.RecoveryAction
 	}{
 		{name: "active operation waits", sessionState: engine.SessionStateActive, opState: engine.OperationStateRunning, recovery: engine.RecoveryStateUnknown, want: []engine.RecoveryAction{engine.RecoveryActionWaitForOperation}},
 		{name: "active operation reconciles", sessionState: engine.SessionStateActive, opState: engine.OperationStateNeedsReconciliation, recovery: engine.RecoveryStateUnknown, want: []engine.RecoveryAction{engine.RecoveryActionReconcileOperation}},
@@ -1252,9 +1252,9 @@ func TestAvailableRecoveryActionsRespectDurableOperationState(t *testing.T) {
 func TestSubmittingAfterRecoveryDoesNotRetainPreviousFrontier(t *testing.T) {
 	service, runtime, _ := newEngineServiceFixture(t, true, nil)
 	service.setRecovery(runtime.SessionID, engine.SessionRecovery{
-		State: engine.RecoveryStateRecovered,
+		State:              engine.RecoveryStateRecovered,
 		UncertainToolNames: []string{"run_command"},
-		Frontier: &engine.RecoveryFrontier{JournalCursor: 33, SessionState: "idle", RunID: "old-run"},
+		Frontier:           &engine.RecoveryFrontier{JournalCursor: 33, SessionState: "idle", RunID: "old-run"},
 	})
 	operation, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
 		SessionID: runtime.SessionID, IdempotencyKey: "continue-after-recovery", Prompt: "Continue after reviewing the unknown effect",
@@ -1279,4 +1279,3 @@ func TestSubmittingAfterRecoveryDoesNotRetainPreviousFrontier(t *testing.T) {
 		t.Fatalf("CancelOperation() cleanup error = %v", err)
 	}
 }
-
