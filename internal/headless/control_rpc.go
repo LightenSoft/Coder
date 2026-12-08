@@ -690,10 +690,10 @@ type wireServiceError struct {
 }
 
 type wireOperationReconciliation struct {
-	State              engine.RecoveryState    `json:"state"`
-	UncertainToolNames []string               `json:"uncertain_tool_names,omitempty"`
-	Warnings           []string               `json:"warnings,omitempty"`
-	ReconciledAt       time.Time              `json:"reconciled_at"`
+	State              engine.RecoveryState     `json:"state"`
+	UncertainToolNames []string                 `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string                 `json:"warnings,omitempty"`
+	ReconciledAt       time.Time                `json:"reconciled_at"`
 	Frontier           *engine.RecoveryFrontier `json:"frontier,omitempty"`
 }
 
