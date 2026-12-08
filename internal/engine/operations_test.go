@@ -651,7 +651,7 @@ func TestResolveInterruptedOperationFromCheckpointReleasesSessionWithoutReplay(t
 		resolved.Reconciliation.State != RecoveryStateRecovered {
 		t.Fatalf("checkpoint-resolved operation = %#v", resolved)
 	}
-	if !containsString(resolved.Reconciliation.Warnings, "A saved conversation checkpoint was selected.") {
+	if !containsString(resolved.Reconciliation.Warnings, "A saved conversation checkpoint was selected. The interrupted operation's workspace and external side effects were not rolled back; inspect them before continuing.") {
 		t.Fatalf("checkpoint restore warning missing: %#v", resolved.Reconciliation.Warnings)
 	}
 	active, err := manager.HasActiveOperation(context.Background(), testSessionID)
