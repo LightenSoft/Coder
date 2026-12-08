@@ -416,9 +416,10 @@ var errUsageCSVByteLimit = errors.New("usage CSV byte limit exceeded")
 const (
 	defaultUsageReportRange   = 30 * 24 * time.Hour
 	maxUsageReportRange       = 366 * 24 * time.Hour
-	maxUsageReportRecords     = 10000
-	maxUsageAggregateEntries  = 500
-	maxUsageCSVBytes           = 8 << 20
+	maxUsageReportRecords    = 10000
+	maxUsageAggregateEntries = 100
+	maxUsageDayEntries       = 366
+	maxUsageCSVBytes         = 128 << 10
 )
 
 // boundedBuffer refuses writes that would exceed its configured size. It is
@@ -477,11 +478,11 @@ func (s *engineService) GetUsageReport(
 		)
 	}
 
-	byProvider, providerTruncated := mapUsageAggregates(report.ByProvider)
-	byModel, modelTruncated := mapUsageAggregates(report.ByModel)
-	bySession, sessionTruncated := mapUsageAggregates(report.BySession)
-	byTask, taskTruncated := mapUsageAggregates(report.ByTask)
-	byDay, dayTruncated := mapUsageAggregates(report.ByDay)
+	byProvider, providerTruncated := mapUsageAggregates(report.ByProvider, maxUsageAggregateEntries)
+	byModel, modelTruncated := mapUsageAggregates(report.ByModel, maxUsageAggregateEntries)
+	bySession, sessionTruncated := mapUsageAggregates(report.BySession, maxUsageAggregateEntries)
+	byTask, taskTruncated := mapUsageAggregates(report.ByTask, maxUsageAggregateEntries)
+	byDay, dayTruncated := mapUsageAggregates(report.ByDay, maxUsageDayEntries)
 
 	return engine.UsageReport{
 		Filter:                    normalized,
@@ -629,14 +630,21 @@ func validateUsageFilterValue(name, value string, maxBytes int) error {
 	return nil
 }
 
-func mapUsageAggregates(values []cost.Aggregate) ([]engine.UsageAggregate, bool) {
-	limit := min(len(values), maxUsageAggregateEntries)
+func truncateUsageLabel(value string, maximum int) string {
+	if len(value) <= maximum {
+		return value
+	}
+	return value[:maximum-3] + "..."
+}
+
+func mapUsageAggregates(values []cost.Aggregate, maximum int) ([]engine.UsageAggregate, bool) {
+	limit := min(len(values), maximum)
 	result := make([]engine.UsageAggregate, 0, limit)
 	for _, value := range values[:limit] {
 		result = append(result, engine.UsageAggregate{
-			Key:                      value.Key,
-			Provider:                 value.Provider,
-			Model:                    value.Model,
+			Key:                      truncateUsageLabel(value.Key, 512),
+			Provider:                 truncateUsageLabel(value.Provider, 128),
+			Model:                    truncateUsageLabel(value.Model, 256),
 			Requests:                 value.Requests,
 			KnownCostRequests:        value.KnownCostRequests,
 			InputTokens:              value.InputTokens,
