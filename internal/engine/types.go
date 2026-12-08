@@ -163,22 +163,22 @@ type ListSessionCheckpointsRequest struct {
 }
 
 type ListSessionCheckpointsResult struct {
-	SessionID   string             `json:"session_id"`
+	SessionID   string              `json:"session_id"`
 	Checkpoints []SessionCheckpoint `json:"checkpoints"`
-	HasMore     bool               `json:"has_more"`
+	HasMore     bool                `json:"has_more"`
 }
 
 type RestoreSessionCheckpointRequest struct {
-	SessionID              string
-	CheckpointID           string
+	SessionID               string
+	CheckpointID            string
 	ExpectedLastOperationID string
 }
 
 type RestoreSessionCheckpointResult struct {
-	Session     Session           `json:"session"`
-	Transcript  []TranscriptEntry `json:"transcript"`
-	Recovery    SessionRecovery   `json:"recovery"`
-	Checkpoint  SessionCheckpoint `json:"checkpoint"`
+	Session    Session           `json:"session"`
+	Transcript []TranscriptEntry `json:"transcript"`
+	Recovery   SessionRecovery   `json:"recovery"`
+	Checkpoint SessionCheckpoint `json:"checkpoint"`
 }
 
 type AcknowledgeSessionCheckpointReviewRequest struct {
