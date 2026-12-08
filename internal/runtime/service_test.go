@@ -1362,7 +1362,7 @@ func TestEngineServiceListsRestoresAndRequiresReviewOfConversationCheckpoint(t *
 	}
 
 	acknowledged, err := service.AcknowledgeSessionCheckpointReview(context.Background(), engine.AcknowledgeSessionCheckpointReviewRequest{
-		SessionID: runtime.SessionID,
+		SessionID:    runtime.SessionID,
 		CheckpointID: checkpoint.ID,
 	})
 	if err != nil {
