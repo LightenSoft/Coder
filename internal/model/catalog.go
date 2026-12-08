@@ -135,9 +135,13 @@ func discoverOneProvider(
 		}
 		apiKey = resolved
 	} else if isCurrent {
-		// Local servers may be configured with an optional token. Never resolve
-		// an unrelated environment variable and send it to a local endpoint.
-		apiKey = strings.TrimSpace(current.APIKey)
+		// Use the same credential resolution as the active agent for the
+		// currently configured local provider. Other providers are not sent
+		// credentials that were configured for this endpoint.
+		resolved, err := resolveAPIKey(current)
+		if err == nil {
+			apiKey = resolved
+		}
 	}
 
 	requestCtx, cancel := context.WithTimeout(parent, timeout)
