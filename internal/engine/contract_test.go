@@ -26,6 +26,15 @@ func (*contractFake) CreateSession(context.Context, CreateSessionRequest) (Sessi
 func (*contractFake) ResumeSession(context.Context, ResumeSessionRequest) (ResumeSessionResult, error) {
 	return ResumeSessionResult{}, nil
 }
+func (*contractFake) ListSessionCheckpoints(context.Context, ListSessionCheckpointsRequest) (ListSessionCheckpointsResult, error) {
+	return ListSessionCheckpointsResult{}, nil
+}
+func (*contractFake) RestoreSessionCheckpoint(context.Context, RestoreSessionCheckpointRequest) (RestoreSessionCheckpointResult, error) {
+	return RestoreSessionCheckpointResult{}, nil
+}
+func (*contractFake) AcknowledgeSessionCheckpointReview(context.Context, AcknowledgeSessionCheckpointReviewRequest) (SessionRecovery, error) {
+	return SessionRecovery{}, nil
+}
 func (*contractFake) CloseSession(context.Context, CloseSessionRequest) error { return nil }
 func (*contractFake) SubmitOperation(context.Context, SubmitOperationRequest) (Operation, error) {
 	return Operation{}, nil
