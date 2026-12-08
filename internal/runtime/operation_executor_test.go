@@ -477,3 +477,37 @@ func TestMapActivityGapIsExplicit(t *testing.T) {
 		t.Fatalf("activity gap event = %#v, mapped=%v", event, mapped)
 	}
 }
+
+func TestAgentOperationReconcilerReturnsSafeFrontierMetadata(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &fakeAgentRuntime{
+		uncertain: []string{"run_command"},
+		recoveryDetails: coderagent.RecoveryDetails{
+			SnapshotAvailable: true, JournalCursor: 91, SessionState: "idle",
+			RunID: "run-91", PendingInputCount: 1,
+		},
+	}
+	reconciler := agentOperationReconciler{agent: agent, sessions: store}
+	result, err := reconciler.ReconcileOperation(context.Background(), engine.Operation{SessionID: sessionID})
+	if err != nil {
+		t.Fatalf("ReconcileOperation() error = %v", err)
+	}
+	if result.State != engine.RecoveryStateRecovered || result.Frontier == nil {
+		t.Fatalf("reconciliation result = %#v", result)
+	}
+	if result.Frontier.JournalCursor != 91 || result.Frontier.RunID != "run-91" ||
+		result.Frontier.PendingInputCount != 1 || result.Frontier.CheckpointSelectionSupported {
+		t.Fatalf("frontier metadata = %#v", result.Frontier)
+	}
+	if result.Frontier.CheckpointSelectionReason == "" {
+		t.Fatal("frontier does not explain why checkpoint selection is unavailable")
+	}
+}
+
