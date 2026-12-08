@@ -18,7 +18,6 @@ func TestRequireEmptyParams(t *testing.T) {
 	}
 }
 
-
 func TestControlCapabilitiesIncludeProviderModelMethods(t *testing.T) {
 	available := make(map[string]struct{}, len(controlCapabilities))
 	for _, capability := range controlCapabilities {
