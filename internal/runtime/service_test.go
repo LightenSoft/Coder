@@ -1330,6 +1330,9 @@ func TestEngineServiceListsRestoresAndRequiresReviewOfConversationCheckpoint(t *
 		restored.Recovery.RestoredCheckpointID != checkpoint.ID {
 		t.Fatalf("restored checkpoint response = %#v", restored)
 	}
+	if restored.Session.LastOperation != nil {
+		t.Fatalf("abandoned operation was incorrectly attached to restored conversation: %#v", restored.Session.LastOperation)
+	}
 	conversationID, err := store.LoadConversationID(runtime.SessionID)
 	if err != nil {
 		t.Fatal(err)
