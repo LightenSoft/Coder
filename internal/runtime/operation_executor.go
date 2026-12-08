@@ -24,6 +24,10 @@ type agentRuntime interface {
 	CloseSession(context.Context, string) error
 }
 
+type agentSessionSnapshotter interface {
+	SnapshotSession(context.Context, string, []agentic.Message) ([]byte, coderagent.RecoveryDetails, error)
+}
+
 // agentRuntimeHolder keeps the operation service pointed at the currently
 // selected model engine. Model switching replaces the target atomically;
 // already-running operations retain the engine they started with.
@@ -87,6 +91,22 @@ func (h *agentRuntimeHolder) CloseSession(ctx context.Context, conversationID st
 		return nil
 	}
 	return engine.CloseSession(ctx, conversationID)
+}
+
+func (h *agentRuntimeHolder) SnapshotSession(
+	ctx context.Context,
+	conversationID string,
+	history []agentic.Message,
+) ([]byte, coderagent.RecoveryDetails, error) {
+	engine := h.current()
+	if engine == nil {
+		return nil, coderagent.RecoveryDetails{}, errors.New("no active agent engine is configured")
+	}
+	snapshotter, ok := engine.(agentSessionSnapshotter)
+	if !ok {
+		return nil, coderagent.RecoveryDetails{}, errors.New("active agent engine does not support checkpoint snapshots")
+	}
+	return snapshotter.SnapshotSession(ctx, conversationID, history)
 }
 
 // conversationForSession resolves the current Agentic generation while
@@ -160,6 +180,13 @@ func (x agentOperationExecutor) ExecuteOperation(
 	conversationID, history, err := conversationForSession(x.sessions, operation.SessionID)
 	if err != nil {
 		return engine.OperationResult{}, err
+	}
+	if x.sessions != nil {
+		if err := x.sessions.Append(operation.SessionID, session.Record{
+			Type: "user", Content: prompt, Status: "accepted",
+		}); err != nil {
+			return engine.OperationResult{}, fmt.Errorf("persist accepted user prompt: %w", err)
+		}
 	}
 	stream, uncertainTools, err := x.agent.RunStream(ctx, conversationID, prompt, history)
 	result := engine.OperationResult{Warnings: append([]string(nil), uncertainTools...)}
@@ -246,6 +273,33 @@ func (x agentOperationExecutor) ExecuteOperation(
 	}
 	if snapshot, ok := stream.Snapshot(); ok && snapshot.Status != agentic.ExecutionCompleted {
 		return result, fmt.Errorf("agent execution ended with status %d", snapshot.Status)
+	}
+	if x.sessions != nil {
+		transcriptSaved := true
+		if strings.TrimSpace(result.FinalMessage) != "" {
+			if err := x.sessions.Append(operation.SessionID, session.Record{
+				Type: "assistant", Content: result.FinalMessage, Status: "complete",
+			}); err != nil {
+				transcriptSaved = false
+				result.Warnings = append(result.Warnings, "The completed assistant response could not be added to the durable session transcript; no conversation checkpoint was saved.")
+			}
+		}
+		if transcriptSaved {
+			if snapshotter, ok := x.agent.(agentSessionSnapshotter); ok {
+				historySnapshot, details, snapshotErr := snapshotter.SnapshotSession(ctx, conversationID, history)
+				if snapshotErr != nil {
+					result.Warnings = append(result.Warnings, "The completed turn could not be captured as a conversation checkpoint: "+snapshotErr.Error())
+				} else if _, saveErr := x.sessions.SaveCheckpoint(
+					operation.SessionID,
+					operation.ID,
+					historySnapshot,
+					details.JournalCursor,
+					details.MessageCount,
+				); saveErr != nil {
+					result.Warnings = append(result.Warnings, "The completed turn could not be persisted as a conversation checkpoint: "+saveErr.Error())
+				}
+			}
+		}
 	}
 	return result, nil
 }

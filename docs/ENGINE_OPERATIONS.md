@@ -48,6 +48,26 @@ blindly. A recovered operation with uncertain tool names is safe to continue
 only after the unknown outcomes are surfaced; those tools are never replayed
 automatically.
 
+The separate conversation-checkpoint store captures the complete protocol-valid
+Agentic history and visible transcript after each successful operation that
+finishes at an idle, settled boundary. Each immutable snapshot is stored in a
+private per-session file; the JSONL session journal receives only its bounded
+metadata. If a run fails, is interrupted, or leaves a pending input/suspension,
+no selectable checkpoint is created for that turn.
+
+Restoring a selected checkpoint forks a new logical conversation generation
+from the saved history and transcript. It appends a restore marker; it does not
+rewind or truncate the existing Agentic journal or delete later checkpoints.
+The interrupted operation remains in the operation journal for audit and is
+marked interrupted/recovered when necessary to release the session. No prompt
+or tool is automatically replayed.
+
+These are conversation/context checkpoints, not workspace snapshots. They do
+not revert files, Git state, commands or external side effects. The engine
+requires a durable user acknowledgement after inspecting workspace/external
+state before it accepts another prompt. The acknowledgement is scoped to the
+selected checkpoint and the operation state captured at restore time.
+
 ## Event streams, replay and backpressure
 
 Events are ordered and sequenced per operation. Each event includes its operation ID, session ID, timestamp and monotonically increasing sequence. Sequence numbers are reserved durably in blocks of 256 before they are used; process restarts may therefore create gaps, but cannot reuse an earlier sequence number.

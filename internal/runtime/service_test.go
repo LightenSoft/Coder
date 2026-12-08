@@ -1326,3 +1326,167 @@ func TestSubmittingAfterRecoveryDoesNotRetainPreviousFrontier(t *testing.T) {
 		t.Fatalf("CancelOperation() cleanup error = %v", err)
 	}
 }
+
+func saveServiceTestCheckpoint(t *testing.T, store *session.Store, sessionID, operationID string) session.CheckpointSummary {
+	t.Helper()
+	if err := store.Append(sessionID, session.Record{Type: "user", Content: "Review the saved state"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(sessionID, session.Record{Type: "assistant", Content: "The saved state is ready.", Status: "complete"}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := agentic.NewHistory(
+		agentic.NewTextMessage(agentic.RoleUser, "Review the saved state"),
+		agentic.NewTextMessage(agentic.RoleAssistant, "The saved state is ready."),
+	).SaveJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := store.SaveCheckpoint(sessionID, operationID, history, 123, 2)
+	if err != nil {
+		t.Fatalf("SaveCheckpoint() error = %v", err)
+	}
+	return checkpoint
+}
+
+func TestEngineServiceListsRestoresAndRequiresReviewOfConversationCheckpoint(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, true, nil)
+	checkpoint := saveServiceTestCheckpoint(t, store, runtime.SessionID, "op_checkpoint_1")
+
+	listed, err := service.ListSessionCheckpoints(context.Background(), engine.ListSessionCheckpointsRequest{
+		SessionID: runtime.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("ListSessionCheckpoints() error = %v", err)
+	}
+	if listed.SessionID != runtime.SessionID || len(listed.Checkpoints) != 1 ||
+		listed.Checkpoints[0].ID != checkpoint.ID {
+		t.Fatalf("checkpoint list = %#v", listed)
+	}
+
+	restored, err := service.RestoreSessionCheckpoint(context.Background(), engine.RestoreSessionCheckpointRequest{
+		SessionID:    runtime.SessionID,
+		CheckpointID: checkpoint.ID,
+	})
+	if err != nil {
+		t.Fatalf("RestoreSessionCheckpoint() error = %v", err)
+	}
+	if restored.Checkpoint.ID != checkpoint.ID || len(restored.Transcript) != 2 ||
+		restored.Transcript[0].Content != "Review the saved state" ||
+		restored.Recovery.State != engine.RecoveryStateRecovered ||
+		!restored.Recovery.RequiresReview ||
+		restored.Recovery.RestoredCheckpointID != checkpoint.ID {
+		t.Fatalf("restored checkpoint response = %#v", restored)
+	}
+	if restored.Session.LastOperation != nil {
+		t.Fatalf("abandoned operation was incorrectly attached to restored conversation: %#v", restored.Session.LastOperation)
+	}
+	conversationID, err := store.LoadConversationID(runtime.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conversationID == runtime.SessionID {
+		t.Fatal("checkpoint restore must fork a new Agentic conversation generation")
+	}
+	loadedHistory, err := store.LoadHistory(runtime.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loadedHistory) == 0 {
+		t.Fatal("restored conversation history was not seeded")
+	}
+
+	if _, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "before-review",
+		Prompt:         "Continue before review",
+	}); err == nil {
+		t.Fatal("expected prompt submission to be blocked until checkpoint review")
+	} else {
+		var serviceErr *engine.ServiceError
+		if !errors.As(err, &serviceErr) || serviceErr.Code != engine.CodeFailedPrecondition {
+			t.Fatalf("pre-review submit error = %v", err)
+		}
+	}
+
+	acknowledged, err := service.AcknowledgeSessionCheckpointReview(context.Background(), engine.AcknowledgeSessionCheckpointReviewRequest{
+		SessionID:    runtime.SessionID,
+		CheckpointID: checkpoint.ID,
+	})
+	if err != nil {
+		t.Fatalf("AcknowledgeSessionCheckpointReview() error = %v", err)
+	}
+	if acknowledged.RequiresReview || acknowledged.RestoredCheckpointID != checkpoint.ID ||
+		!containsRecoveryAction(acknowledged.AvailableActions, engine.RecoveryActionContinueSession) {
+		t.Fatalf("acknowledged recovery state = %#v", acknowledged)
+	}
+
+	accepted, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "after-review",
+		Prompt:         "Continue after reviewing workspace state",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() after checkpoint review error = %v", err)
+	}
+	if accepted.SessionID != runtime.SessionID {
+		t.Fatalf("accepted operation = %#v", accepted)
+	}
+	if _, err := runtime.Operations.CancelOperation(context.Background(), engine.CancelOperationRequest{OperationID: accepted.ID}); err != nil {
+		t.Fatalf("cancel test operation: %v", err)
+	}
+
+	snapshot, err := service.GetSessionRecoverySnapshot(context.Background(), engine.GetSessionRecoverySnapshotRequest{
+		SessionID: runtime.SessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Recovery.RestoredCheckpointID != "" || snapshot.Recovery.RequiresReview {
+		t.Fatalf("new accepted operation retained checkpoint review state: %#v", snapshot.Recovery)
+	}
+}
+
+func TestEngineServiceRestoreRejectsStaleAndActiveOperationStates(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, true, nil)
+	checkpoint := saveServiceTestCheckpoint(t, store, runtime.SessionID, "op_checkpoint_1")
+
+	_, err := service.RestoreSessionCheckpoint(context.Background(), engine.RestoreSessionCheckpointRequest{
+		SessionID:               runtime.SessionID,
+		CheckpointID:            checkpoint.ID,
+		ExpectedLastOperationID: "op_stale",
+	})
+	var serviceErr *engine.ServiceError
+	if !errors.As(err, &serviceErr) || serviceErr.Code != engine.CodeConflict {
+		t.Fatalf("stale checkpoint restore error = %v, want CodeConflict", err)
+	}
+
+	active, err := runtime.Operations.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "active-before-restore",
+		Prompt:         "This operation must finish before restoring",
+	})
+	if err != nil {
+		t.Fatalf("create active operation fixture: %v", err)
+	}
+	_, err = service.RestoreSessionCheckpoint(context.Background(), engine.RestoreSessionCheckpointRequest{
+		SessionID:               runtime.SessionID,
+		CheckpointID:            checkpoint.ID,
+		ExpectedLastOperationID: active.ID,
+	})
+	if !errors.As(err, &serviceErr) || serviceErr.Code != engine.CodeConflict {
+		t.Fatalf("active operation checkpoint restore error = %v, want CodeConflict", err)
+	}
+	if _, err := runtime.Operations.CancelOperation(context.Background(), engine.CancelOperationRequest{OperationID: active.ID}); err != nil {
+		t.Fatalf("cancel active operation fixture: %v", err)
+	}
+}
+
+func containsRecoveryAction(actions []engine.RecoveryAction, wanted engine.RecoveryAction) bool {
+	for _, action := range actions {
+		if action == wanted {
+			return true
+		}
+	}
+	return false
+}

@@ -22,18 +22,21 @@ import (
 const CurrentTranscriptVersion = 1
 
 type Record struct {
-	Type              string          `json:"type"`
-	SessionID         string          `json:"session_id"`
-	OperationID       string          `json:"operation_id,omitempty"`
-	CreatedAt         time.Time       `json:"created_at"`
-	Workspace         string          `json:"workspace,omitempty"`
-	Model             string          `json:"model,omitempty"`
-	Content           string          `json:"content,omitempty"`
-	Status            string          `json:"status,omitempty"`
-	History           json.RawMessage `json:"history,omitempty"`
-	ConversationID    string          `json:"conversation_id,omitempty"`
-	TranscriptVersion int             `json:"transcript_version,omitempty"`
-	EngineData        json.RawMessage `json:"engine_data,omitempty"`
+	Type                   string             `json:"type"`
+	SessionID              string             `json:"session_id"`
+	CreatedAt              time.Time          `json:"created_at"`
+	Workspace              string             `json:"workspace,omitempty"`
+	Model                  string             `json:"model,omitempty"`
+	Content                string             `json:"content,omitempty"`
+	Status                 string             `json:"status,omitempty"`
+	History                json.RawMessage    `json:"history,omitempty"`
+	ConversationID         string             `json:"conversation_id,omitempty"`
+	TranscriptVersion      int                `json:"transcript_version,omitempty"`
+	EngineData             json.RawMessage    `json:"engine_data,omitempty"`
+	CheckpointID           string             `json:"checkpoint_id,omitempty"`
+	CheckpointTitle        string             `json:"checkpoint_title,omitempty"`
+	RestoreLastOperationID string             `json:"restore_last_operation_id,omitempty"`
+	Checkpoint             *CheckpointSummary `json:"checkpoint,omitempty"`
 }
 
 // Transcript contains visible chat records and the format version declared by
@@ -61,6 +64,8 @@ type Store struct {
 	planEventMu sync.Mutex
 	planSubs    map[uint64]chan PlanEvent
 	nextPlanSub uint64
+
+	checkpointMu sync.Mutex
 }
 
 func NewStore(baseDir, workspace string) (*Store, error) {
@@ -213,7 +218,8 @@ func (s *Store) LoadConversationID(id string) (string, error) {
 		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
 			continue
 		}
-		if record.Type == "conversation_reset" && validID(record.ConversationID) {
+		if (record.Type == "conversation_reset" || record.Type == "conversation_restore") &&
+			validID(record.ConversationID) {
 			conversationID = record.ConversationID
 		}
 	}
@@ -432,6 +438,12 @@ func (s *Store) LoadHistory(id string) ([]byte, error) {
 		switch record.Type {
 		case "conversation_reset":
 			latest = nil
+		case "conversation_restore":
+			checkpoint, loadErr := s.loadCheckpointFile(id, record.CheckpointID, nil)
+			if loadErr != nil {
+				return nil, fmt.Errorf("load restored conversation checkpoint: %w", loadErr)
+			}
+			latest = append(latest[:0], checkpoint.History...)
 		case "history":
 			if len(record.History) > 0 {
 				latest = append(latest[:0], record.History...)
@@ -475,6 +487,12 @@ func (s *Store) LoadTranscript(id string) (Transcript, error) {
 			}
 		case "conversation_reset":
 			transcript.Records = nil
+		case "conversation_restore":
+			checkpoint, loadErr := s.loadCheckpointFile(id, record.CheckpointID, nil)
+			if loadErr != nil {
+				return Transcript{}, fmt.Errorf("load restored conversation checkpoint: %w", loadErr)
+			}
+			transcript = checkpoint.Transcript
 		case "user", "assistant":
 			transcript.Records = append(transcript.Records, record)
 		}
@@ -520,12 +538,16 @@ func (s *Store) List() ([]Summary, error) {
 					summary.Model = record.Model
 				}
 			case "conversation_reset":
-				// The session title follows the visible conversation generation,
-				// just like LoadTranscript, so a reset does not keep a stale title.
+				// A new conversation generation starts without the prior title.
 				if summary.ID != "" {
 					summary.Title = ""
 				}
-			case "session_title", "user":
+			case "conversation_restore":
+				// The restored conversation keeps the title at the selected checkpoint.
+				if summary.ID != "" {
+					summary.Title = record.CheckpointTitle
+				}
+			case "user":
 				if summary.ID != "" && summary.Title == "" {
 					summary.Title = sessionTitle(record.Content)
 				}

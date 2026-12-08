@@ -635,6 +635,84 @@ func (m *OperationManager) SubscribeOperationEvents(ctx context.Context, request
 	return sub.events, nil
 }
 
+// ResolveInterruptedOperationFromCheckpoint releases a needs-reconciliation
+// operation only after the host explicitly selects a previously saved
+// conversation checkpoint. It does not infer or undo external tool effects;
+// the returned interruption warning and uncertain tool names are preserved.
+func (m *OperationManager) ResolveInterruptedOperationFromCheckpoint(
+	ctx context.Context,
+	operationID string,
+) (Operation, error) {
+	ctx = nonNilContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return Operation{}, contextServiceError(err)
+	}
+	if err := validateOperationID(operationID); err != nil {
+		return Operation{}, invalidArgument(err.Error())
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return Operation{}, NewServiceError(CodeUnavailable, "operation manager is closed", true, nil)
+	}
+	entry := m.operations[operationID]
+	if entry == nil {
+		return Operation{}, NewServiceError(CodeNotFound, "operation was not found", false, nil)
+	}
+	if entry.operation.State.IsTerminal() ||
+		(entry.operation.State == OperationStateInterrupted && hasSuccessfulReconciliation(entry.operation)) {
+		snapshot := cloneOperation(entry.operation)
+		snapshot.EventCursor = entry.sequence
+		return snapshot, nil
+	}
+	if entry.operation.State != OperationStateNeedsReconciliation &&
+		entry.operation.State != OperationStateInterrupted {
+		return Operation{}, NewServiceError(CodeFailedPrecondition, "operation is still active and cannot be forked from a checkpoint", false, nil)
+	}
+
+	previous := cloneOperation(entry.operation)
+	if entry.operation.Reconciliation == nil {
+		entry.operation.Reconciliation = &OperationReconciliation{
+			State: RecoveryStateRecovered,
+		}
+	}
+	reconciliation := *entry.operation.Reconciliation
+	reconciliation.UncertainToolNames = append([]string(nil), reconciliation.UncertainToolNames...)
+	reconciliation.Warnings = append([]string(nil), reconciliation.Warnings...)
+	reconciliation.State = RecoveryStateRecovered
+	reconciliation.ReconciledAt = m.clock()
+	const checkpointWarning = "A saved conversation checkpoint was selected. The interrupted operation's workspace and external side effects were not rolled back; inspect them before continuing."
+	if !containsString(reconciliation.Warnings, checkpointWarning) {
+		reconciliation.Warnings = append(reconciliation.Warnings, checkpointWarning)
+	}
+	entry.operation.Reconciliation = &reconciliation
+	entry.operation.State = OperationStateInterrupted
+	entry.operation.UpdatedAt = m.clock()
+	if err := m.persistLocked(entry); err != nil {
+		entry.operation = previous
+		return Operation{}, NewServiceError(CodeUnavailable, "could not persist checkpoint-based interruption", true, err)
+	}
+	if m.activeBySession[entry.operation.SessionID] == entry.operation.ID {
+		delete(m.activeBySession, entry.operation.SessionID)
+	}
+	m.publishLocked(entry, Event{Type: EventOperationUpdated, Operation: operationEventSnapshot(entry.operation)})
+	m.publishLocked(entry, Event{Type: EventOperationInterrupted, Operation: operationEventSnapshot(entry.operation)})
+	m.closeSubscribersLocked(entry)
+	snapshot := cloneOperation(entry.operation)
+	snapshot.EventCursor = entry.sequence
+	return snapshot, nil
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
 // ReconcileOperation delegates uncertain execution recovery to the runtime's
 // durable Agentic-journal adapter. A missing reconciler fails closed.
 func (m *OperationManager) ReconcileOperation(ctx context.Context, request ReconcileOperationRequest) (Operation, error) {

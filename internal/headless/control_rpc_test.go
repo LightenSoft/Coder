@@ -13,16 +13,19 @@ import (
 
 type dispatcherStub struct {
 	engine.EngineService
-	listFn          func(context.Context) ([]engine.Session, error)
-	submitFn        func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
-	respondFn       func(context.Context, engine.ApprovalResponse) error
-	subscribeFn     func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
-	createFn        func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
-	healthFn        func(context.Context) (engine.HealthSnapshot, error)
-	modelSnapshotFn func(context.Context) (engine.ModelSnapshot, error)
-	selectModelFn   func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
-	usageReportFn   func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
-	usageExportFn   func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
+	listFn                func(context.Context) ([]engine.Session, error)
+	checkpointsFn         func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
+	restoreCheckpointFn   func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
+	ackCheckpointReviewFn func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
+	submitFn              func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
+	respondFn             func(context.Context, engine.ApprovalResponse) error
+	subscribeFn           func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
+	createFn              func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
+	healthFn              func(context.Context) (engine.HealthSnapshot, error)
+	modelSnapshotFn       func(context.Context) (engine.ModelSnapshot, error)
+	selectModelFn         func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
+	usageReportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
+	usageExportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
@@ -38,6 +41,25 @@ func (s *dispatcherStub) ListSessions(ctx context.Context) ([]engine.Session, er
 	}
 	return []engine.Session{}, nil
 }
+func (s *dispatcherStub) ListSessionCheckpoints(ctx context.Context, r engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error) {
+	if s.checkpointsFn != nil {
+		return s.checkpointsFn(ctx, r)
+	}
+	return engine.ListSessionCheckpointsResult{}, nil
+}
+func (s *dispatcherStub) RestoreSessionCheckpoint(ctx context.Context, r engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error) {
+	if s.restoreCheckpointFn != nil {
+		return s.restoreCheckpointFn(ctx, r)
+	}
+	return engine.RestoreSessionCheckpointResult{}, nil
+}
+func (s *dispatcherStub) AcknowledgeSessionCheckpointReview(ctx context.Context, r engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error) {
+	if s.ackCheckpointReviewFn != nil {
+		return s.ackCheckpointReviewFn(ctx, r)
+	}
+	return engine.SessionRecovery{}, nil
+}
+
 func (s *dispatcherStub) CreateSession(ctx context.Context, r engine.CreateSessionRequest) (engine.Session, error) {
 	if s.createFn != nil {
 		return s.createFn(ctx, r)
@@ -119,6 +141,9 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	var approval engine.ApprovalResponse
 	var selectedModel engine.SelectModelRequest
 	var requestedUsageFilter engine.UsageReportFilter
+	var listedCheckpoints engine.ListSessionCheckpointsRequest
+	var restoredCheckpoint engine.RestoreSessionCheckpointRequest
+	var acknowledgedCheckpoint engine.AcknowledgeSessionCheckpointReviewRequest
 	usageReport := engine.UsageReport{
 		Requests:               4,
 		UnknownPricingRequests: 1,
@@ -158,6 +183,27 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		listFn: func(context.Context) ([]engine.Session, error) {
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
 		},
+		checkpointsFn: func(_ context.Context, request engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error) {
+			listedCheckpoints = request
+			return engine.ListSessionCheckpointsResult{
+				SessionID: sessionID,
+				Checkpoints: []engine.SessionCheckpoint{{
+					ID: "abcdef0123456789abcdef01", SessionID: sessionID, OperationID: operationID,
+				}},
+			}, nil
+		},
+		restoreCheckpointFn: func(_ context.Context, request engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error) {
+			restoredCheckpoint = request
+			return engine.RestoreSessionCheckpointResult{
+				Session:    engine.Session{ID: sessionID},
+				Checkpoint: engine.SessionCheckpoint{ID: request.CheckpointID},
+				Recovery:   engine.SessionRecovery{State: engine.RecoveryStateRecovered, RequiresReview: true},
+			}, nil
+		},
+		ackCheckpointReviewFn: func(_ context.Context, request engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error) {
+			acknowledgedCheckpoint = request
+			return engine.SessionRecovery{State: engine.RecoveryStateRecovered, RequiresReview: false}, nil
+		},
 		createFn: func(_ context.Context, request engine.CreateSessionRequest) (engine.Session, error) {
 			if request.Model != "provider/model" {
 				t.Fatalf("model = %q", request.Model)
@@ -178,6 +224,9 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	for _, tc := range []struct{ method, params string }{
 		{"health.get", "{}"},
 		{"sessions.list", "{}"},
+		{"sessions.checkpoints.list", "{\"session_id\":\"" + sessionID + "\"}"},
+		{"sessions.checkpoints.restore", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\",\"expected_last_operation_id\":\"" + operationID + "\"}"},
+		{"sessions.checkpoints.review.acknowledge", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\"}"},
 		{"sessions.create", "{\"model\":\"provider/model\"}"},
 		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\"}"},
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
@@ -252,6 +301,19 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	}
 	if requestedUsageFilter.Provider != "openai" || requestedUsageFilter.Model != "gpt-test" {
 		t.Fatalf("usage filter = %#v", requestedUsageFilter)
+	}
+
+	if listedCheckpoints.SessionID != sessionID {
+		t.Fatalf("checkpoint list request = %#v", listedCheckpoints)
+	}
+	if restoredCheckpoint.SessionID != sessionID ||
+		restoredCheckpoint.CheckpointID != "abcdef0123456789abcdef01" ||
+		restoredCheckpoint.ExpectedLastOperationID != operationID {
+		t.Fatalf("checkpoint restore request = %#v", restoredCheckpoint)
+	}
+	if acknowledgedCheckpoint.SessionID != sessionID ||
+		acknowledgedCheckpoint.CheckpointID != "abcdef0123456789abcdef01" {
+		t.Fatalf("checkpoint review request = %#v", acknowledgedCheckpoint)
 	}
 
 	_, failure := d.dispatch(dispatcherRequest("sessions.create", "{\"model\":\"m\",\"unexpected\":true}"))
