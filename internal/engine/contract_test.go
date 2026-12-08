@@ -45,6 +45,21 @@ func (*contractFake) ReconcileOperation(context.Context, ReconcileOperationReque
 func (*contractFake) SubscribeOperationEvents(context.Context, SubscribeOperationEventsRequest) (<-chan Event, error) {
 	return nil, nil
 }
+func (*contractFake) GetPlanningSnapshot(context.Context, GetPlanningSnapshotRequest) (PlanningSnapshot, error) {
+	return PlanningSnapshot{}, nil
+}
+func (*contractFake) DecideRecommendation(context.Context, DecideRecommendationRequest) (PlanningSnapshot, error) {
+	return PlanningSnapshot{}, nil
+}
+func (*contractFake) DecidePlanApproval(context.Context, DecidePlanApprovalRequest) (PlanningSnapshot, error) {
+	return PlanningSnapshot{}, nil
+}
+func (*contractFake) AmendPlan(context.Context, AmendPlanRequest) (PlanningSnapshot, error) {
+	return PlanningSnapshot{}, nil
+}
+func (*contractFake) SetPlanStatus(context.Context, SetPlanStatusRequest) (PlanningSnapshot, error) {
+	return PlanningSnapshot{}, nil
+}
 func (*contractFake) RespondToApproval(context.Context, ApprovalResponse) error { return nil }
 func (*contractFake) Close(context.Context) error                               { return nil }
 

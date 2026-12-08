@@ -15,6 +15,7 @@ import (
 const planVersion = 1
 
 var ErrPlanNotFound = errors.New("implementation plan not found")
+var ErrStaleRevision = errors.New("stale planning revision")
 
 type PlanStatus string
 
@@ -246,6 +247,12 @@ func (s *Store) CreatePlan(sessionID string, plan Plan) (Plan, error) {
 // revision. The callback executes while the store lock is held; it must not
 // call back into Store methods.
 func (s *Store) UpdatePlan(sessionID string, mutate func(*Plan) error) (Plan, error) {
+	return s.UpdatePlanAtRevision(sessionID, 0, mutate)
+}
+
+// UpdatePlanAtRevision is UpdatePlan with an atomic optimistic revision check.
+// An expected revision of zero preserves the legacy unconditional behavior.
+func (s *Store) UpdatePlanAtRevision(sessionID string, expectedRevision int, mutate func(*Plan) error) (Plan, error) {
 	if !validID(sessionID) {
 		return Plan{}, fmt.Errorf("invalid session id")
 	}
@@ -258,6 +265,9 @@ func (s *Store) UpdatePlan(sessionID string, mutate func(*Plan) error) (Plan, er
 	plan, err := s.loadPlanLocked(sessionID)
 	if err != nil {
 		return Plan{}, err
+	}
+	if expectedRevision > 0 && plan.Revision != expectedRevision {
+		return Plan{}, fmt.Errorf("%w: plan is at revision %d, expected %d", ErrStaleRevision, plan.Revision, expectedRevision)
 	}
 	if plan.Status == PlanAwaitingApproval || plan.Status == PlanRejected {
 		return Plan{}, fmt.Errorf("implementation plan cannot be modified while it is %s", plan.Status)
@@ -282,6 +292,12 @@ func (s *Store) UpdatePlan(sessionID string, mutate func(*Plan) error) (Plan, er
 // in-progress task require checkpoint notes and return that task to pending.
 // The plan and its amendment audit record are persisted in one atomic write.
 func (s *Store) AmendPlan(sessionID string, input PlanAmendmentInput) (Plan, error) {
+	return s.AmendPlanAtRevision(sessionID, 0, input)
+}
+
+// AmendPlanAtRevision applies an amendment only when the plan is still at the
+// revision observed by the caller. The check and atomic write share the store lock.
+func (s *Store) AmendPlanAtRevision(sessionID string, expectedRevision int, input PlanAmendmentInput) (Plan, error) {
 	if !validID(sessionID) {
 		return Plan{}, fmt.Errorf("invalid session id")
 	}
@@ -300,6 +316,9 @@ func (s *Store) AmendPlan(sessionID string, input PlanAmendmentInput) (Plan, err
 	plan, err := s.loadPlanLocked(sessionID)
 	if err != nil {
 		return Plan{}, err
+	}
+	if expectedRevision > 0 && plan.Revision != expectedRevision {
+		return Plan{}, fmt.Errorf("%w: plan is at revision %d, expected %d", ErrStaleRevision, plan.Revision, expectedRevision)
 	}
 	if plan.Status != PlanActive && plan.Status != PlanPaused {
 		return Plan{}, fmt.Errorf("plan cannot be amended while it is %s; only an approved active or paused plan can be amended", plan.Status)
@@ -529,10 +548,15 @@ func clonePlanTask(task PlanTask) PlanTask {
 }
 
 func (s *Store) SetPlanStatus(sessionID string, status PlanStatus) (Plan, error) {
+	return s.SetPlanStatusAtRevision(sessionID, status, 0)
+}
+
+// SetPlanStatusAtRevision changes plan status only if the caller's snapshot is current.
+func (s *Store) SetPlanStatusAtRevision(sessionID string, status PlanStatus, expectedRevision int) (Plan, error) {
 	if status != PlanActive && status != PlanPaused && status != PlanCancelled {
 		return Plan{}, fmt.Errorf("plan status must be active, paused, or cancelled")
 	}
-	return s.UpdatePlan(sessionID, func(plan *Plan) error {
+	return s.UpdatePlanAtRevision(sessionID, expectedRevision, func(plan *Plan) error {
 		switch status {
 		case PlanActive:
 			if plan.Status != PlanPaused {

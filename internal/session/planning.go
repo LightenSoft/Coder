@@ -144,6 +144,38 @@ func (s *Store) LoadPlanningWorkflow(sessionID string) (*PlanningWorkflow, error
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadPlanningWorkflowLocked(sessionID)
+}
+
+// LoadPlanningSnapshot returns a mutually consistent workflow and plan snapshot.
+// Workflow reconciliation and both reads execute under one store lock.
+func (s *Store) LoadPlanningSnapshot(sessionID string) (*PlanningWorkflow, *Plan, error) {
+	if !validID(sessionID) {
+		return nil, nil, fmt.Errorf("invalid session id")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	workflow, workflowErr := s.loadPlanningWorkflowLocked(sessionID)
+	if workflowErr != nil && !errors.Is(workflowErr, ErrPlanningNotFound) {
+		return nil, nil, workflowErr
+	}
+	plan, planErr := s.loadPlanLocked(sessionID)
+	if planErr != nil && !errors.Is(planErr, ErrPlanNotFound) {
+		return nil, nil, planErr
+	}
+	var planCopy *Plan
+	if plan != nil {
+		copy, err := clonePlan(*plan)
+		if err != nil {
+			return nil, nil, err
+		}
+		planCopy = &copy
+	}
+	return workflow, planCopy, nil
+}
+
+func (s *Store) loadPlanningWorkflowLocked(sessionID string) (*PlanningWorkflow, error) {
 	workflow, err := s.loadPlanningLocked(sessionID)
 	if err != nil {
 		return nil, err
@@ -228,6 +260,7 @@ func (s *Store) LoadPlanningWorkflow(sessionID string) (*PlanningWorkflow, error
 		return nil, err
 	}
 	return &copy, nil
+
 }
 
 // ProposeRecommendation persists one recommendation and makes it an explicit
@@ -285,6 +318,12 @@ func (s *Store) ProposeRecommendation(sessionID string, recommendation PlanningR
 }
 
 func (s *Store) DecideRecommendation(sessionID, recommendationID string, action PlanningDecisionAction, feedback string) (PlanningWorkflow, error) {
+	return s.DecideRecommendationAtRevision(sessionID, recommendationID, action, feedback, 0)
+}
+
+// DecideRecommendationAtRevision persists a recommendation decision only if
+// the workflow is still at the revision displayed by the caller.
+func (s *Store) DecideRecommendationAtRevision(sessionID, recommendationID string, action PlanningDecisionAction, feedback string, expectedRevision int) (PlanningWorkflow, error) {
 	if !validID(sessionID) {
 		return PlanningWorkflow{}, fmt.Errorf("invalid session id")
 	}
@@ -300,6 +339,9 @@ func (s *Store) DecideRecommendation(sessionID, recommendationID string, action 
 	workflow, err := s.loadPlanningLocked(sessionID)
 	if err != nil {
 		return PlanningWorkflow{}, err
+	}
+	if expectedRevision > 0 && workflow.Revision != expectedRevision {
+		return PlanningWorkflow{}, fmt.Errorf("%w: workflow is at revision %d, expected %d", ErrStaleRevision, workflow.Revision, expectedRevision)
 	}
 	if workflow.Stage != PlanningRecommendations {
 		return PlanningWorkflow{}, fmt.Errorf("recommendation decisions are not expected during %s", workflow.Stage)
@@ -362,6 +404,12 @@ func (s *Store) FinalizeRecommendations(sessionID string) (PlanningWorkflow, err
 // plan. Accept unlocks execution; reject returns to design recommendations;
 // suggested changes keep accepted design decisions and request a new plan draft.
 func (s *Store) DecidePlanApproval(sessionID string, action PlanningDecisionAction, feedback string) (Plan, PlanningWorkflow, error) {
+	return s.DecidePlanApprovalAtRevision(sessionID, action, feedback, 0, 0)
+}
+
+// DecidePlanApprovalAtRevision applies the final-plan decision only when both
+// the workflow and plan still match the caller's snapshot.
+func (s *Store) DecidePlanApprovalAtRevision(sessionID string, action PlanningDecisionAction, feedback string, expectedWorkflowRevision, expectedPlanRevision int) (Plan, PlanningWorkflow, error) {
 	if !validID(sessionID) {
 		return Plan{}, PlanningWorkflow{}, fmt.Errorf("invalid session id")
 	}
@@ -378,12 +426,18 @@ func (s *Store) DecidePlanApproval(sessionID string, action PlanningDecisionActi
 	if err != nil {
 		return Plan{}, PlanningWorkflow{}, err
 	}
+	if expectedPlanRevision > 0 && plan.Revision != expectedPlanRevision {
+		return Plan{}, PlanningWorkflow{}, fmt.Errorf("%w: plan is at revision %d, expected %d", ErrStaleRevision, plan.Revision, expectedPlanRevision)
+	}
 	if plan.Status != PlanAwaitingApproval {
 		return Plan{}, PlanningWorkflow{}, fmt.Errorf("implementation plan is not awaiting approval")
 	}
 	workflow, err := s.loadPlanningLocked(sessionID)
 	if err != nil {
 		return Plan{}, PlanningWorkflow{}, err
+	}
+	if expectedWorkflowRevision > 0 && workflow.Revision != expectedWorkflowRevision {
+		return Plan{}, PlanningWorkflow{}, fmt.Errorf("%w: workflow is at revision %d, expected %d", ErrStaleRevision, workflow.Revision, expectedWorkflowRevision)
 	}
 	if workflow.Stage != PlanningAwaitingPlanApproval || workflow.FinalPlanID != plan.ID {
 		return Plan{}, PlanningWorkflow{}, fmt.Errorf("planning workflow does not match the proposed plan")
