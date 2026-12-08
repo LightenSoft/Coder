@@ -259,15 +259,37 @@ func cacheInputEconomics(record usage.Record) (noCacheCost, actualCost float64, 
 // ExportCSV writes one row per provider request attempt. Prompt and response
 // contents are intentionally never exported.
 func (s *Service) ExportCSV(ctx context.Context, filter usage.Filter, writer io.Writer) error {
+	_, err := s.ExportCSVWithLimit(ctx, filter, writer, 0)
+	return err
+}
+
+// ExportCSVWithLimit exports at most maxRecords. A zero limit preserves the
+// legacy unlimited behavior; callers exposing exports to a UI should always
+// supply an explicit bound. It returns the number of exported records.
+func (s *Service) ExportCSVWithLimit(
+	ctx context.Context,
+	filter usage.Filter,
+	writer io.Writer,
+	maxRecords int,
+) (int, error) {
 	if s == nil || s.repository == nil {
-		return fmt.Errorf("usage storage is unavailable")
+		return 0, fmt.Errorf("usage storage is unavailable")
+	}
+	if maxRecords < 0 {
+		return 0, fmt.Errorf("maximum record count cannot be negative")
 	}
 	if err := s.flushPending(ctx); err != nil {
-		return err
+		return 0, err
+	}
+	if maxRecords > 0 {
+		filter.Limit = maxRecords + 1
 	}
 	records, err := s.repository.Query(ctx, filter)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	if maxRecords > 0 && len(records) > maxRecords {
+		return 0, fmt.Errorf("usage export exceeds the %d-record limit; narrow the date range or filters", maxRecords)
 	}
 	csvWriter := csv.NewWriter(writer)
 	if err := csvWriter.Write([]string{
@@ -279,7 +301,7 @@ func (s *Service) ExportCSV(ctx context.Context, filter usage.Filter, writer io.
 		"no_cache_input_cost_usd", "actual_input_cost_usd", "cache_savings_usd",
 		"succeeded", "error_type", "duration_millis",
 	}); err != nil {
-		return err
+		return 0, err
 	}
 	for _, record := range records {
 		amount := ""
@@ -316,9 +338,12 @@ func (s *Service) ExportCSV(ctx context.Context, filter usage.Filter, writer io.
 			strconv.FormatBool(record.Succeeded), record.ErrorType, strconv.FormatInt(record.DurationMillis, 10),
 		}
 		if err := csvWriter.Write(row); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	csvWriter.Flush()
-	return csvWriter.Error()
+	if err := csvWriter.Error(); err != nil {
+		return 0, err
+	}
+	return len(records), nil
 }
