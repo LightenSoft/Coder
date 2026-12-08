@@ -60,6 +60,12 @@ func (*contractFake) AmendPlan(context.Context, AmendPlanRequest) (PlanningSnaps
 func (*contractFake) SetPlanStatus(context.Context, SetPlanStatusRequest) (PlanningSnapshot, error) {
 	return PlanningSnapshot{}, nil
 }
+func (*contractFake) GetModelSnapshot(context.Context) (ModelSnapshot, error) {
+	return ModelSnapshot{}, nil
+}
+func (*contractFake) SelectModel(context.Context, SelectModelRequest) (ModelSnapshot, error) {
+	return ModelSnapshot{}, nil
+}
 func (*contractFake) RespondToApproval(context.Context, ApprovalResponse) error { return nil }
 func (*contractFake) Close(context.Context) error                               { return nil }
 
