@@ -214,8 +214,7 @@ func (s *engineService) RestoreSessionCheckpoint(
 	if err := s.requireReady(ctx); err != nil {
 		return engine.RestoreSessionCheckpointResult{}, err
 	}
-	summary, err := s.findSession(request.SessionID)
-	if err != nil {
+	if _, err := s.findSession(request.SessionID); err != nil {
 		return engine.RestoreSessionCheckpointResult{}, err
 	}
 	latest, err := s.runtime.Operations.LatestOperationForSession(ctx, request.SessionID)
@@ -1357,6 +1356,44 @@ func (s *engineService) recoveryForSession(sessionID string, lastOperation *engi
 	return engine.SessionRecovery{State: engine.RecoveryStateUnknown}
 }
 
+func (s *engineService) applyCheckpointRestoreState(
+	sessionID string,
+	lastOperation *engine.SessionOperationSnapshot,
+	recovery engine.SessionRecovery,
+) (engine.SessionRecovery, error) {
+	state, err := s.runtime.Sessions.CheckpointRestoreState(sessionID)
+	if err != nil {
+		return engine.SessionRecovery{}, err
+	}
+	if state.CheckpointID == "" {
+		return recovery, nil
+	}
+	latestOperationID := ""
+	if lastOperation != nil {
+		latestOperationID = lastOperation.ID
+	}
+	if state.OperationID != latestOperationID {
+		return recovery, nil
+	}
+
+	recovery.State = engine.RecoveryStateRecovered
+	recovery.RequiresReview = !state.Reviewed
+	recovery.RestoredCheckpointID = state.CheckpointID
+	recovery.Warnings = appendUniqueRecoveryWarning(
+		recovery.Warnings,
+		"The conversation is restored from a saved checkpoint. Workspace files, Git changes and external side effects were not rolled back.",
+	)
+	if recovery.RequiresReview {
+		recovery.AvailableActions = []engine.RecoveryAction{engine.RecoveryActionInspectOnly}
+	} else {
+		recovery.AvailableActions = []engine.RecoveryAction{
+			engine.RecoveryActionContinueSession,
+			engine.RecoveryActionInspectOnly,
+		}
+	}
+	return recovery, nil
+}
+
 func (s *engineService) setRecovery(sessionID string, recovery engine.SessionRecovery) {
 	s.mu.Lock()
 	s.recoveryBySession[sessionID] = cloneSessionRecovery(recovery)
@@ -1425,6 +1462,15 @@ func cloneRuntimeRecoveryFrontier(frontier *engine.RecoveryFrontier) *engine.Rec
 }
 
 func availableRecoveryActions(value engine.Session, recovery engine.SessionRecovery) []engine.RecoveryAction {
+	if recovery.RequiresReview {
+		return []engine.RecoveryAction{engine.RecoveryActionInspectOnly}
+	}
+	if recovery.RestoredCheckpointID != "" && recovery.State == engine.RecoveryStateRecovered {
+		return []engine.RecoveryAction{
+			engine.RecoveryActionContinueSession,
+			engine.RecoveryActionInspectOnly,
+		}
+	}
 	inactive := value.State == engine.SessionStateInactive
 	if operation := value.LastOperation; operation != nil {
 		switch operation.State {
