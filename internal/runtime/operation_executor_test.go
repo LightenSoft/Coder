@@ -8,6 +8,7 @@ import (
 
 	agentic "github.com/regularkevvv/agentic"
 
+	coderagent "github.com/ubpat16/coder/internal/agent"
 	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/session"
@@ -18,6 +19,7 @@ type fakeAgentRuntime struct {
 	runErr                error
 	uncertain             []string
 	recoverErr            error
+	recoveryDetails      coderagent.RecoveryDetails
 	runCalls              int
 	recoverCalls          int
 	runConversationID     string
@@ -43,6 +45,15 @@ func (f *fakeAgentRuntime) RecoverSession(_ context.Context, conversationID stri
 	f.recoverConversationID = conversationID
 	f.recoverHistory = append([]agentic.Message(nil), history...)
 	return nil, append([]string(nil), f.uncertain...), f.recoverErr
+}
+
+func (f *fakeAgentRuntime) RecoverSessionDetails(
+	ctx context.Context,
+	conversationID string,
+	history []agentic.Message,
+) (coderagent.RecoveryDetails, []string, error) {
+	_, uncertain, err := f.RecoverSession(ctx, conversationID, history)
+	return f.recoveryDetails, uncertain, err
 }
 
 func (f *fakeAgentRuntime) CloseSession(_ context.Context, conversationID string) error {
