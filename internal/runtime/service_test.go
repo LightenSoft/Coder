@@ -1173,3 +1173,78 @@ func TestUsageReportMapsStorageFailureToUnavailable(t *testing.T) {
 		t.Fatalf("storage error = %v, want safe unavailable error", err)
 	}
 }
+
+func TestSessionRecoverySnapshotReturnsFrontierAndAvailableActions(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, true, nil)
+	service.setRecovery(runtime.SessionID, engine.SessionRecovery{
+		State: engine.RecoveryStateRecovered,
+		UncertainToolNames: []string{"run_command"},
+		Warnings: []string{"A command outcome remains unknown."},
+		Frontier: &engine.RecoveryFrontier{
+			JournalCursor: 17, SessionState: "idle", RunID: "run-17",
+			PendingInputCount: 2, CheckpointSelectionSupported: false,
+			CheckpointSelectionReason: noSelectableCheckpointReason,
+		},
+	})
+	snapshot, err := service.GetSessionRecoverySnapshot(context.Background(), engine.GetSessionRecoverySnapshotRequest{
+		SessionID: runtime.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("GetSessionRecoverySnapshot() error = %v", err)
+	}
+	if snapshot.Recovery.Frontier == nil || snapshot.Recovery.Frontier.JournalCursor != 17 ||
+		snapshot.Recovery.Frontier.PendingInputCount != 2 ||
+		snapshot.Recovery.Frontier.CheckpointSelectionSupported {
+		t.Fatalf("recovery frontier = %#v", snapshot.Recovery.Frontier)
+	}
+	if got := snapshot.Recovery.AvailableActions; len(got) != 2 ||
+		got[0] != engine.RecoveryActionContinueSession || got[1] != engine.RecoveryActionInspectOnly {
+		t.Fatalf("available actions = %#v", got)
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"payload", "messages", "prompt", "arguments"} {
+		if strings.Contains(strings.ToLower(string(encoded)), forbidden) {
+			t.Fatalf("recovery snapshot exposed %q: %s", forbidden, encoded)
+		}
+	}
+}
+
+func TestAvailableRecoveryActionsRespectDurableOperationState(t *testing.T) {
+	cases := []struct {
+		name string
+		sessionState engine.SessionState
+		opState engine.OperationState
+		recovery engine.RecoveryState
+		want []engine.RecoveryAction
+	}{
+		{name: "active operation waits", sessionState: engine.SessionStateActive, opState: engine.OperationStateRunning, recovery: engine.RecoveryStateUnknown, want: []engine.RecoveryAction{engine.RecoveryActionWaitForOperation}},
+		{name: "active operation reconciles", sessionState: engine.SessionStateActive, opState: engine.OperationStateNeedsReconciliation, recovery: engine.RecoveryStateUnknown, want: []engine.RecoveryAction{engine.RecoveryActionReconcileOperation}},
+		{name: "inactive operation resumes through recovery", sessionState: engine.SessionStateInactive, opState: engine.OperationStateNeedsReconciliation, recovery: engine.RecoveryStateUnknown, want: []engine.RecoveryAction{engine.RecoveryActionResumeSession}},
+		{name: "needs attention is inspect only", sessionState: engine.SessionStateActive, opState: engine.OperationStateInterrupted, recovery: engine.RecoveryStateNeedsAttention, want: []engine.RecoveryAction{engine.RecoveryActionInspectOnly}},
+		{name: "inactive needs attention can load session for inspection", sessionState: engine.SessionStateInactive, opState: engine.OperationStateInterrupted, recovery: engine.RecoveryStateNeedsAttention, want: []engine.RecoveryAction{engine.RecoveryActionResumeSession, engine.RecoveryActionInspectOnly}},
+		{name: "unknown inactive session resumes", sessionState: engine.SessionStateInactive, recovery: engine.RecoveryStateUnknown, want: []engine.RecoveryAction{engine.RecoveryActionResumeSession}},
+		{name: "clean active session continues", sessionState: engine.SessionStateActive, recovery: engine.RecoveryStateClean, want: []engine.RecoveryAction{engine.RecoveryActionContinueSession}},
+		{name: "recovered session can continue or inspect", sessionState: engine.SessionStateActive, recovery: engine.RecoveryStateRecovered, want: []engine.RecoveryAction{engine.RecoveryActionContinueSession, engine.RecoveryActionInspectOnly}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			value := engine.Session{State: tc.sessionState}
+			if tc.opState != "" {
+				value.LastOperation = &engine.SessionOperationSnapshot{State: tc.opState}
+			}
+			got := availableRecoveryActions(value, engine.SessionRecovery{State: tc.recovery})
+			if len(got) != len(tc.want) {
+				t.Fatalf("actions = %#v, want %#v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("actions = %#v, want %#v", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
