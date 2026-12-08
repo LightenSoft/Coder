@@ -30,6 +30,24 @@ On startup, the latest record for each operation is restored. An operation that 
 
 ReconcileOperation delegates to a runtime reconciler that inspects the durable Agentic execution journal. A clean or recovered outcome changes the operation to interrupted (the original operation did not complete successfully), releases the session for a new prompt and emits operation.interrupted. needs_attention keeps the session blocked in needs_reconciliation. When no reconciler is configured, reconciliation fails closed.
 
+The recovery snapshot may retain a safe projection of the resulting Agentic journal
+frontier: append-only cursor, session state, run ID, pending-input count, and
+suspension ID/kind where available. Messages, queued input contents, suspension
+payloads, provider history and tool arguments are never copied into this
+projection. The frontier is informational and cannot be used to rewind or
+restore the session. The current journal has no named, selectable checkpoints;
+the host must not present the cursor as one.
+
+The session recovery API also reports advisory actions derived from the latest
+durable session and operation state: resume an inactive session, reconcile an
+interrupted operation, continue an active recovered session, wait for an
+operation that is still running, or inspect only when recovery needs attention.
+These are not capabilities or tokens. Each existing EngineService operation
+revalidates current state, so a stale action is rejected rather than applied
+blindly. A recovered operation with uncertain tool names is safe to continue
+only after the unknown outcomes are surfaced; those tools are never replayed
+automatically.
+
 ## Event streams, replay and backpressure
 
 Events are ordered and sequenced per operation. Each event includes its operation ID, session ID, timestamp and monotonically increasing sequence. Sequence numbers are reserved durably in blocks of 256 before they are used; process restarts may therefore create gaps, but cannot reuse an earlier sequence number.
