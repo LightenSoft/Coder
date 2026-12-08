@@ -1248,7 +1248,6 @@ func TestAvailableRecoveryActionsRespectDurableOperationState(t *testing.T) {
 	}
 }
 
-
 func TestSubmittingAfterRecoveryDoesNotRetainPreviousFrontier(t *testing.T) {
 	service, runtime, _ := newEngineServiceFixture(t, true, nil)
 	service.setRecovery(runtime.SessionID, engine.SessionRecovery{
