@@ -148,8 +148,13 @@ func discoverOneProvider(
 	defer cancel()
 	ids, err := listModelsWithAPIKey(requestCtx, &http.Client{Timeout: timeout}, baseURL, apiKey)
 	if err != nil {
-		result.Status = "unavailable"
-		result.Message = "Could not retrieve the provider model list. Check that the server is running and the endpoint is correct."
+		if strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403") {
+			result.Status = "credentials_invalid"
+			result.Message = "The provider rejected the configured credentials. Check the API key or environment-variable reference."
+		} else {
+			result.Status = "unavailable"
+			result.Message = "Could not retrieve the provider model list. Check that the server is running and the endpoint is correct."
+		}
 		return result
 	}
 
