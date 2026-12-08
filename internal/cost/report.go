@@ -8,6 +8,7 @@ import (
 	"io"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ubpat16/coder/internal/usage"
@@ -261,6 +262,21 @@ func cacheInputEconomics(record usage.Record) (noCacheCost, actualCost float64, 
 	return noCacheCost, actualCost, true
 }
 
+// safeCSVText prefixes spreadsheet formula-leading text so opening an
+// exported report cannot evaluate provider-controlled metadata as a formula.
+func safeCSVText(value string) string {
+	trimmed := strings.TrimLeft(value, " \\t\\r\\n")
+	if trimmed == "" {
+		return value
+	}
+	switch trimmed[0] {
+	case '=', '+', '-', '@':
+		return "'" + value
+	default:
+		return value
+	}
+}
+
 // ExportCSV writes one row per provider request attempt. Prompt and response
 // contents are intentionally never exported.
 func (s *Service) ExportCSV(ctx context.Context, filter usage.Filter, writer io.Writer) error {
@@ -332,15 +348,15 @@ func (s *Service) ExportCSVWithLimit(
 			}
 		}
 		row := []string{
-			record.CreatedAt.Format(time.RFC3339Nano), record.Provider, record.Model,
-			record.SessionID, record.TaskID, record.RunID, strconv.Itoa(record.Attempt),
+			record.CreatedAt.Format(time.RFC3339Nano), safeCSVText(record.Provider), safeCSVText(record.Model),
+			safeCSVText(record.SessionID), safeCSVText(record.TaskID), safeCSVText(record.RunID), strconv.Itoa(record.Attempt),
 			strconv.FormatInt(record.InputTokens, 10), strconv.FormatInt(record.OutputTokens, 10),
 			strconv.FormatInt(record.CachedInputTokens, 10), strconv.FormatInt(record.CacheWriteInputTokens, 10),
 			strconv.FormatInt(record.ReasoningTokens, 10), strconv.FormatInt(record.TotalTokens, 10),
-			amount, record.Currency, record.PricingStatus, record.PricingVersion,
+			amount, safeCSVText(record.Currency), safeCSVText(record.PricingStatus), safeCSVText(record.PricingVersion),
 			rates[0], rates[1], rates[2], rates[3],
 			cacheCosts[0], cacheCosts[1], cacheCosts[2],
-			strconv.FormatBool(record.Succeeded), record.ErrorType, strconv.FormatInt(record.DurationMillis, 10),
+			strconv.FormatBool(record.Succeeded), safeCSVText(record.ErrorType), strconv.FormatInt(record.DurationMillis, 10),
 		}
 		if err := csvWriter.Write(row); err != nil {
 			return 0, err
