@@ -344,6 +344,30 @@ func TestSubscribeOperationEventsPreservesOrderAndTerminalEvent(t *testing.T) {
 	}
 }
 
+func TestCloneOperationCopiesRecoveryFrontier(t *testing.T) {
+	original := Operation{
+		ID: "op-frontier",
+		Reconciliation: &OperationReconciliation{
+			State: RecoveryStateRecovered,
+			Frontier: &RecoveryFrontier{
+				JournalCursor: 12, SessionState: "idle", RunID: "run-12",
+				CheckpointSelectionSupported: false,
+			},
+		},
+	}
+	clone := cloneOperation(original)
+	clone.Reconciliation.Frontier.SessionState = "mutated"
+	if original.Reconciliation.Frontier.SessionState != "idle" {
+		t.Fatalf("operation clone shares recovery frontier: %#v", original.Reconciliation.Frontier)
+	}
+	eventSnapshot := operationEventSnapshot(original)
+	eventClone := cloneOperationEventSnapshot(eventSnapshot)
+	eventClone.Reconciliation.Frontier.RunID = "mutated"
+	if eventSnapshot.Reconciliation.Frontier.RunID != "run-12" {
+		t.Fatalf("event clone shares recovery frontier: %#v", eventSnapshot.Reconciliation.Frontier)
+	}
+}
+
 func TestRestoreMarksUncertainOperationAndDoesNotReplay(t *testing.T) {
 	request := SubmitOperationRequest{SessionID: testSessionID, IdempotencyKey: "crashed-submit", Prompt: "maybe applied"}
 	record := operationJournalRecord{
