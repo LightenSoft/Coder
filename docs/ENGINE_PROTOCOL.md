@@ -200,6 +200,9 @@ capability name is also the method name used in the request envelope.
 | `sessions.list` | `{}` | Array of session summaries |
 | `sessions.create` | `{"model"?: string}` | Created session summary |
 | `sessions.resume` | `{"session_id": string}` | Session, visible transcript and recovery result |
+| `sessions.checkpoints.list` | `{"session_id": string}` | Up to 50 newest conversation checkpoint metadata records; no saved history payloads |
+| `sessions.checkpoints.restore` | `{"session_id": string, "checkpoint_id": string, "expected_last_operation_id": string}` | Forked session summary, selected transcript, checkpoint metadata and required workspace-review state |
+| `sessions.checkpoints.review.acknowledge` | `{"session_id": string, "checkpoint_id": string}` | Persisted post-restore workspace-review acknowledgement and updated recovery actions |
 | `sessions.close` | `{"session_id": string}` | `null` |
 | `sessions.recovery.get` | `{"session_id": string}` | Metadata-only session and recovery snapshot |
 | `operations.submit` | `{"session_id": string, "idempotency_key": string, "prompt": string}` | Accepted operation snapshot |
@@ -230,12 +233,14 @@ pending-input count, and suspension ID/kind when present. It never contains
 transcript messages, queued prompt text, suspension payloads, provider history,
 tool arguments or raw tool output.
 
-The frontier is not a rewindable checkpoint. The current session store exposes
-an append-only journal and does not support selecting or restoring an earlier
-named checkpoint. The engine therefore reports
-`checkpoint_selection_supported: false` and a reason rather than returning
-synthetic checkpoint IDs. The cursor is an audit/recovery position only; it
-must not be passed as a restore target.
+The Agentic frontier is not a rewindable checkpoint. Its append-only
+journal cursor cannot be used as a restore target and the engine reports
+`checkpoint_selection_supported: false` for that journal-level operation.
+Separately, the session store persists immutable **conversation checkpoints**
+after successfully completed turns. These contain a protocol-valid Agentic
+history snapshot and the matching visible user/assistant transcript. The
+checkpoint APIs below list and restore those saved snapshots without rewinding
+or truncating the Agentic journal.
 
 `available_actions` is an advisory, current-state list:
 - `resume_session`: call `sessions.resume` to activate/load an inactive or
@@ -256,6 +261,41 @@ uncertain tool names: their outcomes were recorded as unknown and they were
 not replayed. The desktop must show the warning and let the user inspect those
 effects before choosing to continue. If reconciliation cannot establish a safe
 frontier, the session remains blocked for inspection.
+
+### Conversation checkpoint listing and restore
+
+`sessions.checkpoints.list` returns up to 50 most recent immutable snapshots
+for the specified logical session. The response contains only safe metadata:
+checkpoint ID, owning session ID, operation ID, creation time, journal cursor
+and message counts. It never returns serialized Agentic history or prompt/
+response payloads.
+
+`sessions.checkpoints.restore` requires the owning session ID, a checkpoint
+ID returned by the list API, and the expected latest operation ID (or an empty
+string when the session has no operation). The engine rechecks both ownership
+and the expected operation under its session mutation guard and rejects stale
+requests or sessions with active operations. A successful restore creates a
+new conversation-generation ID and appends a restore marker to the session
+journal; the prior generation, operation journal and checkpoints remain
+available. Any interrupted operation is marked interrupted/recovered without
+replaying its prompt or tools.
+
+A conversation checkpoint is **not a workspace checkpoint**. Restoring it does
+not revert project files, Git changes, shell commands, databases, remote
+services or other external effects. The engine returns
+`requires_review: true` and exposes only `inspect_only` until
+`sessions.checkpoints.review.acknowledge` durably records the user's explicit
+review of current workspace/external state. New prompt submission is rejected
+until that acknowledgement is present. The acknowledgement is tied to both the
+selected checkpoint and the operation that was latest when the fork was made;
+a later operation makes the prior acknowledgement irrelevant.
+
+Checkpoint creation is best-effort after a successfully completed operation.
+An operation may succeed without producing a checkpoint if the Agentic session
+is not at a settled idle boundary or the snapshot cannot be safely persisted;
+the operation result carries a warning in that case. Checkpoint snapshots are
+bounded and stored in private engine-owned files. Never expose their payloads
+through the sidecar or renderer.
 
 The planning snapshot contains a session-scoped durable `workflow` and/or
 `plan`. Workflow data includes stage, revision, recommendations, decision
