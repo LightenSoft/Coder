@@ -419,6 +419,44 @@ func TestListDerivesConciseTitleFromFirstUserRequest(t *testing.T) {
 	}
 }
 
+func TestAppendSessionTitleIsIdempotentAndDoesNotAlterTranscript(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.AppendSessionTitle(id, "op-first", "  Start the   workspace\nsetup  "); err != nil {
+		t.Fatal(err)
+	}
+	// Retrying an accepted operation must not duplicate its title metadata.
+	if err := store.AppendSessionTitle(id, "op-first", "duplicate retry must be ignored"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendSessionTitle(id, "op-second", "Add the next feature"); err != nil {
+		t.Fatal(err)
+	}
+
+	transcript, err := store.LoadTranscript(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcript.Records) != 0 {
+		t.Fatalf("title metadata unexpectedly appeared in the chat transcript: %#v", transcript.Records)
+	}
+
+	summaries, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 1 || summaries[0].Title != "Start the workspace setup" {
+		t.Fatalf("session summaries = %#v, want title from first accepted prompt", summaries)
+	}
+}
+
 func TestListTitleFollowsLatestConversationGeneration(t *testing.T) {
 	store, err := NewStore(t.TempDir(), "/workspace/project")
 	if err != nil {
