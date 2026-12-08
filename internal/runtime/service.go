@@ -14,6 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	agentic "github.com/regularkevvv/agentic"
+
 	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/cost"
@@ -137,11 +139,299 @@ func (s *engineService) GetSessionRecoverySnapshot(
 		return engine.SessionRecoverySnapshot{}, err
 	}
 	recovery := s.recoveryForSession(value.ID, value.LastOperation)
+	var recoveryErr error
+	recovery, recoveryErr = s.applyCheckpointRestoreState(value.ID, value.LastOperation, recovery)
+	if recoveryErr != nil {
+		return engine.SessionRecoverySnapshot{}, mapSessionStoreError("could not load checkpoint review state", recoveryErr)
+	}
 	recovery.AvailableActions = availableRecoveryActions(value, recovery)
 	return engine.SessionRecoverySnapshot{
 		Session:  value,
 		Recovery: recovery,
 	}, nil
+}
+
+const maxSessionCheckpointResults = 50
+
+func (s *engineService) ListSessionCheckpoints(
+	ctx context.Context,
+	request engine.ListSessionCheckpointsRequest,
+) (engine.ListSessionCheckpointsResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.ListSessionCheckpointsResult{}, err
+	}
+	if err := validateLogicalSessionID(request.SessionID); err != nil {
+		return engine.ListSessionCheckpointsResult{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+	if _, err := s.findSession(request.SessionID); err != nil {
+		return engine.ListSessionCheckpointsResult{}, err
+	}
+	stored, err := s.runtime.Sessions.ListCheckpoints(request.SessionID)
+	if err != nil {
+		return engine.ListSessionCheckpointsResult{}, mapSessionStoreError("could not list conversation checkpoints", err)
+	}
+	result := engine.ListSessionCheckpointsResult{SessionID: request.SessionID}
+	if len(stored) > maxSessionCheckpointResults {
+		result.HasMore = true
+		stored = stored[:maxSessionCheckpointResults]
+	}
+	result.Checkpoints = make([]engine.SessionCheckpoint, 0, len(stored))
+	for _, value := range stored {
+		result.Checkpoints = append(result.Checkpoints, engine.SessionCheckpoint{
+			ID:                 value.ID,
+			SessionID:          value.SessionID,
+			OperationID:        value.OperationID,
+			CreatedAt:          value.CreatedAt,
+			JournalCursor:      value.JournalCursor,
+			MessageCount:       value.MessageCount,
+			TranscriptMessages: value.TranscriptMessages,
+		})
+	}
+	return result, nil
+}
+
+func (s *engineService) RestoreSessionCheckpoint(
+	ctx context.Context,
+	request engine.RestoreSessionCheckpointRequest,
+) (engine.RestoreSessionCheckpointResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.RestoreSessionCheckpointResult{}, err
+	}
+	if err := validateLogicalSessionID(request.SessionID); err != nil {
+		return engine.RestoreSessionCheckpointResult{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+	if !validCheckpointID(request.CheckpointID) {
+		return engine.RestoreSessionCheckpointResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "checkpoint ID is invalid", false, nil)
+	}
+	if request.ExpectedLastOperationID != "" {
+		if err := validateOperationIDForCheckpoint(request.ExpectedLastOperationID); err != nil {
+			return engine.RestoreSessionCheckpointResult{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+		}
+	}
+
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return engine.RestoreSessionCheckpointResult{}, err
+	}
+	summary, err := s.findSession(request.SessionID)
+	if err != nil {
+		return engine.RestoreSessionCheckpointResult{}, err
+	}
+	latest, err := s.runtime.Operations.LatestOperationForSession(ctx, request.SessionID)
+	if err != nil {
+		return engine.RestoreSessionCheckpointResult{}, err
+	}
+	latestOperationID := ""
+	if latest != nil {
+		latestOperationID = latest.ID
+	}
+	if latestOperationID != request.ExpectedLastOperationID {
+		return engine.RestoreSessionCheckpointResult{}, engine.NewServiceError(engine.CodeConflict, "session operation state changed; refresh checkpoints before restoring", false, nil)
+	}
+	if latest != nil && (latest.State == engine.OperationStateQueued ||
+		latest.State == engine.OperationStateRunning ||
+		latest.State == engine.OperationStateAwaitingApproval ||
+		latest.State == engine.OperationStateCancelling) {
+		return engine.RestoreSessionCheckpointResult{}, engine.NewServiceError(engine.CodeConflict, "an active operation must finish before a checkpoint can be restored", false, nil)
+	}
+
+	checkpoint, err := s.runtime.Sessions.LoadCheckpoint(request.SessionID, request.CheckpointID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return engine.RestoreSessionCheckpointResult{}, engine.NewServiceError(engine.CodeNotFound, "conversation checkpoint was not found", false, err)
+		}
+		return engine.RestoreSessionCheckpointResult{}, mapSessionStoreError("could not load conversation checkpoint", err)
+	}
+	if _, err := agentic.LoadHistory(checkpoint.History); err != nil {
+		return engine.RestoreSessionCheckpointResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "conversation checkpoint history is not valid for this engine version", false, err)
+	}
+
+	conversationID, err := s.runtime.Sessions.LoadConversationID(request.SessionID)
+	if err != nil {
+		return engine.RestoreSessionCheckpointResult{}, mapSessionStoreError("could not load current conversation generation", err)
+	}
+	if err := s.runtime.agentProvider.CloseSession(ctx, conversationID); err != nil {
+		return engine.RestoreSessionCheckpointResult{}, engine.NewServiceError(engine.CodeUnavailable, "could not release the current conversation generation", true, err)
+	}
+	newConversationID, restored, err := s.runtime.Sessions.RestoreConversation(
+		request.SessionID,
+		request.CheckpointID,
+		latestOperationID,
+	)
+	if err != nil {
+		return engine.RestoreSessionCheckpointResult{}, mapSessionStoreError("could not fork the selected conversation checkpoint", err)
+	}
+	_ = newConversationID // The durable store is now authoritative for this generation.
+
+	if latest != nil && (latest.State == engine.OperationStateNeedsReconciliation ||
+		(latest.State == engine.OperationStateInterrupted &&
+			(latest.Reconciliation == nil || latest.Reconciliation.State == engine.RecoveryStateNeedsAttention))) {
+		resolved, resolveErr := s.runtime.Operations.ResolveInterruptedOperationFromCheckpoint(ctx, latest.ID)
+		if resolveErr != nil {
+			return engine.RestoreSessionCheckpointResult{}, resolveErr
+		}
+		latest = &resolved
+	}
+	if err := s.runtime.Sessions.MarkActive(request.SessionID); err != nil {
+		return engine.RestoreSessionCheckpointResult{}, mapSessionStoreError("could not activate restored session", err)
+	}
+
+	if err := requestContextError(ctx); err != nil {
+		return engine.RestoreSessionCheckpointResult{}, err
+	}
+	s.runtime.SessionID = request.SessionID
+	s.runtime.HasActiveSession = true
+	recovery := engine.SessionRecovery{
+		State:                engine.RecoveryStateRecovered,
+		RecoveredAt:          time.Now().UTC(),
+		RequiresReview:       true,
+		RestoredCheckpointID: request.CheckpointID,
+		Warnings: []string{
+			"The conversation was forked from the selected checkpoint. Workspace files, Git changes and external side effects were not rolled back; inspect them before continuing.",
+		},
+		AvailableActions: []engine.RecoveryAction{engine.RecoveryActionInspectOnly},
+	}
+	if latest != nil && latest.Reconciliation != nil {
+		recovery.UncertainToolNames = append([]string(nil), latest.Reconciliation.UncertainToolNames...)
+		for _, warning := range latest.Reconciliation.Warnings {
+			recovery.Warnings = appendUniqueRecoveryWarning(recovery.Warnings, warning)
+		}
+	}
+	s.setRecovery(request.SessionID, recovery)
+
+	updatedSummary, err := s.findSession(request.SessionID)
+	if err != nil {
+		return engine.RestoreSessionCheckpointResult{}, err
+	}
+	value, err := s.sessionFromSummary(ctx, updatedSummary)
+	if err != nil {
+		return engine.RestoreSessionCheckpointResult{}, err
+	}
+	entries := transcriptEntries(restored.Transcript)
+	return engine.RestoreSessionCheckpointResult{
+		Session:    value,
+		Transcript: entries,
+		Recovery:   cloneSessionRecovery(recovery),
+		Checkpoint: engine.SessionCheckpoint{
+			ID:                 restored.Summary.ID,
+			SessionID:          restored.Summary.SessionID,
+			OperationID:        restored.Summary.OperationID,
+			CreatedAt:          restored.Summary.CreatedAt,
+			JournalCursor:      restored.Summary.JournalCursor,
+			MessageCount:       restored.Summary.MessageCount,
+			TranscriptMessages: restored.Summary.TranscriptMessages,
+		},
+	}, nil
+}
+
+func (s *engineService) AcknowledgeSessionCheckpointReview(
+	ctx context.Context,
+	request engine.AcknowledgeSessionCheckpointReviewRequest,
+) (engine.SessionRecovery, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.SessionRecovery{}, err
+	}
+	if err := validateLogicalSessionID(request.SessionID); err != nil {
+		return engine.SessionRecovery{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+	}
+	if !validCheckpointID(request.CheckpointID) {
+		return engine.SessionRecovery{}, engine.NewServiceError(engine.CodeInvalidArgument, "checkpoint ID is invalid", false, nil)
+	}
+
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return engine.SessionRecovery{}, err
+	}
+	if _, err := s.findSession(request.SessionID); err != nil {
+		return engine.SessionRecovery{}, err
+	}
+	latest, err := s.runtime.Operations.LatestOperationForSession(ctx, request.SessionID)
+	if err != nil {
+		return engine.SessionRecovery{}, err
+	}
+	latestOperationID := ""
+	if latest != nil {
+		latestOperationID = latest.ID
+	}
+	state, err := s.runtime.Sessions.CheckpointRestoreState(request.SessionID)
+	if err != nil {
+		return engine.SessionRecovery{}, mapSessionStoreError("could not load checkpoint review state", err)
+	}
+	if state.CheckpointID != request.CheckpointID || state.OperationID != latestOperationID {
+		return engine.SessionRecovery{}, engine.NewServiceError(engine.CodeConflict, "checkpoint review is stale or no longer belongs to the current conversation", false, nil)
+	}
+	if err := s.runtime.Sessions.AcknowledgeCheckpointReview(request.SessionID, request.CheckpointID, latestOperationID); err != nil {
+		return engine.SessionRecovery{}, mapSessionStoreError("could not persist checkpoint review acknowledgement", err)
+	}
+	summary, err := s.findSession(request.SessionID)
+	if err != nil {
+		return engine.SessionRecovery{}, err
+	}
+	value, err := s.sessionFromSummary(ctx, summary)
+	if err != nil {
+		return engine.SessionRecovery{}, err
+	}
+	recovery := s.recoveryForSession(request.SessionID, sessionOperationSnapshot(latest))
+	recovery, err = s.applyCheckpointRestoreState(request.SessionID, value.LastOperation, recovery)
+	if err != nil {
+		return engine.SessionRecovery{}, mapSessionStoreError("could not refresh checkpoint review state", err)
+	}
+	recovery.AvailableActions = availableRecoveryActions(value, recovery)
+	s.setRecovery(request.SessionID, recovery)
+	return cloneSessionRecovery(recovery), nil
+}
+
+func validCheckpointID(value string) bool {
+	if len(value) != 24 {
+		return false
+	}
+	for _, character := range value {
+		if !((character >= '0' && character <= '9') ||
+			(character >= 'a' && character <= 'f') ||
+			(character >= 'A' && character <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateOperationIDForCheckpoint(value string) error {
+	if strings.TrimSpace(value) == "" || len(value) > 128 || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return fmt.Errorf("operation ID is invalid")
+	}
+	return nil
+}
+
+func transcriptEntries(transcript session.Transcript) []engine.TranscriptEntry {
+	entries := make([]engine.TranscriptEntry, 0, len(transcript.Records))
+	for _, record := range transcript.Records {
+		var role engine.TranscriptRole
+		switch record.Type {
+		case "user":
+			role = engine.TranscriptRoleUser
+		case "assistant":
+			role = engine.TranscriptRoleAssistant
+		default:
+			continue
+		}
+		entries = append(entries, engine.TranscriptEntry{
+			Role:      role,
+			Content:   record.Content,
+			CreatedAt: record.CreatedAt,
+		})
+	}
+	return entries
+}
+
+func appendUniqueRecoveryWarning(warnings []string, value string) []string {
+	for _, existing := range warnings {
+		if existing == value {
+			return warnings
+		}
+	}
+	return append(warnings, value)
 }
 
 func (s *engineService) CreateSession(
@@ -277,7 +567,12 @@ func (s *engineService) ResumeSession(
 	if err != nil {
 		return engine.ResumeSessionResult{}, err
 	}
+	recovery, err = s.applyCheckpointRestoreState(value.ID, value.LastOperation, recovery)
+	if err != nil {
+		return engine.ResumeSessionResult{}, mapSessionStoreError("could not load checkpoint review state", err)
+	}
 	recovery.AvailableActions = availableRecoveryActions(value, recovery)
+	s.setRecovery(value.ID, recovery)
 	return engine.ResumeSessionResult{Session: value, Transcript: entries, Recovery: cloneSessionRecovery(recovery)}, nil
 }
 
@@ -353,6 +648,13 @@ func (s *engineService) SubmitOperation(
 		return engine.Operation{}, err
 	}
 	recovery := s.recoveryForSession(request.SessionID, sessionOperationSnapshot(latest))
+	recovery, err = s.applyCheckpointRestoreState(request.SessionID, sessionOperationSnapshot(latest), recovery)
+	if err != nil {
+		return engine.Operation{}, mapSessionStoreError("could not load checkpoint review state", err)
+	}
+	if recovery.RequiresReview {
+		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "review the workspace and external effects after checkpoint restoration before submitting a prompt", false, nil)
+	}
 	if recovery.State != engine.RecoveryStateClean && recovery.State != engine.RecoveryStateRecovered {
 		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "session recovery must be completed before submitting a prompt", false, nil)
 	}
