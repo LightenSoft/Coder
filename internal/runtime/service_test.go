@@ -1136,14 +1136,14 @@ func TestGetUsageReportMaximumSnapshotFitsSidecarFrame(t *testing.T) {
 			Model:    fmt.Sprintf("model-%05d-%s", i, strings.Repeat("m", 240)),
 			SessionID: fmt.Sprintf("%024x", i+1),
 			TaskID:    fmt.Sprintf("task-%05d-%s", i, strings.Repeat("t", 240)),
-			CreatedAt: now.Add(-time.Duration(i%367) * 24 * time.Hour),
+			CreatedAt: now.Add(-time.Duration(i%366)*24*time.Hour - time.Second),
 			PricingStatus: usage.PricingUnknown,
 		}
 	}
 	setUsageCostService(runtime, &engineUsageRepository{records: records}, nil)
 
 	report, err := service.GetUsageReport(context.Background(), engine.UsageReportFilter{
-		From: now.Add(-366 * 24 * time.Hour), Until: now.Add(time.Second),
+		From: now.Add(-366 * 24 * time.Hour), Until: now,
 	})
 	if err != nil {
 		t.Fatalf("GetUsageReport() error = %v", err)
