@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	activityevents "github.com/ubpat16/coder/internal/activity"
 	"github.com/ubpat16/coder/internal/config"
@@ -631,10 +633,20 @@ func validateUsageFilterValue(name, value string, maxBytes int) error {
 }
 
 func truncateUsageLabel(value string, maximum int) string {
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, value)
 	if len(value) <= maximum {
 		return value
 	}
-	return value[:maximum-3] + "..."
+	end := maximum - 3
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end] + "..."
 }
 
 func mapUsageAggregates(values []cost.Aggregate, maximum int) ([]engine.UsageAggregate, bool) {
@@ -642,9 +654,9 @@ func mapUsageAggregates(values []cost.Aggregate, maximum int) ([]engine.UsageAgg
 	result := make([]engine.UsageAggregate, 0, limit)
 	for _, value := range values[:limit] {
 		result = append(result, engine.UsageAggregate{
-			Key:                      truncateUsageLabel(value.Key, 512),
-			Provider:                 truncateUsageLabel(value.Provider, 128),
-			Model:                    truncateUsageLabel(value.Model, 256),
+			Key:                      truncateUsageLabel(value.Key, 128),
+			Provider:                 truncateUsageLabel(value.Provider, 64),
+			Model:                    truncateUsageLabel(value.Model, 128),
 			Requests:                 value.Requests,
 			KnownCostRequests:        value.KnownCostRequests,
 			InputTokens:              value.InputTokens,
