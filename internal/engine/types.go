@@ -123,7 +123,7 @@ type SessionRecovery struct {
 	Warnings           []string          `json:"warnings,omitempty"`
 	RecoveredAt        time.Time         `json:"recovered_at,omitempty"`
 	Frontier           *RecoveryFrontier `json:"frontier,omitempty"`
-	AvailableActions   []RecoveryAction `json:"available_actions,omitempty"`
+	AvailableActions   []RecoveryAction  `json:"available_actions,omitempty"`
 }
 
 // ResumeSessionRequest identifies the durable session to activate.
