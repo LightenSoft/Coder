@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -188,5 +189,5 @@ func HasConfiguredCredential(cfg config.ModelConfig) bool {
 	if envName == "" && cfg.Provider == "openai" {
 		envName = "OPENAI_API_KEY"
 	}
-	return envName != "" && strings.TrimSpace(getenv(envName)) != ""
+	return envName != "" && strings.TrimSpace(os.Getenv(envName)) != ""
 }
