@@ -788,7 +788,6 @@ func TestSelectModelDoesNotCarryCredentialsToAnotherProviderEndpoint(t *testing.
 	}
 }
 
-
 type engineUsageRepository struct {
 	records  []usage.Record
 	filter   usage.Filter
@@ -863,19 +862,19 @@ func TestGetUsageReportFlushesAndAppliesEveryFilter(t *testing.T) {
 				TaskID: "task-a", EstimatedCostUSD: &knownCost, Currency: usage.CurrencyUSD,
 				PricingStatus: usage.PricingPriced, Succeeded: true,
 				ModelUsage: usage.ModelUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150},
-				CreatedAt: now.Add(-time.Hour),
+				CreatedAt:  now.Add(-time.Hour),
 			},
 			{
 				ID: "unknown", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
 				TaskID: "task-a", PricingStatus: usage.PricingUnknown, Succeeded: false,
 				ModelUsage: usage.ModelUsage{InputTokens: 20, TotalTokens: 20},
-				CreatedAt: now.Add(-30 * time.Minute),
+				CreatedAt:  now.Add(-30 * time.Minute),
 			},
 			{
 				ID: "no-charge", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
 				TaskID: "task-a", PricingStatus: usage.PricingNoCharge, Succeeded: true,
 				ModelUsage: usage.ModelUsage{InputTokens: 5, TotalTokens: 5},
-				CreatedAt: now.Add(-25 * time.Minute),
+				CreatedAt:  now.Add(-25 * time.Minute),
 			},
 			{
 				ID: "different-model", Provider: "openai_compatible", Model: "gpt-large", SessionID: runtime.SessionID,
@@ -1029,7 +1028,7 @@ func TestExportUsageCSVReturnsBoundedContentWithoutFilesystemPathOrConversationD
 		PricingVersion: "pricing-v1", InputRatePerMillion: 1.25, OutputRatePerMillion: 3.5,
 		Succeeded: true, ErrorType: "*errors.errorString", DurationMillis: 24,
 		ModelUsage: usage.ModelUsage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
-		CreatedAt: now.Add(-time.Minute),
+		CreatedAt:  now.Add(-time.Minute),
 	}}}
 	setUsageCostService(runtime, repository, nil)
 
@@ -1105,7 +1104,7 @@ func TestGetUsageReportBoundsAggregateCountAndLabels(t *testing.T) {
 	records = append(records, usage.Record{
 		Provider: "openai", Model: "model",
 		SessionID: runtime.SessionID,
-		TaskID: "!" + strings.Repeat("t", 700),
+		TaskID:    "!" + strings.Repeat("t", 700),
 		CreatedAt: time.Now().UTC(),
 	})
 	setUsageCostService(runtime, &engineUsageRepository{records: records}, nil)
