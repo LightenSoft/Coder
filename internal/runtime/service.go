@@ -136,9 +136,11 @@ func (s *engineService) GetSessionRecoverySnapshot(
 	if err != nil {
 		return engine.SessionRecoverySnapshot{}, err
 	}
+	recovery := s.recoveryForSession(value.ID, value.LastOperation)
+	recovery.AvailableActions = availableRecoveryActions(value, recovery)
 	return engine.SessionRecoverySnapshot{
 		Session:  value,
-		Recovery: s.recoveryForSession(value.ID, value.LastOperation),
+		Recovery: recovery,
 	}, nil
 }
 
@@ -275,6 +277,7 @@ func (s *engineService) ResumeSession(
 	if err != nil {
 		return engine.ResumeSessionResult{}, err
 	}
+	recovery.AvailableActions = availableRecoveryActions(value, recovery)
 	return engine.ResumeSessionResult{Session: value, Transcript: entries, Recovery: cloneSessionRecovery(recovery)}, nil
 }
 
@@ -1001,15 +1004,21 @@ func (s *engineService) recoverSession(ctx context.Context, sessionID string) en
 			RecoveredAt: time.Now().UTC(),
 		}
 	}
-	_, uncertainTools, err := s.runtime.agentProvider.RecoverSession(ctx, conversationID, history)
+	details, uncertainTools, err := s.runtime.agentProvider.RecoverSessionDetails(ctx, conversationID, history)
+	frontier := recoveryFrontierFromAgentDetails(details)
 	if err != nil {
 		if ctx.Err() != nil {
-			return engine.SessionRecovery{State: engine.RecoveryStateNeedsAttention, Warnings: []string{"Session recovery was interrupted."}}
+			return engine.SessionRecovery{
+				State: engine.RecoveryStateNeedsAttention,
+				Warnings: []string{"Session recovery was interrupted."},
+				Frontier: frontier,
+			}
 		}
 		return engine.SessionRecovery{
 			State:       engine.RecoveryStateNeedsAttention,
 			Warnings:    []string{"The previous execution checkpoint could not be reconciled; inspect the session before continuing."},
 			RecoveredAt: time.Now().UTC(),
+			Frontier:    frontier,
 		}
 	}
 	if len(uncertainTools) > 0 {
@@ -1018,9 +1027,10 @@ func (s *engineService) recoverSession(ctx context.Context, sessionID string) en
 			UncertainToolNames: append([]string(nil), uncertainTools...),
 			Warnings:           []string{"Indeterminate tool outcomes were recorded as unknown; inspect their side effects before assuming success or failure."},
 			RecoveredAt:        time.Now().UTC(),
+			Frontier:           frontier,
 		}
 	}
-	return engine.SessionRecovery{State: engine.RecoveryStateClean, RecoveredAt: time.Now().UTC()}
+	return engine.SessionRecovery{State: engine.RecoveryStateClean, RecoveredAt: time.Now().UTC(), Frontier: frontier}
 }
 
 func (s *engineService) recoveryForSession(sessionID string, lastOperation *engine.SessionOperationSnapshot) engine.SessionRecovery {
@@ -1061,6 +1071,7 @@ func sessionOperationSnapshot(operation *engine.Operation) *engine.SessionOperat
 			UncertainToolNames: append([]string(nil), operation.Reconciliation.UncertainToolNames...),
 			Warnings:           append([]string(nil), operation.Reconciliation.Warnings...),
 			ReconciledAt:       operation.Reconciliation.ReconciledAt,
+			Frontier:           cloneRuntimeRecoveryFrontier(operation.Reconciliation.Frontier),
 		}
 	}
 	return snapshot
@@ -1082,13 +1093,62 @@ func recoveryFromOperationSnapshot(operation *engine.SessionOperationSnapshot) e
 		UncertainToolNames: append([]string(nil), operation.Reconciliation.UncertainToolNames...),
 		Warnings:           append([]string(nil), operation.Reconciliation.Warnings...),
 		RecoveredAt:        operation.Reconciliation.ReconciledAt,
+		Frontier:           cloneRuntimeRecoveryFrontier(operation.Reconciliation.Frontier),
 	}
 }
 
 func cloneSessionRecovery(recovery engine.SessionRecovery) engine.SessionRecovery {
 	recovery.UncertainToolNames = append([]string(nil), recovery.UncertainToolNames...)
 	recovery.Warnings = append([]string(nil), recovery.Warnings...)
+	recovery.AvailableActions = append([]engine.RecoveryAction(nil), recovery.AvailableActions...)
+	recovery.Frontier = cloneRuntimeRecoveryFrontier(recovery.Frontier)
 	return recovery
+}
+
+func cloneRuntimeRecoveryFrontier(frontier *engine.RecoveryFrontier) *engine.RecoveryFrontier {
+	if frontier == nil {
+		return nil
+	}
+	copy := *frontier
+	return &copy
+}
+
+func availableRecoveryActions(value engine.Session, recovery engine.SessionRecovery) []engine.RecoveryAction {
+	inactive := value.State == engine.SessionStateInactive
+	if operation := value.LastOperation; operation != nil {
+		switch operation.State {
+		case engine.OperationStateQueued, engine.OperationStateRunning,
+			engine.OperationStateAwaitingApproval, engine.OperationStateCancelling:
+			return []engine.RecoveryAction{engine.RecoveryActionWaitForOperation}
+		case engine.OperationStateNeedsReconciliation:
+			if recovery.State == engine.RecoveryStateNeedsAttention {
+				if inactive {
+					return []engine.RecoveryAction{engine.RecoveryActionResumeSession, engine.RecoveryActionInspectOnly}
+				}
+				return []engine.RecoveryAction{engine.RecoveryActionInspectOnly}
+			}
+			if inactive {
+				return []engine.RecoveryAction{engine.RecoveryActionResumeSession}
+			}
+			return []engine.RecoveryAction{engine.RecoveryActionReconcileOperation}
+		}
+	}
+	if recovery.State == engine.RecoveryStateNeedsAttention {
+		if inactive {
+			return []engine.RecoveryAction{engine.RecoveryActionResumeSession, engine.RecoveryActionInspectOnly}
+		}
+		return []engine.RecoveryAction{engine.RecoveryActionInspectOnly}
+	}
+	if inactive || recovery.State == engine.RecoveryStateUnknown {
+		return []engine.RecoveryAction{engine.RecoveryActionResumeSession}
+	}
+	if recovery.State == engine.RecoveryStateRecovered {
+		return []engine.RecoveryAction{engine.RecoveryActionContinueSession, engine.RecoveryActionInspectOnly}
+	}
+	if recovery.State == engine.RecoveryStateClean {
+		return []engine.RecoveryAction{engine.RecoveryActionContinueSession}
+	}
+	return []engine.RecoveryAction{engine.RecoveryActionInspectOnly}
 }
 
 func validateLogicalSessionID(id string) error {
