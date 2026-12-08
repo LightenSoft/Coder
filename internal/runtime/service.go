@@ -418,7 +418,7 @@ const (
 	maxUsageReportRange       = 366 * 24 * time.Hour
 	maxUsageReportRecords    = 10000
 	maxUsageAggregateEntries = 100
-	maxUsageDayEntries       = 366
+	maxUsageDayEntries       = 367
 	maxUsageCSVBytes         = 128 << 10
 )
 
