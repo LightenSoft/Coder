@@ -1120,8 +1120,8 @@ func TestGetUsageReportBoundsAggregateCountAndLabels(t *testing.T) {
 		t.Fatalf("task aggregate count=%d truncated=%t", len(report.ByTask), report.ByTaskTruncated)
 	}
 	for _, aggregate := range report.ByTask {
-		if len(aggregate.Key) > 512 {
-			t.Fatalf("task aggregate label has %d bytes, maximum 512", len(aggregate.Key))
+		if len(aggregate.Key) > 128 {
+			t.Fatalf("task aggregate label has %d bytes, maximum 128", len(aggregate.Key))
 		}
 	}
 }
