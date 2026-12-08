@@ -370,9 +370,9 @@ func checkpointTitle(transcript Transcript) string {
 // CheckpointRestoreState describes the most recent conversation fork for a
 // logical session and whether the user has explicitly reviewed workspace state.
 type CheckpointRestoreState struct {
-	CheckpointID    string
-	OperationID     string
-	Reviewed        bool
+	CheckpointID string
+	OperationID  string
+	Reviewed     bool
 }
 
 func (s *Store) CheckpointRestoreState(sessionID string) (CheckpointRestoreState, error) {
