@@ -423,4 +423,3 @@ func TestWireOperationIncludesOnlySafeRecoveryFrontierMetadata(t *testing.T) {
 		}
 	}
 }
-
