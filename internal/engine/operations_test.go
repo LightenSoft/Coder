@@ -687,11 +687,13 @@ func TestResolveInterruptedOperationFromCheckpointRejectsActiveOperation(t *test
 	})
 	manager := testManager(t, journal, executor, OperationManagerOptions{})
 	active, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
-		SessionID: testSessionID,
+		SessionID:      testSessionID,
 		IdempotencyKey: "still-running",
-		Prompt: "an active operation",
+		Prompt:         "an active operation",
 	})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := manager.ResolveInterruptedOperationFromCheckpoint(context.Background(), active.ID); err == nil {
 		t.Fatal("expected active operation to reject checkpoint resolution")
 	}
