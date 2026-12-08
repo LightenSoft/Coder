@@ -190,6 +190,36 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		if failure != nil {
 			t.Fatalf("%s failure: %#v", tc.method, failure)
 		}
+		if tc.method == "usage.report.get" {
+			raw, err := json.Marshal(result.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload["requests"] != float64(4) || payload["unknown_pricing_requests"] != float64(1) {
+				t.Fatalf("usage report DTO = %#v", payload)
+			}
+		}
+		if tc.method == "usage.export.csv" {
+			raw, err := json.Marshal(result.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload["filename"] != usageExport.Filename || payload["content_type"] != usageExport.ContentType ||
+				payload["content"] != usageExport.Content {
+				t.Fatalf("CSV export DTO = %#v", payload)
+			}
+			if _, hasPath := payload["path"]; hasPath {
+				t.Fatalf("CSV export DTO must not expose a path: %#v", payload)
+			}
+		}
 		if tc.method == "operations.submit" {
 			raw, err := json.Marshal(result.value)
 			if err != nil {
