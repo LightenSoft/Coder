@@ -19,7 +19,7 @@ type fakeAgentRuntime struct {
 	runErr                error
 	uncertain             []string
 	recoverErr            error
-	recoveryDetails      coderagent.RecoveryDetails
+	recoveryDetails       coderagent.RecoveryDetails
 	runCalls              int
 	recoverCalls          int
 	runConversationID     string
@@ -510,4 +510,3 @@ func TestAgentOperationReconcilerReturnsSafeFrontierMetadata(t *testing.T) {
 		t.Fatal("frontier does not explain why checkpoint selection is unavailable")
 	}
 }
-
