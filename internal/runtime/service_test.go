@@ -1317,7 +1317,7 @@ func TestEngineServiceListsRestoresAndRequiresReviewOfConversationCheckpoint(t *
 	}
 
 	restored, err := service.RestoreSessionCheckpoint(context.Background(), engine.RestoreSessionCheckpointRequest{
-		SessionID: runtime.SessionID,
+		SessionID:    runtime.SessionID,
 		CheckpointID: checkpoint.ID,
 	})
 	if err != nil {
@@ -1349,9 +1349,9 @@ func TestEngineServiceListsRestoresAndRequiresReviewOfConversationCheckpoint(t *
 	}
 
 	if _, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
-		SessionID: runtime.SessionID,
+		SessionID:      runtime.SessionID,
 		IdempotencyKey: "before-review",
-		Prompt: "Continue before review",
+		Prompt:         "Continue before review",
 	}); err == nil {
 		t.Fatal("expected prompt submission to be blocked until checkpoint review")
 	} else {
@@ -1374,9 +1374,9 @@ func TestEngineServiceListsRestoresAndRequiresReviewOfConversationCheckpoint(t *
 	}
 
 	accepted, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
-		SessionID: runtime.SessionID,
+		SessionID:      runtime.SessionID,
 		IdempotencyKey: "after-review",
-		Prompt: "Continue after reviewing workspace state",
+		Prompt:         "Continue after reviewing workspace state",
 	})
 	if err != nil {
 		t.Fatalf("SubmitOperation() after checkpoint review error = %v", err)
@@ -1404,8 +1404,8 @@ func TestEngineServiceRestoreRejectsStaleAndActiveOperationStates(t *testing.T) 
 	checkpoint := saveServiceTestCheckpoint(t, store, runtime.SessionID, "op_checkpoint_1")
 
 	_, err := service.RestoreSessionCheckpoint(context.Background(), engine.RestoreSessionCheckpointRequest{
-		SessionID: runtime.SessionID,
-		CheckpointID: checkpoint.ID,
+		SessionID:               runtime.SessionID,
+		CheckpointID:            checkpoint.ID,
 		ExpectedLastOperationID: "op_stale",
 	})
 	var serviceErr *engine.ServiceError
@@ -1414,16 +1414,16 @@ func TestEngineServiceRestoreRejectsStaleAndActiveOperationStates(t *testing.T) 
 	}
 
 	active, err := runtime.Operations.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
-		SessionID: runtime.SessionID,
+		SessionID:      runtime.SessionID,
 		IdempotencyKey: "active-before-restore",
-		Prompt: "This operation must finish before restoring",
+		Prompt:         "This operation must finish before restoring",
 	})
 	if err != nil {
 		t.Fatalf("create active operation fixture: %v", err)
 	}
 	_, err = service.RestoreSessionCheckpoint(context.Background(), engine.RestoreSessionCheckpointRequest{
-		SessionID: runtime.SessionID,
-		CheckpointID: checkpoint.ID,
+		SessionID:               runtime.SessionID,
+		CheckpointID:            checkpoint.ID,
 		ExpectedLastOperationID: active.ID,
 	})
 	if !errors.As(err, &serviceErr) || serviceErr.Code != engine.CodeConflict {
