@@ -1248,3 +1248,35 @@ func TestAvailableRecoveryActionsRespectDurableOperationState(t *testing.T) {
 	}
 }
 
+
+func TestSubmittingAfterRecoveryDoesNotRetainPreviousFrontier(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, true, nil)
+	service.setRecovery(runtime.SessionID, engine.SessionRecovery{
+		State: engine.RecoveryStateRecovered,
+		UncertainToolNames: []string{"run_command"},
+		Frontier: &engine.RecoveryFrontier{JournalCursor: 33, SessionState: "idle", RunID: "old-run"},
+	})
+	operation, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID: runtime.SessionID, IdempotencyKey: "continue-after-recovery", Prompt: "Continue after reviewing the unknown effect",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+	snapshot, err := service.GetSessionRecoverySnapshot(context.Background(), engine.GetSessionRecoverySnapshotRequest{
+		SessionID: runtime.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("GetSessionRecoverySnapshot() error = %v", err)
+	}
+	if snapshot.Recovery.Frontier != nil || len(snapshot.Recovery.UncertainToolNames) != 0 {
+		t.Fatalf("new operation retained prior recovery data: %#v", snapshot.Recovery)
+	}
+	if len(snapshot.Recovery.AvailableActions) != 1 ||
+		snapshot.Recovery.AvailableActions[0] != engine.RecoveryActionWaitForOperation {
+		t.Fatalf("available actions while new operation is active = %#v", snapshot.Recovery.AvailableActions)
+	}
+	if _, err := service.CancelOperation(context.Background(), engine.CancelOperationRequest{OperationID: operation.ID}); err != nil {
+		t.Fatalf("CancelOperation() cleanup error = %v", err)
+	}
+}
+
