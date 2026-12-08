@@ -9,6 +9,7 @@ import (
 	agentic "github.com/regularkevvv/agentic"
 
 	activityevents "github.com/ubpat16/coder/internal/activity"
+	coderagent "github.com/ubpat16/coder/internal/agent"
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/session"
 )
@@ -18,6 +19,7 @@ type fakeAgentRuntime struct {
 	runErr                error
 	uncertain             []string
 	recoverErr            error
+	recoveryDetails       coderagent.RecoveryDetails
 	runCalls              int
 	recoverCalls          int
 	runConversationID     string
@@ -43,6 +45,15 @@ func (f *fakeAgentRuntime) RecoverSession(_ context.Context, conversationID stri
 	f.recoverConversationID = conversationID
 	f.recoverHistory = append([]agentic.Message(nil), history...)
 	return nil, append([]string(nil), f.uncertain...), f.recoverErr
+}
+
+func (f *fakeAgentRuntime) RecoverSessionDetails(
+	ctx context.Context,
+	conversationID string,
+	history []agentic.Message,
+) (coderagent.RecoveryDetails, []string, error) {
+	_, uncertain, err := f.RecoverSession(ctx, conversationID, history)
+	return f.recoveryDetails, uncertain, err
 }
 
 func (f *fakeAgentRuntime) CloseSession(_ context.Context, conversationID string) error {
@@ -464,5 +475,38 @@ func TestMapActivityGapIsExplicit(t *testing.T) {
 	if !mapped || event.Type != engine.EventObservationGap || event.Progress == nil ||
 		event.Progress.Phase != engine.ProgressActivityGap {
 		t.Fatalf("activity gap event = %#v, mapped=%v", event, mapped)
+	}
+}
+
+func TestAgentOperationReconcilerReturnsSafeFrontierMetadata(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &fakeAgentRuntime{
+		uncertain: []string{"run_command"},
+		recoveryDetails: coderagent.RecoveryDetails{
+			SnapshotAvailable: true, JournalCursor: 91, SessionState: "idle",
+			RunID: "run-91", PendingInputCount: 1,
+		},
+	}
+	reconciler := agentOperationReconciler{agent: agent, sessions: store}
+	result, err := reconciler.ReconcileOperation(context.Background(), engine.Operation{SessionID: sessionID})
+	if err != nil {
+		t.Fatalf("ReconcileOperation() error = %v", err)
+	}
+	if result.State != engine.RecoveryStateRecovered || result.Frontier == nil {
+		t.Fatalf("reconciliation result = %#v", result)
+	}
+	if result.Frontier.JournalCursor != 91 || result.Frontier.RunID != "run-91" ||
+		result.Frontier.PendingInputCount != 1 || result.Frontier.CheckpointSelectionSupported {
+		t.Fatalf("frontier metadata = %#v", result.Frontier)
+	}
+	if result.Frontier.CheckpointSelectionReason == "" {
+		t.Fatal("frontier does not explain why checkpoint selection is unavailable")
 	}
 }

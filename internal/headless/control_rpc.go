@@ -690,10 +690,11 @@ type wireServiceError struct {
 }
 
 type wireOperationReconciliation struct {
-	State              engine.RecoveryState `json:"state"`
-	UncertainToolNames []string             `json:"uncertain_tool_names,omitempty"`
-	Warnings           []string             `json:"warnings,omitempty"`
-	ReconciledAt       time.Time            `json:"reconciled_at"`
+	State              engine.RecoveryState     `json:"state"`
+	UncertainToolNames []string                 `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string                 `json:"warnings,omitempty"`
+	ReconciledAt       time.Time                `json:"reconciled_at"`
+	Frontier           *engine.RecoveryFrontier `json:"frontier,omitempty"`
 }
 
 func optionalOperationTime(value time.Time) *time.Time {
@@ -701,6 +702,14 @@ func optionalOperationTime(value time.Time) *time.Time {
 		return nil
 	}
 	copy := value
+	return &copy
+}
+
+func cloneWireRecoveryFrontier(frontier *engine.RecoveryFrontier) *engine.RecoveryFrontier {
+	if frontier == nil {
+		return nil
+	}
+	copy := *frontier
 	return &copy
 }
 
@@ -730,6 +739,7 @@ func toWireOperation(operation engine.Operation) wireOperation {
 			UncertainToolNames: append([]string(nil), operation.Reconciliation.UncertainToolNames...),
 			Warnings:           append([]string(nil), operation.Reconciliation.Warnings...),
 			ReconciledAt:       operation.Reconciliation.ReconciledAt,
+			Frontier:           cloneWireRecoveryFrontier(operation.Reconciliation.Frontier),
 		}
 	}
 	return value

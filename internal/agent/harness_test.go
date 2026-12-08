@@ -10,6 +10,38 @@ import (
 	"github.com/regularkevvv/agentic/harness/observe"
 )
 
+func TestRecoveryDetailsExposeOnlyDurableFrontierMetadata(t *testing.T) {
+	snapshot := harness.Snapshot{
+		Cursor: 42, State: harness.SessionSuspended, RunID: "run-safe-01",
+		Pending: []harness.QueueEntry{{
+			Message: agentic.NewTextMessage(agentic.RoleUser, "private pending prompt"),
+		}},
+		Messages: []agentic.Message{agentic.NewTextMessage(agentic.RoleUser, "private transcript")},
+		Suspension: &agentic.Suspension{
+			ID: "suspension-safe-01", Kind: "harness.recovery.indeterminate",
+			Payload: []byte("private suspension payload"),
+		},
+	}
+	details := recoveryDetailsFromSnapshot(snapshot)
+	if !details.SnapshotAvailable || details.JournalCursor != 42 || details.SessionState != "suspended" ||
+		details.RunID != "run-safe-01" || details.PendingInputCount != 1 ||
+		details.SuspensionID != "suspension-safe-01" || details.SuspensionKind != "harness.recovery.indeterminate" {
+		t.Fatalf("recovery details = %#v", details)
+	}
+	encoded, err := json.Marshal(details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"private pending prompt", "private transcript", "private suspension payload"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("recovery details leaked %q: %s", forbidden, encoded)
+		}
+	}
+	if strings.Contains(string(encoded), "Payload") || strings.Contains(string(encoded), "Messages") {
+		t.Fatalf("recovery details included non-metadata fields: %s", encoded)
+	}
+}
+
 func TestUnknownOutcomeResolutionsNeverApproveOrRetryIndeterminateTools(t *testing.T) {
 	payload := json.RawMessage(`{
 		"version": 1,

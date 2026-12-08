@@ -90,12 +90,40 @@ const (
 	RecoveryStateNeedsAttention RecoveryState = "needs_attention"
 )
 
+// RecoveryAction is a safe next step presented by the engine for a session.
+// Actions remain advisory: the corresponding EngineService method validates
+// session ownership and current operation state again before changing anything.
+type RecoveryAction string
+
+const (
+	RecoveryActionResumeSession      RecoveryAction = "resume_session"
+	RecoveryActionReconcileOperation RecoveryAction = "reconcile_operation"
+	RecoveryActionContinueSession    RecoveryAction = "continue_session"
+	RecoveryActionWaitForOperation   RecoveryAction = "wait_for_operation"
+	RecoveryActionInspectOnly        RecoveryAction = "inspect_only"
+)
+
+// RecoveryFrontier describes the latest durable Agentic journal frontier.
+// It is metadata only; it is not a rewindable or user-selectable checkpoint.
+type RecoveryFrontier struct {
+	JournalCursor                uint64 `json:"journal_cursor"`
+	SessionState                 string `json:"session_state,omitempty"`
+	RunID                        string `json:"run_id,omitempty"`
+	PendingInputCount            int    `json:"pending_input_count"`
+	SuspensionID                 string `json:"suspension_id,omitempty"`
+	SuspensionKind               string `json:"suspension_kind,omitempty"`
+	CheckpointSelectionSupported bool   `json:"checkpoint_selection_supported"`
+	CheckpointSelectionReason    string `json:"checkpoint_selection_reason,omitempty"`
+}
+
 // SessionRecovery reports what happened while restoring a durable session.
 type SessionRecovery struct {
-	State              RecoveryState `json:"state"`
-	UncertainToolNames []string      `json:"uncertain_tool_names,omitempty"`
-	Warnings           []string      `json:"warnings,omitempty"`
-	RecoveredAt        time.Time     `json:"recovered_at,omitempty"`
+	State              RecoveryState     `json:"state"`
+	UncertainToolNames []string          `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string          `json:"warnings,omitempty"`
+	RecoveredAt        time.Time         `json:"recovered_at,omitempty"`
+	Frontier           *RecoveryFrontier `json:"frontier,omitempty"`
+	AvailableActions   []RecoveryAction `json:"available_actions,omitempty"`
 }
 
 // ResumeSessionRequest identifies the durable session to activate.
@@ -200,6 +228,7 @@ type OperationReconciliation struct {
 	UncertainToolNames []string
 	Warnings           []string
 	ReconciledAt       time.Time
+	Frontier           *RecoveryFrontier `json:"frontier,omitempty"`
 }
 
 // Operation is the authoritative snapshot for one accepted request. It excludes
@@ -367,10 +396,11 @@ type ServiceErrorEventSnapshot struct {
 }
 
 type OperationReconciliationSnapshot struct {
-	State              RecoveryState `json:"state"`
-	UncertainToolNames []string      `json:"uncertain_tool_names,omitempty"`
-	Warnings           []string      `json:"warnings,omitempty"`
-	ReconciledAt       time.Time     `json:"reconciled_at"`
+	State              RecoveryState     `json:"state"`
+	UncertainToolNames []string          `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string          `json:"warnings,omitempty"`
+	ReconciledAt       time.Time         `json:"reconciled_at"`
+	Frontier           *RecoveryFrontier `json:"frontier,omitempty"`
 }
 
 // EventType identifies the payload carried by an operation event.

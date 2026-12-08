@@ -237,6 +237,65 @@ func (e *Engine) RecoverSession(ctx context.Context, conversationID string, lega
 	return snapshot.Messages, uncertainTools, nil
 }
 
+// RecoveryDetails is the bounded, presentation-safe projection of the durable
+// Agentic session snapshot. It intentionally excludes messages, queue payloads,
+// usage internals, suspension payloads and tool arguments.
+type RecoveryDetails struct {
+	SnapshotAvailable bool
+	JournalCursor     uint64
+	SessionState      string
+	RunID             string
+	PendingInputCount int
+	SuspensionID      string
+	SuspensionKind    string
+}
+
+// RecoverSessionDetails reconciles the durable session using the same rules as
+// RecoverSession, then returns only metadata about its resulting journal frontier.
+func (e *Engine) RecoverSessionDetails(
+	ctx context.Context,
+	conversationID string,
+	legacyHistory []agentic.Message,
+) (RecoveryDetails, []string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := session.IDFromContext(ctx); !ok {
+		ctx = session.WithID(ctx, conversationID)
+	}
+	_, snapshot, uncertainTools, err := e.recoverSession(ctx, conversationID, legacyHistory)
+	return recoveryDetailsFromSnapshot(snapshot), uncertainTools, err
+}
+
+func recoveryDetailsFromSnapshot(snapshot harness.Snapshot) RecoveryDetails {
+	details := RecoveryDetails{SnapshotAvailable: snapshot.Cursor > 0}
+	if !details.SnapshotAvailable {
+		return details
+	}
+	details.JournalCursor = snapshot.Cursor
+	details.SessionState = snapshot.State.String()
+	details.RunID = safeRecoveryIdentifier(snapshot.RunID)
+	details.PendingInputCount = len(snapshot.Pending)
+	if snapshot.Suspension != nil {
+		details.SuspensionID = safeRecoveryIdentifier(snapshot.Suspension.ID)
+		details.SuspensionKind = safeRecoveryIdentifier(snapshot.Suspension.Kind)
+	}
+	return details
+}
+
+func safeRecoveryIdentifier(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) > 128 {
+		return ""
+	}
+	for _, character := range value {
+		if character < 0x20 || character == 0x7f {
+			return ""
+		}
+	}
+	return value
+}
+
 func (e *Engine) recoverSession(ctx context.Context, id string, legacyHistory []agentic.Message) (session *harness.Session[string], snapshot harness.Snapshot, uncertainTools []string, err error) {
 	started := time.Now()
 	ctx, span := e.telemetry.StartSpan(ctx, "coder.session.recovery")

@@ -388,3 +388,38 @@ func TestControlDispatcherUnsubscribeCancelsEngineSubscription(t *testing.T) {
 	}
 	d.workers.Wait()
 }
+
+func TestWireOperationIncludesOnlySafeRecoveryFrontierMetadata(t *testing.T) {
+	operation := engine.Operation{
+		ID: "op-safe",
+		Reconciliation: &engine.OperationReconciliation{
+			State: engine.RecoveryStateRecovered,
+			Frontier: &engine.RecoveryFrontier{
+				JournalCursor: 55, SessionState: "idle", RunID: "run-55",
+				PendingInputCount: 3, CheckpointSelectionSupported: false,
+				CheckpointSelectionReason: "append-only journal",
+			},
+		},
+	}
+	encoded, err := json.Marshal(toWireOperation(operation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	reconciliation, ok := decoded["reconciliation"].(map[string]any)
+	if !ok {
+		t.Fatalf("wire operation has no reconciliation: %s", encoded)
+	}
+	frontier, ok := reconciliation["frontier"].(map[string]any)
+	if !ok || frontier["journal_cursor"] != float64(55) || frontier["checkpoint_selection_supported"] != false {
+		t.Fatalf("wire frontier = %#v", frontier)
+	}
+	for _, forbidden := range []string{"payload", "messages", "arguments"} {
+		if _, exists := frontier[forbidden]; exists {
+			t.Fatalf("wire frontier contains forbidden %q: %#v", forbidden, frontier)
+		}
+	}
+}

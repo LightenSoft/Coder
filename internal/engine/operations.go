@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	operationJournalVersion = 1
+	operationJournalVersion = 2
 	maxIdempotencyKeyBytes  = 256
 	maxOperationPromptBytes = 1 << 20
 	defaultEventBufferSize  = 256
@@ -178,7 +178,7 @@ func (m *OperationManager) restore() error {
 		if err != nil {
 			return fmt.Errorf("decode operation journal record %d: %w", index, err)
 		}
-		if record.Version != operationJournalVersion {
+		if record.Version < 1 || record.Version > operationJournalVersion {
 			return fmt.Errorf("unsupported operation journal version %d", record.Version)
 		}
 		if err := validateJournalRecord(record); err != nil {
@@ -1175,6 +1175,7 @@ func operationEventSnapshot(operation Operation) *OperationEventSnapshot {
 			UncertainToolNames: append([]string(nil), operation.Reconciliation.UncertainToolNames...),
 			Warnings:           append([]string(nil), operation.Reconciliation.Warnings...),
 			ReconciledAt:       operation.Reconciliation.ReconciledAt,
+			Frontier:           cloneRecoveryFrontier(operation.Reconciliation.Frontier),
 		}
 	}
 	return snapshot
@@ -1198,6 +1199,7 @@ func cloneOperationEventSnapshot(snapshot *OperationEventSnapshot) *OperationEve
 		reconciliation := *snapshot.Reconciliation
 		reconciliation.UncertainToolNames = append([]string(nil), reconciliation.UncertainToolNames...)
 		reconciliation.Warnings = append([]string(nil), reconciliation.Warnings...)
+		reconciliation.Frontier = cloneRecoveryFrontier(snapshot.Reconciliation.Frontier)
 		clone.Reconciliation = &reconciliation
 	}
 	return &clone
@@ -1217,6 +1219,7 @@ func cloneOperation(operation Operation) Operation {
 		reconciliation := *operation.Reconciliation
 		reconciliation.UncertainToolNames = append([]string(nil), reconciliation.UncertainToolNames...)
 		reconciliation.Warnings = append([]string(nil), reconciliation.Warnings...)
+		reconciliation.Frontier = cloneRecoveryFrontier(operation.Reconciliation.Frontier)
 		operation.Reconciliation = &reconciliation
 	}
 	return operation
@@ -1229,6 +1232,15 @@ func cloneReconciliationPointer(reconciliation *OperationReconciliation) *Operat
 	copy := *reconciliation
 	copy.UncertainToolNames = append([]string(nil), reconciliation.UncertainToolNames...)
 	copy.Warnings = append([]string(nil), reconciliation.Warnings...)
+	copy.Frontier = cloneRecoveryFrontier(reconciliation.Frontier)
+	return &copy
+}
+
+func cloneRecoveryFrontier(frontier *RecoveryFrontier) *RecoveryFrontier {
+	if frontier == nil {
+		return nil
+	}
+	copy := *frontier
 	return &copy
 }
 
