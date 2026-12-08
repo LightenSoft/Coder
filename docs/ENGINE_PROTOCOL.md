@@ -162,10 +162,10 @@ only returned capabilities as enabled.
 
 The dispatcher advertises `health.get`, `shutdown`, session lifecycle and
 recovery, operation submission/status/cancellation/reconciliation, event
-subscriptions, approval listing/response, and durable planning reads/decisions/
-amendments/status changes as supported capabilities. The host must request
-only capabilities it knows how to consume and must use only the methods
-returned by negotiation.
+subscriptions, approval listing/response, durable planning reads/decisions/
+amendments/status changes, and provider/model inspection and selection as
+supported capabilities. The host must request only capabilities it knows how
+to consume and must use only the methods returned by negotiation.
 
 ### Lifecycle control methods
 
@@ -214,6 +214,8 @@ capability name is also the method name used in the request envelope.
 | `planning.plan.decide` | `{"session_id": string, "expected_workflow_revision": integer, "expected_plan_revision": integer, "action": "accept"|"reject"|"suggest_changes", "feedback"?: string}` | Updated planning snapshot |
 | `planning.plan.amend` | `{"session_id": string, "expected_plan_revision": integer, "amendment": PlanAmendmentInput}` | Updated planning snapshot |
 | `planning.plan.status.set` | `{"session_id": string, "expected_plan_revision": integer, "status": "active"|"paused"|"cancelled"}` | Updated planning snapshot |
+| `models.get` | `{}` | Configured model and safe provider availability snapshot |
+| `models.select` | `{"provider": string, "base_url"?: string, "model": string}` | Updated configured model and availability snapshot |
 
 The planning snapshot contains a session-scoped durable `workflow` and/or
 `plan`. Workflow data includes stage, revision, recommendations, decision
@@ -252,6 +254,37 @@ pause/resume/cancel transitions are validated by the session store and are
 rejected while the session has an active operation. Recommendation and
 final-plan decisions remain available while the agent is waiting at their
 respective explicit user-decision gates.
+
+### Provider and model selection
+
+`models.get` returns the configured provider, model, sanitized endpoint,
+whether a credential is configured, and provider availability. Provider
+availability contains only safe status, bounded model IDs and actionable
+messages. It never returns an API key, secret value, environment-variable
+contents, raw provider response, or URL user-info/query/fragment.
+
+Discovery is performed only for providers with a supported model-list
+contract: LM Studio, Ollama and OpenAI. A custom `openai_compatible` endpoint
+is reported with discovery unsupported; its currently configured model may
+be shown, but the engine does not assume every compatible endpoint implements
+the same discovery behavior.
+
+`models.select` validates the provider, model ID and HTTP(S) endpoint and
+runs provider preflight before replacing the runtime agent. A custom
+OpenAI-compatible endpoint must provide an explicit base URL. Credentials
+remain configured through the existing engine configuration and environment
+variable references; they are never accepted in the RPC request or returned
+to the host. When the provider or endpoint changes, credentials associated
+with the previous endpoint are cleared rather than forwarded to the new host.
+
+Selection is serialized with session activation and operation submission.
+It returns `conflict` while any operation is unresolved or any approval is
+pending. Provider preflight errors distinguish invalid model configuration,
+missing/invalid credentials, unavailable endpoints and models not reported
+by the provider. Configuration is persisted atomically with owner-only file
+permissions before the active runtime switches to the prepared agent. The
+active session's model metadata is appended as a new session record; historical
+transcript and execution records are not rewritten.
 
 All parameter objects reject unknown fields. IDs, idempotency keys, prompt
 lengths, plan sizes and enum values are validated at the boundary and again by
