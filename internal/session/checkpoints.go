@@ -305,9 +305,18 @@ func (s *Store) loadCheckpointFile(
 // RestoreConversation forks a new logical conversation generation from the
 // selected immutable checkpoint. The previous Agentic journal and checkpoint
 // files remain untouched; this does not roll back workspace or external effects.
-func (s *Store) RestoreConversation(sessionID, checkpointID string) (string, CheckpointSnapshot, error) {
+func (s *Store) RestoreConversation(
+	sessionID string,
+	checkpointID string,
+	lastOperationID string,
+) (string, CheckpointSnapshot, error) {
 	if !validID(sessionID) || !validID(checkpointID) {
 		return "", CheckpointSnapshot{}, fmt.Errorf("invalid session or checkpoint ID")
+	}
+	if len(lastOperationID) > 128 || strings.IndexFunc(lastOperationID, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}) >= 0 {
+		return "", CheckpointSnapshot{}, fmt.Errorf("restore operation ID is not a safe identifier")
 	}
 	s.checkpointMu.Lock()
 	defer s.checkpointMu.Unlock()
@@ -335,10 +344,11 @@ func (s *Store) RestoreConversation(sessionID, checkpointID string) (string, Che
 		return "", CheckpointSnapshot{}, fmt.Errorf("create restored conversation generation: %w", err)
 	}
 	if err := s.Append(sessionID, Record{
-		Type:            "conversation_restore",
-		ConversationID:  conversationID,
-		CheckpointID:    checkpointID,
-		CheckpointTitle: checkpointTitle(checkpoint.Transcript),
+		Type:                   "conversation_restore",
+		ConversationID:         conversationID,
+		CheckpointID:           checkpointID,
+		CheckpointTitle:        checkpointTitle(checkpoint.Transcript),
+		RestoreLastOperationID: lastOperationID,
 	}); err != nil {
 		return "", CheckpointSnapshot{}, fmt.Errorf("record restored conversation generation: %w", err)
 	}
@@ -354,4 +364,85 @@ func checkpointTitle(transcript Transcript) string {
 		}
 	}
 	return ""
+}
+
+
+// CheckpointRestoreState describes the most recent conversation fork for a
+// logical session and whether the user has explicitly reviewed workspace state.
+type CheckpointRestoreState struct {
+	CheckpointID    string
+	OperationID     string
+	Reviewed        bool
+}
+
+func (s *Store) CheckpointRestoreState(sessionID string) (CheckpointRestoreState, error) {
+	if !validID(sessionID) {
+		return CheckpointRestoreState{}, fmt.Errorf("invalid session ID")
+	}
+	path := filepath.Join(s.dir, sessionID+".jsonl")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, err := os.Open(path)
+	if err != nil {
+		return CheckpointRestoreState{}, fmt.Errorf("open session journal: %w", err)
+	}
+	defer file.Close()
+
+	var state CheckpointRestoreState
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		var record Record
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			return CheckpointRestoreState{}, fmt.Errorf("decode checkpoint restore state: %w", err)
+		}
+		switch record.Type {
+		case "conversation_reset":
+			state = CheckpointRestoreState{}
+		case "conversation_restore":
+			state = CheckpointRestoreState{
+				CheckpointID: record.CheckpointID,
+				OperationID:  record.RestoreLastOperationID,
+			}
+		case "checkpoint_reviewed":
+			if record.CheckpointID == state.CheckpointID &&
+				record.RestoreLastOperationID == state.OperationID &&
+				state.CheckpointID != "" {
+				state.Reviewed = true
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return CheckpointRestoreState{}, fmt.Errorf("read checkpoint restore state: %w", err)
+	}
+	return state, nil
+}
+
+// AcknowledgeCheckpointReview persists the user's explicit review of the
+// workspace and external state after restoring an earlier conversation.
+func (s *Store) AcknowledgeCheckpointReview(
+	sessionID string,
+	checkpointID string,
+	lastOperationID string,
+) error {
+	if !validID(sessionID) || !validID(checkpointID) {
+		return fmt.Errorf("invalid session or checkpoint ID")
+	}
+	s.checkpointMu.Lock()
+	defer s.checkpointMu.Unlock()
+	state, err := s.CheckpointRestoreState(sessionID)
+	if err != nil {
+		return err
+	}
+	if state.CheckpointID != checkpointID || state.OperationID != lastOperationID {
+		return fmt.Errorf("checkpoint review does not match the current restored generation")
+	}
+	if state.Reviewed {
+		return nil
+	}
+	return s.Append(sessionID, Record{
+		Type:                   "checkpoint_reviewed",
+		CheckpointID:           checkpointID,
+		RestoreLastOperationID: lastOperationID,
+	})
 }
