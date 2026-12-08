@@ -149,7 +149,7 @@ func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 	}
 }
 
-func TestSubmitOperationPersistsPromptAndSessionTitleBeforeReturning(t *testing.T) {
+func TestSubmitOperationPersistsSessionTitleBeforeReturning(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, true, nil)
 	service.setRecovery(runtime.SessionID, engine.SessionRecovery{State: engine.RecoveryStateClean})
 	request := engine.SubmitOperationRequest{
@@ -175,15 +175,12 @@ func TestSubmitOperationPersistsPromptAndSessionTitleBeforeReturning(t *testing.
 	if err != nil {
 		t.Fatalf("LoadTranscript() error = %v", err)
 	}
-	if len(transcript.Records) != 1 ||
-		transcript.Records[0].Type != "user" ||
-		transcript.Records[0].Content != request.Prompt ||
-		transcript.Records[0].OperationID != operation.ID {
-		t.Fatalf("transcript records = %#v, want one prompt correlated with operation %q", transcript.Records, operation.ID)
+	if len(transcript.Records) != 0 {
+		t.Fatalf("session title metadata unexpectedly changed the visible chat transcript: %#v", transcript.Records)
 	}
 
-	// A retry after an acknowledgement/persistence error returns the same
-	// operation and must not add a second copy of its prompt.
+	// Retrying the accepted operation returns the same operation and preserves
+	// the title without creating another metadata record.
 	retried, err := service.SubmitOperation(context.Background(), request)
 	if err != nil {
 		t.Fatalf("idempotent SubmitOperation() retry error = %v", err)
@@ -191,12 +188,12 @@ func TestSubmitOperationPersistsPromptAndSessionTitleBeforeReturning(t *testing.
 	if retried.ID != operation.ID {
 		t.Fatalf("retry operation ID = %q, want %q", retried.ID, operation.ID)
 	}
-	transcript, err = store.LoadTranscript(runtime.SessionID)
+	listed, err = service.ListSessions(context.Background())
 	if err != nil {
-		t.Fatalf("LoadTranscript() after retry error = %v", err)
+		t.Fatalf("ListSessions() after retry error = %v", err)
 	}
-	if len(transcript.Records) != 1 {
-		t.Fatalf("retry duplicated the user prompt: %#v", transcript.Records)
+	if len(listed) != 1 || listed[0].Title != "Implement reliable session titles" {
+		t.Fatalf("session summaries after retry = %#v", listed)
 	}
 }
 
