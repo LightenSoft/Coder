@@ -63,6 +63,12 @@ func (*contractFake) SetPlanStatus(context.Context, SetPlanStatusRequest) (Plann
 func (*contractFake) GetModelSnapshot(context.Context) (ModelSnapshot, error) {
 	return ModelSnapshot{}, nil
 }
+func (*contractFake) GetUsageReport(context.Context, UsageReportFilter) (UsageReport, error) {
+	return UsageReport{}, nil
+}
+func (*contractFake) ExportUsageCSV(context.Context, UsageReportFilter) (UsageCSVExport, error) {
+	return UsageCSVExport{}, nil
+}
 func (*contractFake) SelectModel(context.Context, SelectModelRequest) (ModelSnapshot, error) {
 	return ModelSnapshot{}, nil
 }
