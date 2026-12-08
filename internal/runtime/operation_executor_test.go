@@ -8,8 +8,8 @@ import (
 
 	agentic "github.com/regularkevvv/agentic"
 
-	coderagent "github.com/ubpat16/coder/internal/agent"
 	activityevents "github.com/ubpat16/coder/internal/activity"
+	coderagent "github.com/ubpat16/coder/internal/agent"
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/session"
 )
