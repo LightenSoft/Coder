@@ -182,7 +182,7 @@ reconciliation can run before further work is submitted.
 
 
 
-## Engine RPC method contract (P3-11 and P4-01)
+## Engine RPC method contract (P3-11, P4-01 and P4-02)
 
 The desktop method surface exposes the existing `engine.EngineService`
 operations. The Go engine remains authoritative for session state, operation
