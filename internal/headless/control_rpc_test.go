@@ -21,6 +21,8 @@ type dispatcherStub struct {
 	healthFn        func(context.Context) (engine.HealthSnapshot, error)
 	modelSnapshotFn func(context.Context) (engine.ModelSnapshot, error)
 	selectModelFn   func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
+	usageReportFn  func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
+	usageExportFn  func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
@@ -67,6 +69,19 @@ func (s *dispatcherStub) SelectModel(ctx context.Context, r engine.SelectModelRe
 	return engine.ModelSnapshot{}, nil
 }
 
+func (s *dispatcherStub) GetUsageReport(ctx context.Context, filter engine.UsageReportFilter) (engine.UsageReport, error) {
+	if s.usageReportFn != nil {
+		return s.usageReportFn(ctx, filter)
+	}
+	return engine.UsageReport{}, nil
+}
+func (s *dispatcherStub) ExportUsageCSV(ctx context.Context, filter engine.UsageReportFilter) (engine.UsageCSVExport, error) {
+	if s.usageExportFn != nil {
+		return s.usageExportFn(ctx, filter)
+	}
+	return engine.UsageCSVExport{}, nil
+}
+
 func (s *dispatcherStub) SubscribeOperationEvents(ctx context.Context, r engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error) {
 	if s.subscribeFn != nil {
 		return s.subscribeFn(ctx, r)
@@ -103,6 +118,17 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	var submitted engine.SubmitOperationRequest
 	var approval engine.ApprovalResponse
 	var selectedModel engine.SelectModelRequest
+	var requestedUsageFilter engine.UsageReportFilter
+	usageReport := engine.UsageReport{
+		Requests: 4,
+		UnknownPricingRequests: 1,
+	}
+	usageExport := engine.UsageCSVExport{
+		Filename: "coder-usage-20261208-120000.csv",
+		ContentType: "text/csv; charset=utf-8",
+		Content: "created_at,provider,model\n",
+		RecordCount: 0,
+	}
 	modelSnapshot := engine.ModelSnapshot{
 		Provider: "lm_studio",
 		Model:    "qwen-local",
@@ -120,6 +146,14 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		selectModelFn: func(_ context.Context, request engine.SelectModelRequest) (engine.ModelSnapshot, error) {
 			selectedModel = request
 			return modelSnapshot, nil
+		},
+		usageReportFn: func(_ context.Context, filter engine.UsageReportFilter) (engine.UsageReport, error) {
+			requestedUsageFilter = filter
+			return usageReport, nil
+		},
+		usageExportFn: func(_ context.Context, filter engine.UsageReportFilter) (engine.UsageCSVExport, error) {
+			requestedUsageFilter = filter
+			return usageExport, nil
 		},
 		listFn: func(context.Context) ([]engine.Session, error) {
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
@@ -149,6 +183,8 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
 		{"models.get", "{}"},
 		{"models.select", "{\"provider\":\"lm_studio\",\"base_url\":\"http://localhost:1234/v1\",\"model\":\"qwen-local\"}"},
+		{"usage.report.get", "{\"provider\":\"openai\",\"model\":\"gpt-test\"}"},
+		{"usage.export.csv", "{\"provider\":\"openai\",\"model\":\"gpt-test\"}"},
 	} {
 		result, failure := d.dispatch(dispatcherRequest(tc.method, tc.params))
 		if failure != nil {
@@ -184,6 +220,9 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	if selectedModel.Provider != "lm_studio" || selectedModel.BaseURL != "http://localhost:1234/v1" || selectedModel.Model != "qwen-local" {
 		t.Fatalf("model selection request = %#v", selectedModel)
 	}
+	if requestedUsageFilter.Provider != "openai" || requestedUsageFilter.Model != "gpt-test" {
+		t.Fatalf("usage filter = %#v", requestedUsageFilter)
+	}
 
 	_, failure := d.dispatch(dispatcherRequest("sessions.create", "{\"model\":\"m\",\"unexpected\":true}"))
 	if failure == nil || failure.code != "invalid_argument" {
@@ -192,6 +231,10 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	_, failure = d.dispatch(dispatcherRequest("models.select", "{\"provider\":\"openai\",\"unexpected\":true}"))
 	if failure == nil || failure.code != "invalid_argument" {
 		t.Fatalf("unknown model-selection field failure = %#v", failure)
+	}
+	_, failure = d.dispatch(dispatcherRequest("usage.report.get", "{\"unexpected\":true}"))
+	if failure == nil || failure.code != "invalid_argument" {
+		t.Fatalf("unknown usage filter field failure = %#v", failure)
 	}
 	_, failure = d.dispatch(dispatcherRequest("future.method", "{}"))
 	if failure == nil || failure.code != "method_not_found" {
