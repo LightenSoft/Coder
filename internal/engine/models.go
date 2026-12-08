@@ -7,6 +7,7 @@ const (
 	ProviderModelStatusAvailable           ProviderModelStatus = "available"
 	ProviderModelStatusUnavailable         ProviderModelStatus = "unavailable"
 	ProviderModelStatusCredentialsRequired ProviderModelStatus = "credentials_required"
+	ProviderModelStatusCredentialsInvalid  ProviderModelStatus = "credentials_invalid"
 	ProviderModelStatusUnsupported         ProviderModelStatus = "unsupported"
 )
 
