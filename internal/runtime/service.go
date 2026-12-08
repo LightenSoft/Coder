@@ -487,19 +487,27 @@ func (s *engineService) SelectModel(
 			nil,
 		)
 	}
+	activeSessionID := ""
 	if s.runtime.SessionID != "" {
-		latest, err := s.runtime.Operations.LatestOperationForSession(ctx, s.runtime.SessionID)
+		summary, err := s.findSession(s.runtime.SessionID)
 		if err != nil {
 			return engine.ModelSnapshot{}, err
 		}
-		recovery := s.recoveryForSession(s.runtime.SessionID, sessionOperationSnapshot(latest))
-		if recovery.State != engine.RecoveryStateClean && recovery.State != engine.RecoveryStateRecovered {
-			return engine.ModelSnapshot{}, engine.NewServiceError(
-				engine.CodeFailedPrecondition,
-				"session recovery must be completed before changing provider/model",
-				false,
-				nil,
-			)
+		if summary.Active {
+			activeSessionID = summary.ID
+			latest, err := s.runtime.Operations.LatestOperationForSession(ctx, activeSessionID)
+			if err != nil {
+				return engine.ModelSnapshot{}, err
+			}
+			recovery := s.recoveryForSession(activeSessionID, sessionOperationSnapshot(latest))
+			if recovery.State != engine.RecoveryStateClean && recovery.State != engine.RecoveryStateRecovered {
+				return engine.ModelSnapshot{}, engine.NewServiceError(
+					engine.CodeFailedPrecondition,
+					"session recovery must be completed before changing provider/model",
+					false,
+					nil,
+				)
+			}
 		}
 	}
 
@@ -553,9 +561,9 @@ func (s *engineService) SelectModel(
 			err,
 		)
 	}
-	if s.runtime.SessionID != "" {
+	if activeSessionID != "" {
 		sessionModel := provider + "/" + modelID
-		if err := s.runtime.Sessions.SetModel(s.runtime.SessionID, sessionModel); err != nil {
+		if err := s.runtime.Sessions.SetModel(activeSessionID, sessionModel); err != nil {
 			rollbackErr := config.Save(s.runtime.ConfigPath, previous)
 			if rollbackErr != nil {
 				return engine.ModelSnapshot{}, engine.NewServiceError(
