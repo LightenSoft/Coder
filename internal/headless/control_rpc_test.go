@@ -135,6 +135,9 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	var approval engine.ApprovalResponse
 	var selectedModel engine.SelectModelRequest
 	var requestedUsageFilter engine.UsageReportFilter
+	var listedCheckpoints engine.ListSessionCheckpointsRequest
+	var restoredCheckpoint engine.RestoreSessionCheckpointRequest
+	var acknowledgedCheckpoint engine.AcknowledgeSessionCheckpointReviewRequest
 	usageReport := engine.UsageReport{
 		Requests:               4,
 		UnknownPricingRequests: 1,
@@ -174,6 +177,27 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		listFn: func(context.Context) ([]engine.Session, error) {
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
 		},
+		checkpointsFn: func(_ context.Context, request engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error) {
+			listedCheckpoints = request
+			return engine.ListSessionCheckpointsResult{
+				SessionID: sessionID,
+				Checkpoints: []engine.SessionCheckpoint{{
+					ID: "abcdef0123456789abcdef01", SessionID: sessionID, OperationID: operationID,
+				}},
+			}, nil
+		},
+		restoreCheckpointFn: func(_ context.Context, request engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error) {
+			restoredCheckpoint = request
+			return engine.RestoreSessionCheckpointResult{
+				Session: engine.Session{ID: sessionID},
+				Checkpoint: engine.SessionCheckpoint{ID: request.CheckpointID},
+				Recovery: engine.SessionRecovery{State: engine.RecoveryStateRecovered, RequiresReview: true},
+			}, nil
+		},
+		ackCheckpointReviewFn: func(_ context.Context, request engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error) {
+			acknowledgedCheckpoint = request
+			return engine.SessionRecovery{State: engine.RecoveryStateRecovered, RequiresReview: false}, nil
+		},
 		createFn: func(_ context.Context, request engine.CreateSessionRequest) (engine.Session, error) {
 			if request.Model != "provider/model" {
 				t.Fatalf("model = %q", request.Model)
@@ -194,7 +218,10 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	for _, tc := range []struct{ method, params string }{
 		{"health.get", "{}"},
 		{"sessions.list", "{}"},
-		{"sessions.create", "{\"model\":\"provider/model\"}"},
+		{"sessions.checkpoints.list", "{\"session_id\":\"" + sessionID + "\"}"},
+		{"sessions.checkpoints.restore", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\",\"expected_last_operation_id\":\"" + operationID + "\"}"},
+		{"sessions.checkpoints.review.acknowledge", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\"}"},
+		{"sessions.create", "{\"model\":\"provider/model\"}"}
 		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\"}"},
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
 		{"models.get", "{}"},
@@ -268,6 +295,19 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	}
 	if requestedUsageFilter.Provider != "openai" || requestedUsageFilter.Model != "gpt-test" {
 		t.Fatalf("usage filter = %#v", requestedUsageFilter)
+	}
+
+	if listedCheckpoints.SessionID != sessionID {
+		t.Fatalf("checkpoint list request = %#v", listedCheckpoints)
+	}
+	if restoredCheckpoint.SessionID != sessionID ||
+		restoredCheckpoint.CheckpointID != "abcdef0123456789abcdef01" ||
+		restoredCheckpoint.ExpectedLastOperationID != operationID {
+		t.Fatalf("checkpoint restore request = %#v", restoredCheckpoint)
+	}
+	if acknowledgedCheckpoint.SessionID != sessionID ||
+		acknowledgedCheckpoint.CheckpointID != "abcdef0123456789abcdef01" {
+		t.Fatalf("checkpoint review request = %#v", acknowledgedCheckpoint)
 	}
 
 	_, failure := d.dispatch(dispatcherRequest("sessions.create", "{\"model\":\"m\",\"unexpected\":true}"))
