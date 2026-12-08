@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // CurrentTranscriptVersion identifies sessions that persist a complete, explicit
@@ -23,6 +24,7 @@ const CurrentTranscriptVersion = 1
 type Record struct {
 	Type              string          `json:"type"`
 	SessionID         string          `json:"session_id"`
+	OperationID       string          `json:"operation_id,omitempty"`
 	CreatedAt         time.Time       `json:"created_at"`
 	Workspace         string          `json:"workspace,omitempty"`
 	Model             string          `json:"model,omitempty"`
@@ -246,14 +248,67 @@ func (s *Store) Append(id string, record Record) error {
 	if !validID(id) {
 		return fmt.Errorf("invalid session id")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.appendLocked(id, record)
+}
+
+// AppendUserPrompt persists the visible prompt associated with an accepted
+// operation. Operation IDs make retries idempotent, including when the engine
+// accepted an operation but the first transcript write failed.
+func (s *Store) AppendUserPrompt(id, operationID, prompt string) error {
+	if !validID(id) {
+		return fmt.Errorf("invalid session id")
+	}
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" || len(operationID) > 128 || strings.IndexFunc(operationID, unicode.IsControl) >= 0 {
+		return fmt.Errorf("operation ID must be a non-empty value no longer than 128 bytes")
+	}
+	if strings.TrimSpace(prompt) == "" || !utf8.ValidString(prompt) || len(prompt) > 1024*1024 {
+		return fmt.Errorf("prompt must be non-empty valid UTF-8 and no larger than 1 MiB")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	path := filepath.Join(s.dir, id+".jsonl")
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open session %q: %w", id, err)
+	}
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		var existing Record
+		if json.Unmarshal(scanner.Bytes(), &existing) == nil &&
+			existing.Type == "user" && existing.OperationID == operationID {
+			_ = f.Close()
+			return nil
+		}
+	}
+	scanErr := scanner.Err()
+	closeErr := f.Close()
+	if scanErr != nil {
+		return fmt.Errorf("read session prompts: %w", scanErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close session journal: %w", closeErr)
+	}
+
+	return s.appendLocked(id, Record{
+		Type:        "user",
+		OperationID: operationID,
+		Content:     prompt,
+	})
+}
+
+func (s *Store) appendLocked(id string, record Record) error {
 	record.SessionID = id
 	record.CreatedAt = time.Now().UTC()
 	data, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("encode session record: %w", err)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	f, err := os.OpenFile(filepath.Join(s.dir, id+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("open session: %w", err)
