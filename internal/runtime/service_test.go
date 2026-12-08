@@ -149,6 +149,54 @@ func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 	}
 }
 
+func TestSubmitOperationPersistsSessionTitleBeforeReturning(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, true, nil)
+	service.setRecovery(runtime.SessionID, engine.SessionRecovery{State: engine.RecoveryStateClean})
+	request := engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "persist-session-title",
+		Prompt:         "  Implement reliable   session titles  ",
+	}
+
+	operation, err := service.SubmitOperation(context.Background(), request)
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+
+	listed, err := service.ListSessions(context.Background())
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	if len(listed) != 1 || listed[0].Title != "Implement reliable session titles" {
+		t.Fatalf("session summaries = %#v, want title derived from accepted prompt", listed)
+	}
+
+	transcript, err := store.LoadTranscript(runtime.SessionID)
+	if err != nil {
+		t.Fatalf("LoadTranscript() error = %v", err)
+	}
+	if len(transcript.Records) != 0 {
+		t.Fatalf("session title metadata unexpectedly changed the visible chat transcript: %#v", transcript.Records)
+	}
+
+	// Retrying the accepted operation returns the same operation and preserves
+	// the title without creating another metadata record.
+	retried, err := service.SubmitOperation(context.Background(), request)
+	if err != nil {
+		t.Fatalf("idempotent SubmitOperation() retry error = %v", err)
+	}
+	if retried.ID != operation.ID {
+		t.Fatalf("retry operation ID = %q, want %q", retried.ID, operation.ID)
+	}
+	listed, err = service.ListSessions(context.Background())
+	if err != nil {
+		t.Fatalf("ListSessions() after retry error = %v", err)
+	}
+	if len(listed) != 1 || listed[0].Title != "Implement reliable session titles" {
+		t.Fatalf("session summaries after retry = %#v", listed)
+	}
+}
+
 func TestSessionRecoverySnapshotIsMetadataOnlyAndRedactsTitle(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, true, nil)
 	if err := store.Append(runtime.SessionID, session.Record{Type: "user", Content: "Inspect API_KEY=super-secret-value safely"}); err != nil {

@@ -343,6 +343,9 @@ func (s *engineService) SubmitOperation(
 	if existing, found, lookupErr := s.runtime.Operations.FindIdempotentOperation(ctx, request); lookupErr != nil {
 		return engine.Operation{}, lookupErr
 	} else if found {
+		if err := s.runtime.Sessions.AppendSessionTitle(request.SessionID, existing.ID, request.Prompt); err != nil {
+			return engine.Operation{}, engine.NewServiceError(engine.CodeUnavailable, "accepted session prompt could not be persisted", true, err)
+		}
 		return existing, nil
 	}
 	if !summary.Active {
@@ -358,6 +361,12 @@ func (s *engineService) SubmitOperation(
 	}
 	operation, err := s.runtime.Operations.SubmitOperation(ctx, request)
 	if err == nil {
+		// Persist the display transcript before returning acceptance to the host.
+		// The operation ID makes this write safe to retry if persistence fails
+		// after the operation manager has already durably accepted the request.
+		if persistErr := s.runtime.Sessions.AppendSessionTitle(request.SessionID, operation.ID, request.Prompt); persistErr != nil {
+			return engine.Operation{}, engine.NewServiceError(engine.CodeUnavailable, "accepted session prompt could not be persisted", true, persistErr)
+		}
 		// A new explicit prompt acknowledges the previous recovered frontier.
 		// Do not attach that prior cursor or uncertainty warning to this run.
 		s.setRecovery(request.SessionID, engine.SessionRecovery{
