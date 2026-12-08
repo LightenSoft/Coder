@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"testing"
-	"time"
 )
 
 func TestSaveListLoadAndRestoreConversationCheckpoint(t *testing.T) {
@@ -210,5 +209,4 @@ func TestCheckpointRestoreStateResetsForNewConversationGeneration(t *testing.T) 
 	if state.OperationID != "" {
 		t.Fatal("conversation reset retained old restore operation ID")
 	}
-	_ = time.Now()
 }
