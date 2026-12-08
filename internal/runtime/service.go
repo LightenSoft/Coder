@@ -1374,6 +1374,12 @@ func (s *engineService) applyCheckpointRestoreState(
 	if state.CheckpointID == "" {
 		return recovery, nil
 	}
+	// A restore marker is not sufficient by itself: verify that the immutable
+	// payload still exists and belongs to this session before exposing a
+	// review/continue action after restart.
+	if _, err := s.runtime.Sessions.LoadCheckpoint(sessionID, state.CheckpointID); err != nil {
+		return engine.SessionRecovery{}, fmt.Errorf("load restored conversation checkpoint: %w", err)
+	}
 	latestOperationID := ""
 	if lastOperation != nil {
 		latestOperationID = lastOperation.ID
