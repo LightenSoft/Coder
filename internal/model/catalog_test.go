@@ -112,6 +112,39 @@ func TestDiscoverProviderModelsUsesOpenAIKeyOnlyForConfiguredOpenAIEndpoint(t *t
 	}
 }
 
+func TestDiscoverProviderModelsMarksRejectedCredentials(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "authorization failed: sensitive-token", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	providers := DiscoverProviderModels(context.Background(), config.ModelConfig{
+		Provider: "lm_studio",
+		BaseURL:  server.URL + "/v1",
+		Model:    "local-model",
+		APIKey:   "wrong-secret",
+	}, 500*time.Millisecond)
+
+	for _, provider := range providers {
+		if provider.Provider != "lm_studio" {
+			continue
+		}
+		if provider.Status != "credentials_invalid" {
+			t.Fatalf("LM Studio status = %q, want credentials_invalid", provider.Status)
+		}
+		encoded, err := json.Marshal(provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), "wrong-secret") || strings.Contains(string(encoded), "sensitive-token") {
+			t.Fatalf("provider status leaked secret or raw response: %s", encoded)
+		}
+		return
+	}
+	t.Fatal("LM Studio provider was not returned")
+}
+
 func TestCustomOpenAICompatibleProviderDoesNotProbeUnverifiedDiscoveryEndpoint(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	called := false
