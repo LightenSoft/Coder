@@ -24,16 +24,16 @@ type ProviderModelAvailability struct {
 }
 
 type providerDefinition struct {
-	id       string
-	label    string
-	baseURL  string
+	id        string
+	label     string
+	baseURL   string
 	discovery bool
 }
 
 const (
-	defaultLMStudioURL = "http://localhost:1234/v1"
-	defaultOllamaURL   = "http://localhost:11434/v1"
-	defaultOpenAIURL   = "https://api.openai.com/v1"
+	defaultLMStudioURL  = "http://localhost:1234/v1"
+	defaultOllamaURL    = "http://localhost:11434/v1"
+	defaultOpenAIURL    = "https://api.openai.com/v1"
 	maxDiscoveredModels = 200
 	maxModelIDBytes     = 256
 )
