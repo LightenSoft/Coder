@@ -1132,11 +1132,11 @@ func TestGetUsageReportMaximumSnapshotFitsSidecarFrame(t *testing.T) {
 	records := make([]usage.Record, maxUsageReportRecords)
 	for i := range records {
 		records[i] = usage.Record{
-			Provider: "provider-" + strings.Repeat("p", 120),
-			Model:    fmt.Sprintf("model-%05d-%s", i, strings.Repeat("m", 240)),
-			SessionID: fmt.Sprintf("%024x", i+1),
-			TaskID:    fmt.Sprintf("task-%05d-%s", i, strings.Repeat("t", 240)),
-			CreatedAt: now.Add(-time.Duration(i%366)*24*time.Hour - time.Second),
+			Provider:      "provider-" + strings.Repeat("p", 120),
+			Model:         fmt.Sprintf("model-%05d-%s", i, strings.Repeat("m", 240)),
+			SessionID:     fmt.Sprintf("%024x", i+1),
+			TaskID:        fmt.Sprintf("task-%05d-%s", i, strings.Repeat("t", 240)),
+			CreatedAt:     now.Add(-time.Duration(i%366)*24*time.Hour - time.Second),
 			PricingStatus: usage.PricingUnknown,
 		}
 	}
