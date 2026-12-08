@@ -492,7 +492,6 @@ func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID stri
 	}
 }
 
-
 func TestSelectModelRejectsInvalidProviderAndEndpoint(t *testing.T) {
 	service, _, _ := newEngineServiceFixture(t, false, nil)
 
@@ -674,7 +673,6 @@ func TestSelectModelPersistsConfigAndSessionMetadataWithoutExposingCredential(t 
 	}
 }
 
-
 func TestSelectModelReturnsTypedUnavailableProviderError(t *testing.T) {
 	service, runtime, _ := newEngineServiceFixture(t, false, nil)
 	previous := runtime.Config.Model
@@ -714,7 +712,6 @@ func TestMapModelPreflightErrorUsesStableServiceCodes(t *testing.T) {
 		})
 	}
 }
-
 
 func TestSelectModelDoesNotCarryCredentialsToAnotherProviderEndpoint(t *testing.T) {
 	root := t.TempDir()
