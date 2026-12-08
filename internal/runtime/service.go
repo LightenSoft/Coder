@@ -5,13 +5,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	activityevents "github.com/ubpat16/coder/internal/activity"
+	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/model"
 	"github.com/ubpat16/coder/internal/session"
 )
 
@@ -403,6 +406,232 @@ func (s *engineService) RespondToApproval(ctx context.Context, request engine.Ap
 		return err
 	}
 	return s.runtime.Operations.RespondToApproval(ctx, request)
+}
+
+// GetModelSnapshot reports the current model and safe provider discovery
+// results. The current configuration is copied under the session lock; network
+// discovery then runs without blocking prompt submission.
+func (s *engineService) GetModelSnapshot(ctx context.Context) (engine.ModelSnapshot, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.ModelSnapshot{}, err
+	}
+
+	s.sessionMu.Lock()
+	cfg := s.runtime.Config
+	s.sessionMu.Unlock()
+
+	discovered := model.DiscoverProviderModels(ctx, cfg.Model, 2*time.Second)
+	providers := make([]engine.ProviderModelOption, 0, len(discovered))
+	for _, item := range discovered {
+		providers = append(providers, engine.ProviderModelOption{
+			Provider:           item.Provider,
+			Label:              item.Label,
+			BaseURL:            item.BaseURL,
+			DiscoverySupported: item.DiscoverySupported,
+			Status:             engine.ProviderModelStatus(item.Status),
+			Models:             append([]string(nil), item.Models...),
+			Message:            item.Message,
+		})
+	}
+	return engine.ModelSnapshot{
+		Provider:          cfg.Model.Provider,
+		Model:             cfg.Model.Model,
+		BaseURL:           model.SafeBaseURL(cfg.Model.BaseURL),
+		CredentialPresent: model.HasConfiguredCredential(cfg.Model),
+		Providers:         providers,
+	}, nil
+}
+
+// SelectModel validates and preflights a provider/model before atomically
+// persisting the non-secret configuration and activating the replacement agent.
+// sessionMu serializes this transition with session changes and prompt submit.
+func (s *engineService) SelectModel(
+	ctx context.Context,
+	request engine.SelectModelRequest,
+) (engine.ModelSnapshot, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.ModelSnapshot{}, err
+	}
+
+	provider := strings.ToLower(strings.TrimSpace(request.Provider))
+	modelID := strings.TrimSpace(request.Model)
+	if !supportedModelProvider(provider) {
+		return engine.ModelSnapshot{}, engine.NewServiceError(engine.CodeInvalidArgument, "unsupported model provider", false, nil)
+	}
+	if modelID == "" || len(modelID) > 256 || strings.IndexFunc(modelID, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}) >= 0 {
+		return engine.ModelSnapshot{}, engine.NewServiceError(engine.CodeInvalidArgument, "model ID must be a non-empty value no longer than 256 bytes", false, nil)
+	}
+
+	baseURL := strings.TrimSpace(request.BaseURL)
+	if baseURL == "" {
+		baseURL = model.DefaultBaseURL(provider)
+	}
+	normalizedURL, err := validateModelBaseURL(baseURL)
+	if err != nil {
+		return engine.ModelSnapshot{}, engine.NewServiceError(engine.CodeInvalidArgument, "model base URL must be an absolute HTTP or HTTPS URL without embedded credentials, query parameters, or fragments", false, err)
+	}
+
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return engine.ModelSnapshot{}, err
+	}
+
+	if s.runtime.Operations.ActiveOperationCount() > 0 || s.runtime.Approval.PendingTotal() > 0 {
+		return engine.ModelSnapshot{}, engine.NewServiceError(
+			engine.CodeConflict,
+			"provider/model cannot be changed while an operation or approval is unresolved",
+			false,
+			nil,
+		)
+	}
+
+	previous := s.runtime.Config
+	next := previous
+	next.Model.Provider = provider
+	next.Model.BaseURL = normalizedURL
+	next.Model.Model = modelID
+
+	previousBaseURL := strings.TrimRight(strings.TrimSpace(previous.Model.BaseURL), "/")
+	if previousBaseURL == "" {
+		previousBaseURL = model.DefaultBaseURL(previous.Model.Provider)
+	}
+	if previous.Model.Provider != provider || !strings.EqualFold(previousBaseURL, normalizedURL) {
+		// A key or environment-variable reference configured for another
+		// provider/endpoint must never be forwarded to the new endpoint.
+		next.Model.APIKey = ""
+		next.Model.APIKeyEnv = ""
+		next.Model.NoCharge = false
+	}
+	if err := next.Validate(); err != nil {
+		return engine.ModelSnapshot{}, engine.NewServiceError(engine.CodeInvalidArgument, "selected model configuration is invalid", false, err)
+	}
+	if err := model.Preflight(ctx, next.Model); err != nil {
+		return engine.ModelSnapshot{}, mapModelPreflightError(err)
+	}
+
+	prepared, err := s.runtime.buildAgent(next)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "api key is missing") {
+			return engine.ModelSnapshot{}, engine.NewServiceError(
+				engine.CodeFailedPrecondition,
+				"provider credentials are missing; configure the required environment-variable reference",
+				false,
+				err,
+			)
+		}
+		return engine.ModelSnapshot{}, engine.NewServiceError(
+			engine.CodeFailedPrecondition,
+			"the selected provider/model could not be initialized; check its configuration and availability",
+			false,
+			err,
+		)
+	}
+
+	if err := config.Save(s.runtime.ConfigPath, next); err != nil {
+		return engine.ModelSnapshot{}, engine.NewServiceError(
+			engine.CodeUnavailable,
+			"could not persist the selected model configuration",
+			true,
+			err,
+		)
+	}
+	if s.runtime.HasActiveSession && s.runtime.SessionID != "" {
+		sessionModel := provider + "/" + modelID
+		if err := s.runtime.Sessions.SetModel(s.runtime.SessionID, sessionModel); err != nil {
+			rollbackErr := config.Save(s.runtime.ConfigPath, previous)
+			if rollbackErr != nil {
+				return engine.ModelSnapshot{}, engine.NewServiceError(
+					engine.CodeInternal,
+					"model selection could not be completed and configuration rollback failed",
+					false,
+					fmt.Errorf("session metadata update: %v; config rollback: %w", err, rollbackErr),
+				)
+			}
+			return engine.ModelSnapshot{}, engine.NewServiceError(
+				engine.CodeUnavailable,
+				"could not update the active session's model metadata",
+				true,
+				err,
+			)
+		}
+	}
+
+	s.runtime.Config = next
+	s.runtime.Engine = prepared
+	if s.runtime.agentProvider != nil {
+		s.runtime.agentProvider.Set(prepared)
+	}
+	return s.modelSnapshotWithoutDiscovery(ctx, next), nil
+}
+
+func (s *engineService) modelSnapshotWithoutDiscovery(ctx context.Context, cfg config.Config) engine.ModelSnapshot {
+	discovered := model.DiscoverProviderModels(ctx, cfg.Model, 2*time.Second)
+	providers := make([]engine.ProviderModelOption, 0, len(discovered))
+	for _, item := range discovered {
+		providers = append(providers, engine.ProviderModelOption{
+			Provider:           item.Provider,
+			Label:              item.Label,
+			BaseURL:            item.BaseURL,
+			DiscoverySupported: item.DiscoverySupported,
+			Status:             engine.ProviderModelStatus(item.Status),
+			Models:             append([]string(nil), item.Models...),
+			Message:            item.Message,
+		})
+	}
+	return engine.ModelSnapshot{
+		Provider:          cfg.Model.Provider,
+		Model:             cfg.Model.Model,
+		BaseURL:           model.SafeBaseURL(cfg.Model.BaseURL),
+		CredentialPresent: model.HasConfiguredCredential(cfg.Model),
+		Providers:         providers,
+	}
+}
+
+func supportedModelProvider(provider string) bool {
+	switch provider {
+	case "lm_studio", "ollama", "openai", "openai_compatible":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateModelBaseURL(value string) (string, error) {
+	if value == "" || len(value) > 2048 {
+		return "", fmt.Errorf("base URL must contain 1 to 2048 bytes")
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return "", err
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" ||
+		parsed.Fragment != "" {
+		return "", fmt.Errorf("base URL is outside the supported endpoint format")
+	}
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func mapModelPreflightError(err error) error {
+	var preflight *model.PreflightError
+	if !errors.As(err, &preflight) || preflight == nil {
+		return engine.NewServiceError(engine.CodeFailedPrecondition, "the selected model failed provider preflight", false, err)
+	}
+	switch preflight.Kind {
+	case "invalid_model":
+		return engine.NewServiceError(engine.CodeInvalidArgument, preflight.Message, false, err)
+	case "credentials_required", "credentials_invalid":
+		return engine.NewServiceError(engine.CodeFailedPrecondition, preflight.Message, false, err)
+	case "model_not_found":
+		return engine.NewServiceError(engine.CodeNotFound, preflight.Message, false, err)
+	case "unavailable":
+		return engine.NewServiceError(engine.CodeUnavailable, preflight.Message, true, err)
+	default:
+		return engine.NewServiceError(engine.CodeFailedPrecondition, preflight.Message, false, err)
+	}
 }
 
 // Close starts process resource cleanup once and lets the caller bound its wait
