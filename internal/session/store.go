@@ -21,21 +21,21 @@ import (
 const CurrentTranscriptVersion = 1
 
 type Record struct {
-	Type              string          `json:"type"`
-	SessionID         string          `json:"session_id"`
-	CreatedAt         time.Time       `json:"created_at"`
-	Workspace         string          `json:"workspace,omitempty"`
-	Model             string          `json:"model,omitempty"`
-	Content           string          `json:"content,omitempty"`
-	Status            string          `json:"status,omitempty"`
-	History           json.RawMessage      `json:"history,omitempty"`
-	ConversationID    string               `json:"conversation_id,omitempty"`
-	TranscriptVersion int                  `json:"transcript_version,omitempty"`
-	EngineData        json.RawMessage      `json:"engine_data,omitempty"`
-	CheckpointID            string             `json:"checkpoint_id,omitempty"`
-	CheckpointTitle         string             `json:"checkpoint_title,omitempty"`
-	RestoreLastOperationID  string             `json:"restore_last_operation_id,omitempty"`
-	Checkpoint              *CheckpointSummary `json:"checkpoint,omitempty"`
+	Type                   string             `json:"type"`
+	SessionID              string             `json:"session_id"`
+	CreatedAt              time.Time          `json:"created_at"`
+	Workspace              string             `json:"workspace,omitempty"`
+	Model                  string             `json:"model,omitempty"`
+	Content                string             `json:"content,omitempty"`
+	Status                 string             `json:"status,omitempty"`
+	History                json.RawMessage    `json:"history,omitempty"`
+	ConversationID         string             `json:"conversation_id,omitempty"`
+	TranscriptVersion      int                `json:"transcript_version,omitempty"`
+	EngineData             json.RawMessage    `json:"engine_data,omitempty"`
+	CheckpointID           string             `json:"checkpoint_id,omitempty"`
+	CheckpointTitle        string             `json:"checkpoint_title,omitempty"`
+	RestoreLastOperationID string             `json:"restore_last_operation_id,omitempty"`
+	Checkpoint             *CheckpointSummary `json:"checkpoint,omitempty"`
 }
 
 // Transcript contains visible chat records and the format version declared by
