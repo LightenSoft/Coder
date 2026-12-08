@@ -356,7 +356,16 @@ func (s *engineService) SubmitOperation(
 	if recovery.State != engine.RecoveryStateClean && recovery.State != engine.RecoveryStateRecovered {
 		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "session recovery must be completed before submitting a prompt", false, nil)
 	}
-	return s.runtime.Operations.SubmitOperation(ctx, request)
+	operation, err := s.runtime.Operations.SubmitOperation(ctx, request)
+	if err == nil {
+		// A new explicit prompt acknowledges the previous recovered frontier.
+		// Do not attach that prior cursor or uncertainty warning to this run.
+		s.setRecovery(request.SessionID, engine.SessionRecovery{
+			State:      engine.RecoveryStateClean,
+			RecoveredAt: time.Now().UTC(),
+		})
+	}
+	return operation, err
 }
 
 func (s *engineService) GetOperation(ctx context.Context, request engine.GetOperationRequest) (engine.Operation, error) {
