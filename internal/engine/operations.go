@@ -1175,6 +1175,7 @@ func operationEventSnapshot(operation Operation) *OperationEventSnapshot {
 			UncertainToolNames: append([]string(nil), operation.Reconciliation.UncertainToolNames...),
 			Warnings:           append([]string(nil), operation.Reconciliation.Warnings...),
 			ReconciledAt:       operation.Reconciliation.ReconciledAt,
+			Frontier:           cloneRecoveryFrontier(operation.Reconciliation.Frontier),
 		}
 	}
 	return snapshot
@@ -1229,6 +1230,15 @@ func cloneReconciliationPointer(reconciliation *OperationReconciliation) *Operat
 	copy := *reconciliation
 	copy.UncertainToolNames = append([]string(nil), reconciliation.UncertainToolNames...)
 	copy.Warnings = append([]string(nil), reconciliation.Warnings...)
+	copy.Frontier = cloneRecoveryFrontier(reconciliation.Frontier)
+	return &copy
+}
+
+func cloneRecoveryFrontier(frontier *RecoveryFrontier) *RecoveryFrontier {
+	if frontier == nil {
+		return nil
+	}
+	copy := *frontier
 	return &copy
 }
 
