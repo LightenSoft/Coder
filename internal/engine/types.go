@@ -118,10 +118,10 @@ type RecoveryFrontier struct {
 
 // SessionRecovery reports what happened while restoring a durable session.
 type SessionRecovery struct {
-	State              RecoveryState    `json:"state"`
-	UncertainToolNames []string         `json:"uncertain_tool_names,omitempty"`
-	Warnings           []string         `json:"warnings,omitempty"`
-	RecoveredAt        time.Time        `json:"recovered_at,omitempty"`
+	State              RecoveryState     `json:"state"`
+	UncertainToolNames []string          `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string          `json:"warnings,omitempty"`
+	RecoveredAt        time.Time         `json:"recovered_at,omitempty"`
 	Frontier           *RecoveryFrontier `json:"frontier,omitempty"`
 	AvailableActions   []RecoveryAction `json:"available_actions,omitempty"`
 }
@@ -396,10 +396,10 @@ type ServiceErrorEventSnapshot struct {
 }
 
 type OperationReconciliationSnapshot struct {
-	State              RecoveryState    `json:"state"`
-	UncertainToolNames []string         `json:"uncertain_tool_names,omitempty"`
-	Warnings           []string         `json:"warnings,omitempty"`
-	ReconciledAt       time.Time        `json:"reconciled_at"`
+	State              RecoveryState     `json:"state"`
+	UncertainToolNames []string          `json:"uncertain_tool_names,omitempty"`
+	Warnings           []string          `json:"warnings,omitempty"`
+	ReconciledAt       time.Time         `json:"reconciled_at"`
 	Frontier           *RecoveryFrontier `json:"frontier,omitempty"`
 }
 
