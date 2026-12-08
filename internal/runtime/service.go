@@ -521,7 +521,7 @@ func (s *engineService) SelectModel(
 	if previousBaseURL == "" {
 		previousBaseURL = model.DefaultBaseURL(previous.Model.Provider)
 	}
-	if previous.Model.Provider != provider || !strings.EqualFold(previousBaseURL, normalizedURL) {
+	if previous.Model.Provider != provider || previousBaseURL != normalizedURL {
 		// A key or environment-variable reference configured for another
 		// provider/endpoint must never be forwarded to the new endpoint.
 		next.Model.APIKey = ""
