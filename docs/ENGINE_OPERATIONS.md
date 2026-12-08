@@ -24,7 +24,7 @@ A zero manager timeout means no manager-imposed deadline. Service shutdown reque
 
 ## Operation journal and restart recovery
 
-Operation snapshots are appended to the existing workspace-scoped, per-session JSONL journal. Operation records are opaque to the session package. The journal includes the operation snapshot, idempotency-key hash, request fingerprint, journal schema version and reserved event-sequence watermark. Local error causes are excluded from JSON records.
+Operation snapshots are appended to the existing workspace-scoped, per-session JSONL journal. Operation records are opaque to the session package. The journal includes the operation snapshot, idempotency-key hash, request fingerprint, journal schema version and reserved event-sequence watermark. Local error causes are excluded from JSON records. The operation journal is now written as schema version 2 to persist safe recovery-frontier metadata; the engine continues to read version-1 records that predate this field.
 
 On startup, the latest record for each operation is restored. An operation that was queued, running, awaiting approval or cancelling at the previous process boundary becomes needs_reconciliation. The engine never restarts its prompt automatically: a tool may have caused an external side effect before the process stopped, and replaying it could duplicate that effect.
 
