@@ -265,7 +265,7 @@ func cacheInputEconomics(record usage.Record) (noCacheCost, actualCost float64, 
 // safeCSVText prefixes spreadsheet formula-leading text so opening an
 // exported report cannot evaluate provider-controlled metadata as a formula.
 func safeCSVText(value string) string {
-	trimmed := strings.TrimLeft(value, " \\t\\r\\n")
+	trimmed := strings.TrimLeft(value, " \t\r\n")
 	if trimmed == "" {
 		return value
 	}
