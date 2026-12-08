@@ -1105,7 +1105,7 @@ func TestGetUsageReportBoundsAggregateCountAndLabels(t *testing.T) {
 	records = append(records, usage.Record{
 		Provider: "openai", Model: "model",
 		SessionID: runtime.SessionID,
-		TaskID: strings.Repeat("t", 700),
+		TaskID: "!" + strings.Repeat("t", 700),
 		CreatedAt: time.Now().UTC(),
 	})
 	setUsageCostService(runtime, &engineUsageRepository{records: records}, nil)
