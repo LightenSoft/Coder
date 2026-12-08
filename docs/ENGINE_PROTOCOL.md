@@ -220,6 +220,43 @@ capability name is also the method name used in the request envelope.
 | `usage.report.get` | `{"from"?: timestamp, "until"?: timestamp, "provider"?: string, "model"?: string, "session_id"?: string, "task_id"?: string}` | Bounded usage summary and provider/model/session/task/day aggregates |
 | `usage.export.csv` | Same usage filter fields | Bounded CSV content, suggested filename and record count; no filesystem path |
 
+### Session recovery frontier and choices
+
+The `sessions.recovery.get` result and the recovery portion of `sessions.resume`
+are metadata-only views. They may include `available_actions` and a
+`frontier` when the durable Agentic snapshot is available. The frontier
+contains the append-only journal cursor, safe session state and run ID,
+pending-input count, and suspension ID/kind when present. It never contains
+transcript messages, queued prompt text, suspension payloads, provider history,
+tool arguments or raw tool output.
+
+The frontier is not a rewindable checkpoint. The current session store exposes
+an append-only journal and does not support selecting or restoring an earlier
+named checkpoint. The engine therefore reports
+`checkpoint_selection_supported: false` and a reason rather than returning
+synthetic checkpoint IDs. The cursor is an audit/recovery position only; it
+must not be passed as a restore target.
+
+`available_actions` is an advisory, current-state list:
+- `resume_session`: call `sessions.resume` to activate/load an inactive or
+  not-yet-recovered session.
+- `reconcile_operation`: call `operations.reconcile` for the last operation
+  when its durable state requires reconciliation.
+- `continue_session`: an active, recovered session can accept a new explicit
+  prompt with `operations.submit`.
+- `wait_for_operation`: an operation is still queued/running/awaiting
+  approval/cancelling; refresh `operations.get` and pending approvals.
+- `inspect_only`: recovery needs attention; do not submit more work until an
+  operator has inspected the unknown effects and the engine can safely recover.
+
+These actions are not durable grants or checkpoint tokens. The engine rechecks
+the session and operation state on every request; stale actions can return
+`conflict` or `failed_precondition`. A `recovered` result may still list
+uncertain tool names: their outcomes were recorded as unknown and they were
+not replayed. The desktop must show the warning and let the user inspect those
+effects before choosing to continue. If reconciliation cannot establish a safe
+frontier, the session remains blocked for inspection.
+
 The planning snapshot contains a session-scoped durable `workflow` and/or
 `plan`. Workflow data includes stage, revision, recommendations, decision
 history and final-plan feedback. Plan data includes task descriptions,
