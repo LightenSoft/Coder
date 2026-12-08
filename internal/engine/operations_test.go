@@ -368,6 +368,34 @@ func TestCloneOperationCopiesRecoveryFrontier(t *testing.T) {
 	}
 }
 
+func TestRestoreReadsVersionOneOperationJournal(t *testing.T) {
+	request := SubmitOperationRequest{SessionID: testSessionID, IdempotencyKey: "legacy-journal", Prompt: "already completed"}
+	record := operationJournalRecord{
+		Version: 1, IdempotencyKeyHash: hashIdempotencyKey(request.IdempotencyKey),
+		EventSequence: operationSequenceBlock, RequestFingerprint: requestFingerprint(request),
+		Operation: Operation{
+			ID: "op_legacy", SessionID: testSessionID, Kind: OperationKindPrompt,
+			State: OperationStateInterrupted, SubmittedAt: time.Now().Add(-time.Minute),
+			UpdatedAt: time.Now(), Reconciliation: &OperationReconciliation{State: RecoveryStateClean},
+		},
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &memoryOperationJournal{records: []json.RawMessage{raw}}
+	manager := testManager(t, journal, OperationExecutorFunc(func(context.Context, Operation, string, func(Event)) (OperationResult, error) {
+		return OperationResult{}, errors.New("legacy terminal operation must not execute")
+	}), OperationManagerOptions{})
+	loaded, err := manager.GetOperation(context.Background(), GetOperationRequest{OperationID: "op_legacy"})
+	if err != nil {
+		t.Fatalf("load version-1 journal: %v", err)
+	}
+	if loaded.Reconciliation == nil || loaded.Reconciliation.Frontier != nil {
+		t.Fatalf("legacy operation should load without a recovery frontier: %#v", loaded.Reconciliation)
+	}
+}
+
 func TestRestoreMarksUncertainOperationAndDoesNotReplay(t *testing.T) {
 	request := SubmitOperationRequest{SessionID: testSessionID, IdempotencyKey: "crashed-submit", Prompt: "maybe applied"}
 	record := operationJournalRecord{
