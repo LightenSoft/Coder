@@ -420,26 +420,7 @@ func (s *engineService) GetModelSnapshot(ctx context.Context) (engine.ModelSnaps
 	cfg := s.runtime.Config
 	s.sessionMu.Unlock()
 
-	discovered := model.DiscoverProviderModels(ctx, cfg.Model, 2*time.Second)
-	providers := make([]engine.ProviderModelOption, 0, len(discovered))
-	for _, item := range discovered {
-		providers = append(providers, engine.ProviderModelOption{
-			Provider:           item.Provider,
-			Label:              item.Label,
-			BaseURL:            item.BaseURL,
-			DiscoverySupported: item.DiscoverySupported,
-			Status:             engine.ProviderModelStatus(item.Status),
-			Models:             append([]string(nil), item.Models...),
-			Message:            item.Message,
-		})
-	}
-	return engine.ModelSnapshot{
-		Provider:          cfg.Model.Provider,
-		Model:             cfg.Model.Model,
-		BaseURL:           model.SafeBaseURL(cfg.Model.BaseURL),
-		CredentialPresent: model.HasConfiguredCredential(cfg.Model),
-		Providers:         providers,
-	}, nil
+	return s.modelSnapshotWithDiscovery(ctx, cfg), nil
 }
 
 // SelectModel validates and preflights a provider/model before atomically
@@ -587,10 +568,10 @@ func (s *engineService) SelectModel(
 	if s.runtime.agentProvider != nil {
 		s.runtime.agentProvider.Set(prepared)
 	}
-	return s.modelSnapshotWithoutDiscovery(ctx, next), nil
+	return s.modelSnapshotWithDiscovery(ctx, next), nil
 }
 
-func (s *engineService) modelSnapshotWithoutDiscovery(ctx context.Context, cfg config.Config) engine.ModelSnapshot {
+func (s *engineService) modelSnapshotWithDiscovery(ctx context.Context, cfg config.Config) engine.ModelSnapshot {
 	discovered := model.DiscoverProviderModels(ctx, cfg.Model, 2*time.Second)
 	providers := make([]engine.ProviderModelOption, 0, len(discovered))
 	for _, item := range discovered {
