@@ -58,16 +58,12 @@ func Preflight(ctx context.Context, cfg config.ModelConfig) error {
 		}
 	}
 
-	apiKey := strings.TrimSpace(cfg.APIKey)
-	if provider == "openai" {
-		var err error
-		apiKey, err = resolveAPIKey(cfg)
-		if err != nil {
-			return &PreflightError{
-				Kind:    "credentials_required",
-				Message: "OpenAI credentials are not configured. Set OPENAI_API_KEY or configure model.api_key_env.",
-				Cause:   err,
-			}
+	apiKey, keyErr := resolveAPIKey(cfg)
+	if keyErr != nil {
+		return &PreflightError{
+			Kind:    "credentials_required",
+			Message: "OpenAI credentials are not configured. Set OPENAI_API_KEY or configure model.api_key_env.",
+			Cause:   keyErr,
 		}
 	}
 
