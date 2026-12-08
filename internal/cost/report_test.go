@@ -186,13 +186,6 @@ func TestExportCSVNeutralizesSpreadsheetFormulaMetadata(t *testing.T) {
 	if err := NewService(repository).ExportCSV(context.Background(), usage.Filter{}, &output); err != nil {
 		t.Fatalf("ExportCSV() error = %v", err)
 	}
-	for _, unsafe := range []string{
-		"=HYPERLINK", "+SUM", "\", "  =1+1", ",@danger,", ",-1+1,", "=pricing", "@error",
-	} {
-		if strings.Contains(output.String(), unsafe) {
-			t.Errorf("CSV contains an unneutralized spreadsheet formula %q: %s", unsafe, output.String())
-		}
-	}
 	for _, safe := range []string{
 		"'=HYPERLINK", "'+SUM", "'  =1+1", ",'@danger,", ",'-1+1,", "'=pricing", "'@error",
 	} {
