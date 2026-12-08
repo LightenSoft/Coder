@@ -361,7 +361,7 @@ func (s *engineService) SubmitOperation(
 		// A new explicit prompt acknowledges the previous recovered frontier.
 		// Do not attach that prior cursor or uncertainty warning to this run.
 		s.setRecovery(request.SessionID, engine.SessionRecovery{
-			State:      engine.RecoveryStateClean,
+			State:       engine.RecoveryStateClean,
 			RecoveredAt: time.Now().UTC(),
 		})
 	}
@@ -1018,7 +1018,7 @@ func (s *engineService) recoverSession(ctx context.Context, sessionID string) en
 	if err != nil {
 		if ctx.Err() != nil {
 			return engine.SessionRecovery{
-				State: engine.RecoveryStateNeedsAttention,
+				State:    engine.RecoveryStateNeedsAttention,
 				Warnings: []string{"Session recovery was interrupted."},
 				Frontier: frontier,
 			}
