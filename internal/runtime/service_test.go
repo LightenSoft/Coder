@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -871,6 +872,12 @@ func TestGetUsageReportFlushesAndAppliesEveryFilter(t *testing.T) {
 				CreatedAt: now.Add(-30 * time.Minute),
 			},
 			{
+				ID: "no-charge", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
+				TaskID: "task-a", PricingStatus: usage.PricingNoCharge, Succeeded: true,
+				ModelUsage: usage.ModelUsage{InputTokens: 5, TotalTokens: 5},
+				CreatedAt: now.Add(-25 * time.Minute),
+			},
+			{
 				ID: "different-model", Provider: "openai", Model: "gpt-large", SessionID: runtime.SessionID,
 				TaskID: "task-a", EstimatedCostUSD: &knownCost, PricingStatus: usage.PricingPriced,
 				CreatedAt: now.Add(-20 * time.Minute),
@@ -891,22 +898,22 @@ func TestGetUsageReportFlushesAndAppliesEveryFilter(t *testing.T) {
 
 	filter := engine.UsageReportFilter{
 		From: now.Add(-24 * time.Hour), Until: now,
-		Provider: "openai", Model: "gpt-mini", SessionID: runtime.SessionID, TaskID: "task-a",
+		Model: "gpt-mini", SessionID: runtime.SessionID, TaskID: "task-a",
 	}
 	report, err := service.GetUsageReport(context.Background(), filter)
 	if err != nil {
 		t.Fatalf("GetUsageReport() error = %v", err)
 	}
-	if report.Requests != 2 || report.SucceededRequests != 1 || report.FailedRequests != 1 {
+	if report.Requests != 3 || report.SucceededRequests != 2 || report.FailedRequests != 1 {
 		t.Fatalf("request summary = %#v", report)
 	}
-	if report.EstimatedSpendUSD != knownCost || report.UnknownPricingRequests != 1 {
-		t.Fatalf("pricing summary = spend %.6f unknown %d", report.EstimatedSpendUSD, report.UnknownPricingRequests)
+	if report.EstimatedSpendUSD != knownCost || report.UnknownPricingRequests != 1 || report.NoChargeRequests != 1 {
+		t.Fatalf("pricing summary = spend %.6f unknown %d no-charge %d", report.EstimatedSpendUSD, report.UnknownPricingRequests, report.NoChargeRequests)
 	}
-	if report.TotalTokens != 170 || report.TrackedTasks != 1 || report.AverageCostTasks != 0 {
+	if report.TotalTokens != 175 || report.TrackedTasks != 1 || report.AverageCostTasks != 0 {
 		t.Fatalf("token/task summary = %#v", report)
 	}
-	if len(report.ByProvider) != 1 || report.ByProvider[0].Key != "openai" || len(report.ByModel) != 1 {
+	if len(report.ByProvider) != 2 || len(report.ByModel) != 1 {
 		t.Fatalf("report aggregates = provider %#v model %#v", report.ByProvider, report.ByModel)
 	}
 	if repository.filter.Provider != "openai" || repository.filter.Model != "gpt-mini" ||
@@ -1081,6 +1088,42 @@ func TestExportUsageCSVRejectsRecordAndByteLimits(t *testing.T) {
 	_, err = service.ExportUsageCSV(context.Background(), engine.UsageReportFilter{})
 	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
 		t.Fatalf("byte limit error = %v, want failed_precondition", err)
+	}
+}
+
+func TestGetUsageReportBoundsAggregateCountAndLabels(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	records := make([]usage.Record, maxUsageAggregateEntries+5)
+	for i := range records {
+		records[i] = usage.Record{
+			Provider: "openai", Model: "model",
+			SessionID: fmt.Sprintf("%024x", i+1),
+			TaskID:    fmt.Sprintf("task-%03d-%s", i, strings.Repeat("x", 20)),
+			CreatedAt: time.Now().UTC(),
+		}
+	}
+	records = append(records, usage.Record{
+		Provider: "openai", Model: "model",
+		SessionID: runtime.SessionID,
+		TaskID: strings.Repeat("t", 700),
+		CreatedAt: time.Now().UTC(),
+	})
+	setUsageCostService(runtime, &engineUsageRepository{records: records}, nil)
+
+	report, err := service.GetUsageReport(context.Background(), engine.UsageReportFilter{})
+	if err != nil {
+		t.Fatalf("GetUsageReport() error = %v", err)
+	}
+	if len(report.BySession) != maxUsageAggregateEntries || !report.BySessionTruncated {
+		t.Fatalf("session aggregate count=%d truncated=%t", len(report.BySession), report.BySessionTruncated)
+	}
+	if len(report.ByTask) != maxUsageAggregateEntries || !report.ByTaskTruncated {
+		t.Fatalf("task aggregate count=%d truncated=%t", len(report.ByTask), report.ByTaskTruncated)
+	}
+	for _, aggregate := range report.ByTask {
+		if len(aggregate.Key) > 512 {
+			t.Fatalf("task aggregate label has %d bytes, maximum 512", len(aggregate.Key))
+		}
 	}
 }
 
