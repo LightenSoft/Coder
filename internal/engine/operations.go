@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	operationJournalVersion = 1
+	operationJournalVersion = 2
 	maxIdempotencyKeyBytes  = 256
 	maxOperationPromptBytes = 1 << 20
 	defaultEventBufferSize  = 256
@@ -178,7 +178,7 @@ func (m *OperationManager) restore() error {
 		if err != nil {
 			return fmt.Errorf("decode operation journal record %d: %w", index, err)
 		}
-		if record.Version != operationJournalVersion {
+		if record.Version < 1 || record.Version > operationJournalVersion {
 			return fmt.Errorf("unsupported operation journal version %d", record.Version)
 		}
 		if err := validateJournalRecord(record); err != nil {
