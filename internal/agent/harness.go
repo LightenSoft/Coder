@@ -222,6 +222,40 @@ func (e *Engine) CloseSession(ctx context.Context, conversationID string) error 
 	return nil
 }
 
+// SnapshotSession returns a complete, protocol-valid conversation history
+// only when the durable Agentic session is idle at a settled turn boundary.
+// The returned JSON is intended for an immutable conversation checkpoint; it
+// is not a cursor or a rewind target for the existing append-only journal.
+func (e *Engine) SnapshotSession(
+	ctx context.Context,
+	conversationID string,
+	legacyHistory []agentic.Message,
+) ([]byte, RecoveryDetails, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := session.IDFromContext(ctx); !ok {
+		ctx = session.WithID(ctx, conversationID)
+	}
+	current, err := e.getSession(ctx, conversationID, legacyHistory)
+	if err != nil {
+		return nil, RecoveryDetails{}, err
+	}
+	snapshot, err := e.readSnapshot(ctx, current)
+	if err != nil {
+		return nil, RecoveryDetails{}, fmt.Errorf("read Agentic checkpoint snapshot: %w", err)
+	}
+	details := recoveryDetailsFromSnapshot(snapshot)
+	if snapshot.State != harness.SessionIdle || len(snapshot.Pending) > 0 || snapshot.Suspension != nil {
+		return nil, details, fmt.Errorf("Agentic session is not at a checkpointable idle boundary")
+	}
+	history, err := agentic.NewHistory(snapshot.Messages...).SaveJSON()
+	if err != nil {
+		return nil, details, fmt.Errorf("encode Agentic checkpoint history: %w", err)
+	}
+	return history, details, nil
+}
+
 // RecoverSession opens the durable run frontier and returns the authoritative
 // protocol transcript. Started tools without a committed result are never
 // replayed: each receives an explicit unknown-outcome result before the driver
