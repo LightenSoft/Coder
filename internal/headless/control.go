@@ -38,6 +38,8 @@ var controlCapabilities = []string{
 	"planning.plan.decide",
 	"planning.plan.amend",
 	"planning.plan.status.set",
+	"models.get",
+	"models.select",
 }
 
 // serveControlProtocol owns process stdin/stdout after the bootstrap readiness
