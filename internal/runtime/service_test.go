@@ -1126,6 +1126,43 @@ func TestGetUsageReportBoundsAggregateCountAndLabels(t *testing.T) {
 	}
 }
 
+func TestGetUsageReportMaximumSnapshotFitsSidecarFrame(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	now := time.Now().UTC()
+	records := make([]usage.Record, maxUsageReportRecords)
+	for i := range records {
+		records[i] = usage.Record{
+			Provider: "provider-" + strings.Repeat("p", 120),
+			Model:    fmt.Sprintf("model-%05d-%s", i, strings.Repeat("m", 240)),
+			SessionID: fmt.Sprintf("%024x", i+1),
+			TaskID:    fmt.Sprintf("task-%05d-%s", i, strings.Repeat("t", 240)),
+			CreatedAt: now.Add(-time.Duration(i%367) * 24 * time.Hour),
+			PricingStatus: usage.PricingUnknown,
+		}
+	}
+	setUsageCostService(runtime, &engineUsageRepository{records: records}, nil)
+
+	report, err := service.GetUsageReport(context.Background(), engine.UsageReportFilter{
+		From: now.Add(-366 * 24 * time.Hour), Until: now.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatalf("GetUsageReport() error = %v", err)
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) >= 1<<20 {
+		t.Fatalf("maximum usage report is %d bytes, must fit in a 1 MiB sidecar frame", len(encoded))
+	}
+	if report.Requests != maxUsageReportRecords || len(report.ByDay) > maxUsageDayEntries ||
+		len(report.BySession) > maxUsageAggregateEntries || len(report.ByTask) > maxUsageAggregateEntries ||
+		len(report.ByModel) > maxUsageAggregateEntries {
+		t.Fatalf("report exceeded its declared bounds: rows=%d day=%d sessions=%d tasks=%d models=%d",
+			report.Requests, len(report.ByDay), len(report.BySession), len(report.ByTask), len(report.ByModel))
+	}
+}
+
 func TestUsageReportMapsStorageFailureToUnavailable(t *testing.T) {
 	service, runtime, _ := newEngineServiceFixture(t, false, nil)
 	repository := &engineUsageRepository{queryErr: errors.New("private database diagnostic")}
