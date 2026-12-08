@@ -2,6 +2,7 @@ package cost
 
 import (
 	"context"
+	"errors"
 	"encoding/csv"
 	"fmt"
 	"io"
@@ -68,6 +69,10 @@ type Report struct {
 	ByTask                    []Aggregate
 	ByDay                     []Aggregate
 }
+
+// ErrExportRecordLimitExceeded indicates that the filtered result contains
+// more rows than the caller allowed to export.
+var ErrExportRecordLimitExceeded = errors.New("usage export record limit exceeded")
 
 // Service builds reports and exports request-level records.
 type FlushFunc func(context.Context) error
@@ -289,7 +294,7 @@ func (s *Service) ExportCSVWithLimit(
 		return 0, err
 	}
 	if maxRecords > 0 && len(records) > maxRecords {
-		return 0, fmt.Errorf("usage export exceeds the %d-record limit; narrow the date range or filters", maxRecords)
+		return 0, fmt.Errorf("%w: narrow the date range or filters (maximum %d records)", ErrExportRecordLimitExceeded, maxRecords)
 	}
 	csvWriter := csv.NewWriter(writer)
 	if err := csvWriter.Write([]string{
