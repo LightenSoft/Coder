@@ -109,7 +109,6 @@ func (h *agentRuntimeHolder) SnapshotSession(
 	return snapshotter.SnapshotSession(ctx, conversationID, history)
 }
 
-
 // conversationForSession resolves the current Agentic generation while
 // importing legacy CLI history only when the durable harness has not yet been
 // initialized for that generation.
