@@ -113,6 +113,7 @@ func TestDiscoverProviderModelsUsesOpenAIKeyOnlyForConfiguredOpenAIEndpoint(t *t
 }
 
 func TestCustomOpenAICompatibleProviderDoesNotProbeUnverifiedDiscoveryEndpoint(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
 	called := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		called = true
