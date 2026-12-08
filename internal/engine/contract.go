@@ -45,6 +45,19 @@ type EngineService interface {
 	// transcript, and reconciles its durable execution journal.
 	ResumeSession(ctx context.Context, request ResumeSessionRequest) (ResumeSessionResult, error)
 
+	// ListSessionCheckpoints returns bounded metadata for immutable conversation
+	// snapshots saved at successful, settled operation boundaries.
+	ListSessionCheckpoints(ctx context.Context, request ListSessionCheckpointsRequest) (ListSessionCheckpointsResult, error)
+
+	// RestoreSessionCheckpoint forks a new conversation generation from a
+	// selected checkpoint. It does not roll back workspace or external effects.
+	// ExpectedLastOperationID prevents restoring against a stale session view.
+	RestoreSessionCheckpoint(ctx context.Context, request RestoreSessionCheckpointRequest) (RestoreSessionCheckpointResult, error)
+
+	// AcknowledgeSessionCheckpointReview records the user's explicit review of
+	// workspace and external state after restoring an earlier conversation.
+	AcknowledgeSessionCheckpointReview(ctx context.Context, request AcknowledgeSessionCheckpointReviewRequest) (SessionRecovery, error)
+
 	// CloseSession deactivates a logical session but retains its transcript
 	// and execution journal. It fails with CodeConflict while an operation is
 	// still active for that session.
