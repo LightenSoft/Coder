@@ -504,7 +504,6 @@ func TestStoreOperationJournalRejectsCorruptSessionRecord(t *testing.T) {
 	}
 }
 
-
 func TestSetModelUpdatesSessionSummaryWithoutRewritingSessionRecord(t *testing.T) {
 	root := t.TempDir()
 	store, err := NewStore(root, "/workspace/project")
