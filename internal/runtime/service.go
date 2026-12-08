@@ -487,6 +487,21 @@ func (s *engineService) SelectModel(
 			nil,
 		)
 	}
+	if s.runtime.SessionID != "" {
+		latest, err := s.runtime.Operations.LatestOperationForSession(ctx, s.runtime.SessionID)
+		if err != nil {
+			return engine.ModelSnapshot{}, err
+		}
+		recovery := s.recoveryForSession(s.runtime.SessionID, sessionOperationSnapshot(latest))
+		if recovery.State != engine.RecoveryStateClean && recovery.State != engine.RecoveryStateRecovered {
+			return engine.ModelSnapshot{}, engine.NewServiceError(
+				engine.CodeFailedPrecondition,
+				"session recovery must be completed before changing provider/model",
+				false,
+				nil,
+			)
+		}
+	}
 
 	previous := s.runtime.Config
 	next := previous
@@ -538,7 +553,7 @@ func (s *engineService) SelectModel(
 			err,
 		)
 	}
-	if s.runtime.HasActiveSession && s.runtime.SessionID != "" {
+	if s.runtime.SessionID != "" {
 		sessionModel := provider + "/" + modelID
 		if err := s.runtime.Sessions.SetModel(s.runtime.SessionID, sessionModel); err != nil {
 			rollbackErr := config.Save(s.runtime.ConfigPath, previous)
