@@ -264,18 +264,23 @@ func (e *Engine) RecoverSessionDetails(
 		ctx = session.WithID(ctx, conversationID)
 	}
 	_, snapshot, uncertainTools, err := e.recoverSession(ctx, conversationID, legacyHistory)
+	return recoveryDetailsFromSnapshot(snapshot), uncertainTools, err
+}
+
+func recoveryDetailsFromSnapshot(snapshot harness.Snapshot) RecoveryDetails {
 	details := RecoveryDetails{SnapshotAvailable: snapshot.Cursor > 0}
-	if details.SnapshotAvailable {
-		details.JournalCursor = snapshot.Cursor
-		details.SessionState = snapshot.State.String()
-		details.RunID = safeRecoveryIdentifier(snapshot.RunID)
-		details.PendingInputCount = len(snapshot.Pending)
-		if snapshot.Suspension != nil {
-			details.SuspensionID = safeRecoveryIdentifier(snapshot.Suspension.ID)
-			details.SuspensionKind = safeRecoveryIdentifier(snapshot.Suspension.Kind)
-		}
+	if !details.SnapshotAvailable {
+		return details
 	}
-	return details, uncertainTools, err
+	details.JournalCursor = snapshot.Cursor
+	details.SessionState = snapshot.State.String()
+	details.RunID = safeRecoveryIdentifier(snapshot.RunID)
+	details.PendingInputCount = len(snapshot.Pending)
+	if snapshot.Suspension != nil {
+		details.SuspensionID = safeRecoveryIdentifier(snapshot.Suspension.ID)
+		details.SuspensionKind = safeRecoveryIdentifier(snapshot.Suspension.Kind)
+	}
+	return details
 }
 
 func safeRecoveryIdentifier(value string) string {
