@@ -366,7 +366,6 @@ func checkpointTitle(transcript Transcript) string {
 	return ""
 }
 
-
 // CheckpointRestoreState describes the most recent conversation fork for a
 // logical session and whether the user has explicitly reviewed workspace state.
 type CheckpointRestoreState struct {
