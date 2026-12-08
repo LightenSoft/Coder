@@ -13,12 +13,12 @@ import (
 
 type dispatcherStub struct {
 	engine.EngineService
-	listFn      func(context.Context) ([]engine.Session, error)
-	submitFn    func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
-	respondFn   func(context.Context, engine.ApprovalResponse) error
-	subscribeFn func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
-	createFn    func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
-	healthFn    func(context.Context) (engine.HealthSnapshot, error)
+	listFn          func(context.Context) ([]engine.Session, error)
+	submitFn        func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
+	respondFn       func(context.Context, engine.ApprovalResponse) error
+	subscribeFn     func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
+	createFn        func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
+	healthFn         func(context.Context) (engine.HealthSnapshot, error)
 	modelSnapshotFn func(context.Context) (engine.ModelSnapshot, error)
 	selectModelFn   func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
 }
@@ -108,8 +108,8 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		Model:    "qwen-local",
 		BaseURL:  "http://localhost:1234/v1",
 		Providers: []engine.ProviderModelOption{{
-			Provider: "openai_compatible",
-			Status: engine.ProviderModelStatusUnsupported,
+			Provider:           "openai_compatible",
+			Status:             engine.ProviderModelStatusUnsupported,
 			DiscoverySupported: false,
 		}},
 	}
