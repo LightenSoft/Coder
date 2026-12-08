@@ -13,19 +13,19 @@ import (
 
 type dispatcherStub struct {
 	engine.EngineService
-	listFn                 func(context.Context) ([]engine.Session, error)
-	checkpointsFn          func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
-	restoreCheckpointFn    func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
-	ackCheckpointReviewFn  func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
-	submitFn               func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
-	respondFn              func(context.Context, engine.ApprovalResponse) error
-	subscribeFn            func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
-	createFn               func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
-	healthFn               func(context.Context) (engine.HealthSnapshot, error)
-	modelSnapshotFn        func(context.Context) (engine.ModelSnapshot, error)
-	selectModelFn          func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
-	usageReportFn          func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
-	usageExportFn          func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
+	listFn                func(context.Context) ([]engine.Session, error)
+	checkpointsFn         func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
+	restoreCheckpointFn   func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
+	ackCheckpointReviewFn func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
+	submitFn              func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
+	respondFn             func(context.Context, engine.ApprovalResponse) error
+	subscribeFn           func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
+	createFn              func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
+	healthFn              func(context.Context) (engine.HealthSnapshot, error)
+	modelSnapshotFn       func(context.Context) (engine.ModelSnapshot, error)
+	selectModelFn         func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
+	usageReportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
+	usageExportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
