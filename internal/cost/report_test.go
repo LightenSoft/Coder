@@ -169,18 +169,17 @@ func TestCacheInputEconomicsCanReportNegativeSavings(t *testing.T) {
 	}
 }
 
-
 func TestExportCSVNeutralizesSpreadsheetFormulaMetadata(t *testing.T) {
 	repository := memoryUsageRepository{records: []usage.Record{{
-		Provider: "=HYPERLINK(\"https://example.invalid\")",
-		Model:    "+SUM(1,1)",
-		SessionID: "@danger",
-		TaskID:    "  =1+1",
-		RunID:     "-1+1",
-		PricingStatus: usage.PricingPriced,
+		Provider:       "=HYPERLINK(\"https://example.invalid\")",
+		Model:          "+SUM(1,1)",
+		SessionID:      "@danger",
+		TaskID:         "  =1+1",
+		RunID:          "-1+1",
+		PricingStatus:  usage.PricingPriced,
 		PricingVersion: "=pricing",
-		ErrorType: "@error",
-		CreatedAt: time.Now().UTC(),
+		ErrorType:      "@error",
+		CreatedAt:      time.Now().UTC(),
 	}}}
 	var output bytes.Buffer
 	if err := NewService(repository).ExportCSV(context.Background(), usage.Filter{}, &output); err != nil {
