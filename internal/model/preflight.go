@@ -85,7 +85,7 @@ func Preflight(ctx context.Context, cfg config.ModelConfig) error {
 		}
 	}
 	for _, id := range ids {
-		if strings.EqualFold(strings.TrimSpace(id), modelID) {
+		if strings.TrimSpace(id) == modelID {
 			return nil
 		}
 	}
