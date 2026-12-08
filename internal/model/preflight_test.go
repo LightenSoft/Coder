@@ -69,7 +69,6 @@ func TestPreflightSkipsOtherProviders(t *testing.T) {
 	}
 }
 
-
 func TestPreflightClassifiesRejectedCredentialsWithoutLeakingThem(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "authorization failed: sensitive-token", http.StatusForbidden)
