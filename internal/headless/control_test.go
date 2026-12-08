@@ -30,7 +30,6 @@ func TestControlCapabilitiesIncludeProviderModelMethods(t *testing.T) {
 	}
 }
 
-
 func TestControlCapabilitiesIncludeUsageReportingMethods(t *testing.T) {
 	available := make(map[string]struct{}, len(controlCapabilities))
 	for _, capability := range controlCapabilities {
