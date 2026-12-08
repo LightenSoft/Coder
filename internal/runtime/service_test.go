@@ -151,6 +151,7 @@ func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 
 func TestSubmitOperationPersistsPromptAndSessionTitleBeforeReturning(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, true, nil)
+	service.setRecovery(runtime.SessionID, engine.SessionRecovery{State: engine.RecoveryStateClean})
 	request := engine.SubmitOperationRequest{
 		SessionID:      runtime.SessionID,
 		IdempotencyKey: "persist-session-title",
