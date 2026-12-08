@@ -440,6 +440,20 @@ func TestAppendSessionTitleIsIdempotentAndDoesNotAlterTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	journal, err := os.ReadFile(filepath.Join(store.dir, id+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	journalText := string(journal)
+	if got := strings.Count(journalText, `"type":"session_title"`); got != 2 {
+		t.Fatalf("session_title records = %d, want 2 after idempotent retry", got)
+	}
+	for _, operationID := range []string{"op-first", "op-second"} {
+		if !strings.Contains(journalText, `"operation_id":"`+operationID+`"`) {
+			t.Fatalf("session title journal is missing operation ID %q: %s", operationID, journalText)
+		}
+	}
+
 	transcript, err := store.LoadTranscript(id)
 	if err != nil {
 		t.Fatal(err)

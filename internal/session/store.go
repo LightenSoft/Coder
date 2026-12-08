@@ -24,6 +24,7 @@ const CurrentTranscriptVersion = 1
 type Record struct {
 	Type                   string             `json:"type"`
 	SessionID              string             `json:"session_id"`
+	OperationID            string             `json:"operation_id,omitempty"`
 	CreatedAt              time.Time          `json:"created_at"`
 	Workspace              string             `json:"workspace,omitempty"`
 	Model                  string             `json:"model,omitempty"`
@@ -547,7 +548,7 @@ func (s *Store) List() ([]Summary, error) {
 				if summary.ID != "" {
 					summary.Title = record.CheckpointTitle
 				}
-			case "user":
+			case "session_title", "user":
 				if summary.ID != "" && summary.Title == "" {
 					summary.Title = sessionTitle(record.Content)
 				}
