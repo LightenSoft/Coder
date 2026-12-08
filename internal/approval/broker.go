@@ -374,6 +374,23 @@ func (b *Broker) PendingRequests(operationID string) []Request {
 	return requests
 }
 
+// PendingTotal reports the number of unresolved approval requests across all
+// operations in the broker.
+func (b *Broker) PendingTotal() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	count := 0
+	for _, record := range b.records {
+		if record.request.State == RequestStatePending {
+			count++
+		}
+	}
+	return count
+}
+
 // PendingCount reports how many approvals still block the specified operation.
 func (b *Broker) PendingCount(operationID string) int {
 	if b == nil {
