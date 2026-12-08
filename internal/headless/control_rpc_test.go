@@ -13,12 +13,14 @@ import (
 
 type dispatcherStub struct {
 	engine.EngineService
-	listFn      func(context.Context) ([]engine.Session, error)
-	submitFn    func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
-	respondFn   func(context.Context, engine.ApprovalResponse) error
-	subscribeFn func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
-	createFn    func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
-	healthFn    func(context.Context) (engine.HealthSnapshot, error)
+	listFn          func(context.Context) ([]engine.Session, error)
+	submitFn        func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
+	respondFn       func(context.Context, engine.ApprovalResponse) error
+	subscribeFn     func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
+	createFn        func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
+	healthFn        func(context.Context) (engine.HealthSnapshot, error)
+	modelSnapshotFn func(context.Context) (engine.ModelSnapshot, error)
+	selectModelFn   func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
@@ -52,6 +54,19 @@ func (s *dispatcherStub) RespondToApproval(ctx context.Context, r engine.Approva
 	}
 	return nil
 }
+func (s *dispatcherStub) GetModelSnapshot(ctx context.Context) (engine.ModelSnapshot, error) {
+	if s.modelSnapshotFn != nil {
+		return s.modelSnapshotFn(ctx)
+	}
+	return engine.ModelSnapshot{}, nil
+}
+func (s *dispatcherStub) SelectModel(ctx context.Context, r engine.SelectModelRequest) (engine.ModelSnapshot, error) {
+	if s.selectModelFn != nil {
+		return s.selectModelFn(ctx, r)
+	}
+	return engine.ModelSnapshot{}, nil
+}
+
 func (s *dispatcherStub) SubscribeOperationEvents(ctx context.Context, r engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error) {
 	if s.subscribeFn != nil {
 		return s.subscribeFn(ctx, r)
@@ -87,7 +102,25 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	}
 	var submitted engine.SubmitOperationRequest
 	var approval engine.ApprovalResponse
+	var selectedModel engine.SelectModelRequest
+	modelSnapshot := engine.ModelSnapshot{
+		Provider: "lm_studio",
+		Model:    "qwen-local",
+		BaseURL:  "http://localhost:1234/v1",
+		Providers: []engine.ProviderModelOption{{
+			Provider:           "openai_compatible",
+			Status:             engine.ProviderModelStatusUnsupported,
+			DiscoverySupported: false,
+		}},
+	}
 	stub := &dispatcherStub{
+		modelSnapshotFn: func(context.Context) (engine.ModelSnapshot, error) {
+			return modelSnapshot, nil
+		},
+		selectModelFn: func(_ context.Context, request engine.SelectModelRequest) (engine.ModelSnapshot, error) {
+			selectedModel = request
+			return modelSnapshot, nil
+		},
 		listFn: func(context.Context) ([]engine.Session, error) {
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
 		},
@@ -114,6 +147,8 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"sessions.create", "{\"model\":\"provider/model\"}"},
 		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\"}"},
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
+		{"models.get", "{}"},
+		{"models.select", "{\"provider\":\"lm_studio\",\"base_url\":\"http://localhost:1234/v1\",\"model\":\"qwen-local\"}"},
 	} {
 		result, failure := d.dispatch(dispatcherRequest(tc.method, tc.params))
 		if failure != nil {
@@ -146,10 +181,17 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	if approval.ApprovalID != "approval-1" || approval.OperationID != operationID || approval.Decision != engine.ApprovalDecisionApprove {
 		t.Fatalf("approval request = %#v", approval)
 	}
+	if selectedModel.Provider != "lm_studio" || selectedModel.BaseURL != "http://localhost:1234/v1" || selectedModel.Model != "qwen-local" {
+		t.Fatalf("model selection request = %#v", selectedModel)
+	}
 
 	_, failure := d.dispatch(dispatcherRequest("sessions.create", "{\"model\":\"m\",\"unexpected\":true}"))
 	if failure == nil || failure.code != "invalid_argument" {
 		t.Fatalf("unknown-field failure = %#v", failure)
+	}
+	_, failure = d.dispatch(dispatcherRequest("models.select", "{\"provider\":\"openai\",\"unexpected\":true}"))
+	if failure == nil || failure.code != "invalid_argument" {
+		t.Fatalf("unknown model-selection field failure = %#v", failure)
 	}
 	_, failure = d.dispatch(dispatcherRequest("future.method", "{}"))
 	if failure == nil || failure.code != "method_not_found" {

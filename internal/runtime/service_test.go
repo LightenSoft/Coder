@@ -6,14 +6,21 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	agentic "github.com/regularkevvv/agentic"
 
+	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/model"
 	"github.com/ubpat16/coder/internal/session"
 )
 
@@ -482,5 +489,297 @@ func seedInterruptedOperation(t *testing.T, store *session.Store, sessionID stri
 	}
 	if err := store.AppendOperationRecord(sessionID, data); err != nil {
 		t.Fatalf("AppendOperationRecord() error = %v", err)
+	}
+}
+
+func TestSelectModelRejectsInvalidProviderAndEndpoint(t *testing.T) {
+	service, _, _ := newEngineServiceFixture(t, false, nil)
+
+	_, err := service.SelectModel(context.Background(), engine.SelectModelRequest{
+		Provider: "unknown-provider",
+		Model:    "model",
+	})
+	if !engine.IsCode(err, engine.CodeInvalidArgument) {
+		t.Fatalf("unsupported provider error = %v, want invalid_argument", err)
+	}
+
+	for _, endpoint := range []string{
+		"",
+		"file:///tmp/model",
+		"http://user:password@example.test/v1",
+		"https://example.test/v1?token=secret",
+		"https://example.test/v1#fragment",
+	} {
+		_, err := service.SelectModel(context.Background(), engine.SelectModelRequest{
+			Provider: "openai_compatible",
+			BaseURL:  endpoint,
+			Model:    "model",
+		})
+		if !engine.IsCode(err, engine.CodeInvalidArgument) {
+			t.Errorf("endpoint %q error = %v, want invalid_argument", endpoint, err)
+		}
+	}
+}
+
+func TestSelectModelRejectsWhileOperationIsUnresolved(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	operation, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "model-switch-conflict",
+		Prompt:         "hold the operation",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+
+	_, err = service.SelectModel(context.Background(), engine.SelectModelRequest{
+		Provider: "openai_compatible",
+		BaseURL:  "http://127.0.0.1:8000/v1",
+		Model:    "new-model",
+	})
+	if !engine.IsCode(err, engine.CodeConflict) {
+		t.Fatalf("SelectModel() with active operation error = %v, want conflict", err)
+	}
+	if got := runtime.Operations.ActiveOperationCount(); got != 1 {
+		t.Fatalf("active operation count = %d, want 1", got)
+	}
+	_, _ = service.CancelOperation(context.Background(), engine.CancelOperationRequest{OperationID: operation.ID})
+}
+
+func TestSelectModelRejectsWhileApprovalIsPending(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	runtime.Approval = approval.NewBroker()
+	requests := runtime.Approval.Requests()
+	result := make(chan error, 1)
+	ctx := approval.WithOperationScope(context.Background(), "operation-awaiting-approval", runtime.SessionID)
+	go func() {
+		_, err := runtime.Approval.Ask(ctx, agentic.ToolUse{Name: "run_command"})
+		result <- err
+	}()
+
+	var request approval.Request
+	select {
+	case request = <-requests:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pending approval")
+	}
+	_, err := service.SelectModel(context.Background(), engine.SelectModelRequest{
+		Provider: "openai_compatible",
+		BaseURL:  "http://127.0.0.1:8000/v1",
+		Model:    "new-model",
+	})
+	if !engine.IsCode(err, engine.CodeConflict) {
+		t.Fatalf("SelectModel() with pending approval error = %v, want conflict", err)
+	}
+	if err := runtime.Approval.Resolve(request, true); err != nil {
+		t.Fatalf("resolve approval: %v", err)
+	}
+	select {
+	case askErr := <-result:
+		if askErr != nil {
+			t.Fatalf("Ask() error = %v", askErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for approval request to settle")
+	}
+}
+
+func TestSelectModelRequiresSessionRecoveryBeforeSwitching(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, true, nil)
+	service.setRecovery(runtime.SessionID, engine.SessionRecovery{
+		State: engine.RecoveryStateNeedsAttention,
+	})
+	_, err := service.SelectModel(context.Background(), engine.SelectModelRequest{
+		Provider: "openai_compatible",
+		BaseURL:  "http://127.0.0.1:8000/v1",
+		Model:    "new-model",
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("SelectModel() during recovery error = %v, want failed_precondition", err)
+	}
+}
+
+func TestSelectModelPersistsConfigAndSessionMetadataWithoutExposingCredential(t *testing.T) {
+	root := t.TempDir()
+	workspaceRoot := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(workspaceRoot, 0o700); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	const secret = "model-selection-test-secret"
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("CODER_MODEL_SELECTION_KEY", secret)
+
+	cfg := config.Default()
+	cfg.Model.Provider = "openai_compatible"
+	cfg.Model.BaseURL = "http://127.0.0.1:1/v1"
+	cfg.Model.Model = "initial-model"
+	cfg.Model.APIKeyEnv = "CODER_MODEL_SELECTION_KEY"
+	cfg.Sessions.Directory = filepath.Join(root, "sessions")
+	configPath := filepath.Join(root, "config.toml")
+	if err := config.Save(configPath, cfg); err != nil {
+		t.Fatalf("save initial config: %v", err)
+	}
+
+	runtime, err := New(context.Background(), Options{
+		Config:        cfg,
+		ConfigPath:    configPath,
+		WorkspaceRoot: workspaceRoot,
+		Version:       "test",
+	})
+	if err != nil {
+		t.Fatalf("New() runtime error = %v", err)
+	}
+	defer runtime.Close(nil)
+
+	snapshot, err := runtime.Service.SelectModel(context.Background(), engine.SelectModelRequest{
+		Provider: "openai_compatible",
+		BaseURL:  cfg.Model.BaseURL,
+		Model:    "selected-model",
+	})
+	if err != nil {
+		t.Fatalf("SelectModel() error = %v", err)
+	}
+	if snapshot.Provider != "openai_compatible" || snapshot.Model != "selected-model" || !snapshot.CredentialPresent {
+		t.Fatalf("model snapshot = %#v", snapshot)
+	}
+	if runtime.Config.Model.Model != "selected-model" || runtime.Engine == nil {
+		t.Fatalf("runtime model was not switched: config=%#v engine=%p", runtime.Config.Model, runtime.Engine)
+	}
+
+	persisted, err := config.Load(configPath)
+	if err != nil {
+		t.Fatalf("load persisted config: %v", err)
+	}
+	if persisted.Model.Model != "selected-model" || persisted.Model.Provider != "openai_compatible" {
+		t.Fatalf("persisted model config = %#v", persisted.Model)
+	}
+	if persisted.Model.APIKey != "" || persisted.Model.APIKeyEnv != "CODER_MODEL_SELECTION_KEY" {
+		t.Fatalf("persisted config should contain only the credential reference: %#v", persisted.Model)
+	}
+	summaries, err := runtime.Sessions.List()
+	if err != nil {
+		t.Fatalf("list session summaries: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Model != "openai_compatible/selected-model" {
+		t.Fatalf("session model metadata = %#v", summaries)
+	}
+
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), secret) {
+		t.Fatalf("model snapshot leaked environment credential: %s", encoded)
+	}
+}
+
+func TestSelectModelReturnsTypedUnavailableProviderError(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	previous := runtime.Config.Model
+	_, err := service.SelectModel(context.Background(), engine.SelectModelRequest{
+		Provider: "lm_studio",
+		BaseURL:  "http://127.0.0.1:1/v1",
+		Model:    "missing-model",
+	})
+	if !engine.IsCode(err, engine.CodeUnavailable) {
+		t.Fatalf("unavailable provider error = %v, want unavailable", err)
+	}
+	if runtime.Config.Model != previous {
+		t.Fatalf("runtime model changed after failed preflight: got %#v, want %#v", runtime.Config.Model, previous)
+	}
+}
+
+func TestMapModelPreflightErrorUsesStableServiceCodes(t *testing.T) {
+	for _, test := range []struct {
+		kind string
+		want engine.ErrorCode
+	}{
+		{kind: "invalid_model", want: engine.CodeInvalidArgument},
+		{kind: "credentials_required", want: engine.CodeFailedPrecondition},
+		{kind: "credentials_invalid", want: engine.CodeFailedPrecondition},
+		{kind: "model_not_found", want: engine.CodeNotFound},
+		{kind: "unavailable", want: engine.CodeUnavailable},
+		{kind: "unexpected", want: engine.CodeFailedPrecondition},
+	} {
+		t.Run(test.kind, func(t *testing.T) {
+			err := mapModelPreflightError(&model.PreflightError{
+				Kind:    test.kind,
+				Message: "safe summary",
+			})
+			if !engine.IsCode(err, test.want) {
+				t.Fatalf("mapped error = %v, want code %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestSelectModelDoesNotCarryCredentialsToAnotherProviderEndpoint(t *testing.T) {
+	root := t.TempDir()
+	workspaceRoot := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(workspaceRoot, 0o700); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	const previousSecret = "old-provider-secret"
+	const nextSecret = "new-openai-secret"
+	t.Setenv("CODER_OLD_PROVIDER_KEY", previousSecret)
+	t.Setenv("OPENAI_API_KEY", nextSecret)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if got := r.Header.Get("Authorization"); got != "Bearer "+nextSecret {
+			t.Errorf("new provider authorization = %q, want only the new provider credential", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-next"}]}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Model.Provider = "openai_compatible"
+	cfg.Model.BaseURL = "http://127.0.0.1:1/v1"
+	cfg.Model.Model = "old-model"
+	cfg.Model.APIKeyEnv = "CODER_OLD_PROVIDER_KEY"
+	cfg.Sessions.Directory = filepath.Join(root, "sessions")
+	configPath := filepath.Join(root, "config.toml")
+	if err := config.Save(configPath, cfg); err != nil {
+		t.Fatalf("save initial config: %v", err)
+	}
+
+	runtime, err := New(context.Background(), Options{
+		Config:        cfg,
+		ConfigPath:    configPath,
+		WorkspaceRoot: workspaceRoot,
+		Version:       "test",
+	})
+	if err != nil {
+		t.Fatalf("New() runtime error = %v", err)
+	}
+	defer runtime.Close(nil)
+
+	snapshot, err := runtime.Service.SelectModel(context.Background(), engine.SelectModelRequest{
+		Provider: "openai",
+		BaseURL:  server.URL + "/v1",
+		Model:    "gpt-next",
+	})
+	if err != nil {
+		t.Fatalf("SelectModel() error = %v", err)
+	}
+	if snapshot.Provider != "openai" || snapshot.Model != "gpt-next" {
+		t.Fatalf("selected model snapshot = %#v", snapshot)
+	}
+	if requests.Load() < 2 {
+		t.Fatalf("new provider received %d discovery/preflight requests, want preflight and snapshot discovery", requests.Load())
+	}
+
+	persisted, err := config.Load(configPath)
+	if err != nil {
+		t.Fatalf("load persisted config: %v", err)
+	}
+	if persisted.Model.APIKey == previousSecret || persisted.Model.APIKeyEnv == "CODER_OLD_PROVIDER_KEY" {
+		t.Fatalf("previous provider credential was persisted for the new endpoint: %#v", persisted.Model)
+	}
+	if runtime.Config.Model.APIKey == previousSecret || runtime.Config.Model.APIKeyEnv == "CODER_OLD_PROVIDER_KEY" {
+		t.Fatalf("previous provider credential remained in runtime config: %#v", runtime.Config.Model)
 	}
 }

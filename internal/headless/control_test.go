@@ -17,3 +17,15 @@ func TestRequireEmptyParams(t *testing.T) {
 		}
 	}
 }
+
+func TestControlCapabilitiesIncludeProviderModelMethods(t *testing.T) {
+	available := make(map[string]struct{}, len(controlCapabilities))
+	for _, capability := range controlCapabilities {
+		available[capability] = struct{}{}
+	}
+	for _, capability := range []string{"models.get", "models.select"} {
+		if _, ok := available[capability]; !ok {
+			t.Errorf("control capabilities do not include %q", capability)
+		}
+	}
+}

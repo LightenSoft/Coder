@@ -132,6 +132,23 @@ func (s *Store) ActiveSession() (Summary, bool, error) {
 	return current, found, nil
 }
 
+// SetModel appends the model currently used by this session. The original
+// session record remains immutable; List applies the latest model update when
+// constructing the session summary.
+func (s *Store) SetModel(id, model string) error {
+	if !validID(id) {
+		return fmt.Errorf("invalid session id")
+	}
+	model = strings.TrimSpace(model)
+	if model == "" || len(model) > 512 || strings.IndexFunc(model, unicode.IsControl) >= 0 {
+		return fmt.Errorf("model must be a non-empty value no longer than 512 bytes")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, id+".jsonl")); err != nil {
+		return fmt.Errorf("find session %q: %w", id, err)
+	}
+	return s.Append(id, Record{Type: "session_model", Model: model})
+}
+
 // MarkActive makes id the current workspace session and retires any previous
 // active session. It is used when the user explicitly resumes an older session.
 func (s *Store) MarkActive(id string) error {
@@ -442,6 +459,10 @@ func (s *Store) List() ([]Summary, error) {
 					// Before lifecycle tracking existed, the latest session was
 					// implicitly the current one. Keep that behavior on upgrade.
 					summary = Summary{ID: id, CreatedAt: record.CreatedAt, Workspace: record.Workspace, Model: record.Model, Active: true, activeAt: record.CreatedAt}
+				}
+			case "session_model":
+				if summary.ID != "" && strings.TrimSpace(record.Model) != "" {
+					summary.Model = record.Model
 				}
 			case "conversation_reset":
 				// The session title follows the visible conversation generation,

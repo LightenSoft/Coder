@@ -457,3 +457,64 @@ func TestResolveRejectsLegacyRequestWithoutReplyChannel(t *testing.T) {
 		t.Fatal("Resolve() without request ID or reply channel succeeded")
 	}
 }
+
+func TestPendingTotalTracksApprovalsAcrossOperations(t *testing.T) {
+	broker := NewBroker()
+	requests := broker.Requests()
+	type askResult struct {
+		err error
+	}
+	results := make(chan askResult, 2)
+
+	for _, operationID := range []string{"operation-one", "operation-two"} {
+		ctx := WithOperationScope(context.Background(), operationID, "0123456789abcdef01234567")
+		go func(ctx context.Context) {
+			_, err := broker.Ask(ctx, agentic.ToolUse{Name: "run_command"})
+			results <- askResult{err: err}
+		}(ctx)
+	}
+
+	pending := make([]Request, 0, 2)
+	for range 2 {
+		select {
+		case request := <-requests:
+			pending = append(pending, request)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for pending approvals")
+		}
+	}
+	if got := broker.PendingTotal(); got != 2 {
+		t.Fatalf("PendingTotal() = %d, want 2", got)
+	}
+
+	if err := broker.ResolveByID(context.Background(), pending[0].ID, pending[0].OperationID, true); err != nil {
+		t.Fatalf("resolve first approval: %v", err)
+	}
+	if got := broker.PendingTotal(); got != 1 {
+		t.Fatalf("PendingTotal() after one decision = %d, want 1", got)
+	}
+	if err := broker.ResolveByID(context.Background(), pending[1].ID, pending[1].OperationID, false); err != nil {
+		t.Fatalf("resolve second approval: %v", err)
+	}
+	if got := broker.PendingTotal(); got != 0 {
+		t.Fatalf("PendingTotal() after all decisions = %d, want 0", got)
+	}
+
+	for range 2 {
+		select {
+		case result := <-results:
+			if result.err != nil {
+				t.Fatalf("Ask() error = %v", result.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for approval requests to settle")
+		}
+	}
+}
+
+func TestPendingTotalNilBroker(t *testing.T) {
+	var broker *Broker
+	if got := broker.PendingTotal(); got != 0 {
+		t.Fatalf("nil broker PendingTotal() = %d, want 0", got)
+	}
+}

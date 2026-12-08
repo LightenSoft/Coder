@@ -503,3 +503,64 @@ func TestStoreOperationJournalRejectsCorruptSessionRecord(t *testing.T) {
 		t.Fatal("LoadOperationRecords() must fail closed on a corrupt session journal")
 	}
 }
+
+func TestSetModelUpdatesSessionSummaryWithoutRewritingSessionRecord(t *testing.T) {
+	root := t.TempDir()
+	store, err := NewStore(root, "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.New("lm_studio/qwen-old")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.SetModel(id, "openai/gpt-new"); err != nil {
+		t.Fatalf("SetModel() error = %v", err)
+	}
+	summaries, err := store.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Model != "openai/gpt-new" {
+		t.Fatalf("session summary = %#v, want updated model", summaries)
+	}
+
+	// Model changes are append-only session metadata, not a rewrite of the
+	// original session creation record.
+	transcriptPath := filepath.Join(store.dir, id+".jsonl")
+	raw, err := os.ReadFile(transcriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"model":"lm_studio/qwen-old"`) ||
+		!strings.Contains(string(raw), `"type":"session_model"`) ||
+		!strings.Contains(string(raw), `"model":"openai/gpt-new"`) {
+		t.Fatalf("session records did not preserve both model revisions: %s", raw)
+	}
+}
+
+func TestSetModelRejectsInvalidInput(t *testing.T) {
+	store, err := NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.New("lm_studio/qwen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sessionID, model string
+	}{
+		{name: "invalid session ID", sessionID: "../escape", model: "openai/gpt"},
+		{name: "empty model", sessionID: id, model: "  "},
+		{name: "control character", sessionID: id, model: "openai/gpt\nsecret"},
+		{name: "oversized model", sessionID: id, model: strings.Repeat("m", 513)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := store.SetModel(tc.sessionID, tc.model); err == nil {
+				t.Fatal("SetModel() succeeded for invalid input")
+			}
+		})
+	}
+}

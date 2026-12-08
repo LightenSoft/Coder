@@ -437,6 +437,21 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		value, err := d.service.SetPlanStatus(ctx, params)
 		return engineDispatchResult(value, err)
 
+	case "models.get":
+		if !empty() {
+			return fail("invalid_argument", "models.get requires an empty object", false)
+		}
+		value, err := d.service.GetModelSnapshot(ctx)
+		return engineDispatchResult(value, err)
+
+	case "models.select":
+		var params engine.SelectModelRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "models.select parameters are invalid", false)
+		}
+		value, err := d.service.SelectModel(ctx, params)
+		return engineDispatchResult(value, err)
+
 	case "operations.events.subscribe":
 		var params struct {
 			OperationID   string  `json:"operation_id"`

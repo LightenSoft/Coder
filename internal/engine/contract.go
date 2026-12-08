@@ -110,6 +110,14 @@ type EngineService interface {
 	// returns CodeConflict.
 	RespondToApproval(ctx context.Context, request ApprovalResponse) error
 
+	// GetModelSnapshot returns the configured provider/model and safe availability
+	// information for supported provider discovery endpoints.
+	GetModelSnapshot(ctx context.Context) (ModelSnapshot, error)
+
+	// SelectModel validates and activates a provider/model choice. Implementations
+	// reject changes while an operation or approval is unresolved.
+	SelectModel(ctx context.Context, request SelectModelRequest) (ModelSnapshot, error)
+
 	// Close stops accepting requests, cancels active operations, waits for
 	// owned work to settle subject to ctx, and releases process resources.
 	// It is safe to call more than once.
