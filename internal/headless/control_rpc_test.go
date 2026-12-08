@@ -18,7 +18,7 @@ type dispatcherStub struct {
 	respondFn       func(context.Context, engine.ApprovalResponse) error
 	subscribeFn     func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
 	createFn        func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
-	healthFn         func(context.Context) (engine.HealthSnapshot, error)
+	healthFn        func(context.Context) (engine.HealthSnapshot, error)
 	modelSnapshotFn func(context.Context) (engine.ModelSnapshot, error)
 	selectModelFn   func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
 }
