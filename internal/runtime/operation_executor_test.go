@@ -28,9 +28,9 @@ type fakeAgentRuntime struct {
 	recoverHistory        []agentic.Message
 	closedConversationID  string
 	beforeRun             func()
-	snapshotHistory      []byte
-	snapshotDetails      coderagent.RecoveryDetails
-	snapshotErr          error
+	snapshotHistory       []byte
+	snapshotDetails       coderagent.RecoveryDetails
+	snapshotErr           error
 }
 
 func (f *fakeAgentRuntime) RunStream(_ context.Context, conversationID, _ string, history []agentic.Message) (*agentic.StreamResult, []string, error) {
@@ -71,7 +71,6 @@ func (f *fakeAgentRuntime) SnapshotSession(
 ) ([]byte, coderagent.RecoveryDetails, error) {
 	return append([]byte(nil), f.snapshotHistory...), f.snapshotDetails, f.snapshotErr
 }
-
 
 func makeAgentStream(events ...agentic.StreamEvent) *agentic.StreamResult {
 	ch := make(chan agentic.StreamEvent, len(events))
@@ -534,15 +533,15 @@ func TestAgentOperationExecutorPersistsConversationCheckpointAfterSuccess(t *tes
 	}
 	agent := &fakeAgentRuntime{
 		stream: makeAgentStream(agentic.StreamEvent{
-			Type: agentic.StreamEventTextDelta,
+			Type:  agentic.StreamEventTextDelta,
 			Delta: "Completed response",
 		}),
 		snapshotHistory: []byte(`{"messages":[{"role":"user","content":"first"}]}`),
 		snapshotDetails: coderagent.RecoveryDetails{
 			SnapshotAvailable: true,
-			JournalCursor: 77,
-			MessageCount: 2,
-			SessionState: "idle",
+			JournalCursor:     77,
+			MessageCount:      2,
+			SessionState:      "idle",
 		},
 	}
 	executor := agentOperationExecutor{agent: agent, sessions: store}
