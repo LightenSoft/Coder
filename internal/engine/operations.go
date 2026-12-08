@@ -1199,6 +1199,7 @@ func cloneOperationEventSnapshot(snapshot *OperationEventSnapshot) *OperationEve
 		reconciliation := *snapshot.Reconciliation
 		reconciliation.UncertainToolNames = append([]string(nil), reconciliation.UncertainToolNames...)
 		reconciliation.Warnings = append([]string(nil), reconciliation.Warnings...)
+		reconciliation.Frontier = cloneRecoveryFrontier(snapshot.Reconciliation.Frontier)
 		clone.Reconciliation = &reconciliation
 	}
 	return &clone
@@ -1218,6 +1219,7 @@ func cloneOperation(operation Operation) Operation {
 		reconciliation := *operation.Reconciliation
 		reconciliation.UncertainToolNames = append([]string(nil), reconciliation.UncertainToolNames...)
 		reconciliation.Warnings = append([]string(nil), reconciliation.Warnings...)
+		reconciliation.Frontier = cloneRecoveryFrontier(operation.Reconciliation.Frontier)
 		operation.Reconciliation = &reconciliation
 	}
 	return operation
