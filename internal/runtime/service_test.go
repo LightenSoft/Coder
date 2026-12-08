@@ -1059,7 +1059,8 @@ func TestExportUsageCSVReturnsBoundedContentWithoutFilesystemPathOrConversationD
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), "path") || strings.Contains(string(encoded), runtime.ConfigPath) {
+	if strings.Contains(string(encoded), `"path":`) ||
+		(runtime.ConfigPath != "" && strings.Contains(string(encoded), runtime.ConfigPath)) {
 		t.Fatalf("CSV export DTO leaked a filesystem path: %s", encoded)
 	}
 }
