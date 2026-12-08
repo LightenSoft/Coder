@@ -14,6 +14,9 @@ import (
 type dispatcherStub struct {
 	engine.EngineService
 	listFn          func(context.Context) ([]engine.Session, error)
+	checkpointsFn   func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
+	restoreCheckpointFn func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
+	ackCheckpointReviewFn func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
 	submitFn        func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
 	respondFn       func(context.Context, engine.ApprovalResponse) error
 	subscribeFn     func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
@@ -38,6 +41,19 @@ func (s *dispatcherStub) ListSessions(ctx context.Context) ([]engine.Session, er
 	}
 	return []engine.Session{}, nil
 }
+func (s *dispatcherStub) ListSessionCheckpoints(ctx context.Context, r engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error) {
+	if s.checkpointsFn != nil { return s.checkpointsFn(ctx, r) }
+	return engine.ListSessionCheckpointsResult{}, nil
+}
+func (s *dispatcherStub) RestoreSessionCheckpoint(ctx context.Context, r engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error) {
+	if s.restoreCheckpointFn != nil { return s.restoreCheckpointFn(ctx, r) }
+	return engine.RestoreSessionCheckpointResult{}, nil
+}
+func (s *dispatcherStub) AcknowledgeSessionCheckpointReview(ctx context.Context, r engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error) {
+	if s.ackCheckpointReviewFn != nil { return s.ackCheckpointReviewFn(ctx, r) }
+	return engine.SessionRecovery{}, nil
+}
+
 func (s *dispatcherStub) CreateSession(ctx context.Context, r engine.CreateSessionRequest) (engine.Session, error) {
 	if s.createFn != nil {
 		return s.createFn(ctx, r)
