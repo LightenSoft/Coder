@@ -602,3 +602,88 @@ func TestRestoreMarksAwaitingApprovalForReconciliationWithoutRestartingPrompt(t 
 		t.Fatalf("approval-waiting prompt restarted %d times after process recovery", got)
 	}
 }
+
+func TestResolveInterruptedOperationFromCheckpointReleasesSessionWithoutReplay(t *testing.T) {
+	request := SubmitOperationRequest{
+		SessionID: testSessionID,
+		IdempotencyKey: "checkpoint-restore-crashed",
+		Prompt: "operation with unknown external effects",
+	}
+	record := operationJournalRecord{
+		Version: operationJournalVersion,
+		IdempotencyKeyHash: hashIdempotencyKey(request.IdempotencyKey),
+		EventSequence: operationSequenceBlock,
+		RequestFingerprint: requestFingerprint(request),
+		Operation: Operation{
+			ID: "op_checkpoint_crashed",
+			SessionID: testSessionID,
+			Kind: OperationKindPrompt,
+			State: OperationStateNeedsReconciliation,
+			SubmittedAt: time.Now().Add(-time.Minute),
+			UpdatedAt: time.Now().Add(-time.Second),
+		},
+	}
+	raw, err := json.Marshal(record)
+	if err != nil { t.Fatal(err) }
+	journal := &memoryOperationJournal{records: []json.RawMessage{raw}}
+	var calls atomic.Int32
+	executor := OperationExecutorFunc(func(_ context.Context, _ Operation, _ string, _ func(Event)) (OperationResult, error) {
+		calls.Add(1)
+		return OperationResult{FinalMessage: "new explicit work"}, nil
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{})
+
+	before, err := manager.GetOperation(context.Background(), GetOperationRequest{OperationID: "op_checkpoint_crashed"})
+	if err != nil { t.Fatal(err) }
+	if before.State != OperationStateNeedsReconciliation {
+		t.Fatalf("initial state = %q, want needs_reconciliation", before.State)
+	}
+
+	resolved, err := manager.ResolveInterruptedOperationFromCheckpoint(context.Background(), before.ID)
+	if err != nil { t.Fatalf("ResolveInterruptedOperationFromCheckpoint() error = %v", err) }
+	if resolved.State != OperationStateInterrupted || resolved.Reconciliation == nil ||
+		resolved.Reconciliation.State != RecoveryStateRecovered {
+		t.Fatalf("checkpoint-resolved operation = %#v", resolved)
+	}
+	if !containsString(resolved.Reconciliation.Warnings, "A saved conversation checkpoint was selected.") {
+		t.Fatalf("checkpoint restore warning missing: %#v", resolved.Reconciliation.Warnings)
+	}
+	active, err := manager.HasActiveOperation(context.Background(), testSessionID)
+	if err != nil { t.Fatal(err) }
+	if active { t.Fatal("checkpoint resolution did not release the blocked session") }
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("checkpoint resolution replayed the interrupted operation %d times", got)
+	}
+
+	next, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID,
+		IdempotencyKey: "after-checkpoint-fork",
+		Prompt: "continue from the selected conversation checkpoint",
+	})
+	if err != nil { t.Fatalf("submit after checkpoint fork: %v", err) }
+	waitForOperationState(t, manager, next.ID, OperationStateSucceeded)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("executor calls = %d, want only the newly submitted operation", got)
+	}
+}
+
+func TestResolveInterruptedOperationFromCheckpointRejectsActiveOperation(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	executor := OperationExecutorFunc(func(ctx context.Context, _ Operation, _ string, _ func(Event)) (OperationResult, error) {
+		<-ctx.Done()
+		return OperationResult{}, ctx.Err()
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{})
+	active, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID,
+		IdempotencyKey: "still-running",
+		Prompt: "an active operation",
+	})
+	if err != nil { t.Fatal(err) }
+	if _, err := manager.ResolveInterruptedOperationFromCheckpoint(context.Background(), active.ID); err == nil {
+		t.Fatal("expected active operation to reject checkpoint resolution")
+	}
+	if _, err := manager.CancelOperation(context.Background(), CancelOperationRequest{OperationID: active.ID}); err != nil {
+		t.Fatal(err)
+	}
+}
