@@ -10,6 +10,7 @@ import (
 	agentic "github.com/regularkevvv/agentic"
 
 	activityevents "github.com/ubpat16/coder/internal/activity"
+	coderagent "github.com/ubpat16/coder/internal/agent"
 	"github.com/ubpat16/coder/internal/engine"
 	"github.com/ubpat16/coder/internal/session"
 )
@@ -19,6 +20,7 @@ import (
 type agentRuntime interface {
 	RunStream(context.Context, string, string, []agentic.Message) (*agentic.StreamResult, []string, error)
 	RecoverSession(context.Context, string, []agentic.Message) ([]agentic.Message, []string, error)
+	RecoverSessionDetails(context.Context, string, []agentic.Message) (coderagent.RecoveryDetails, []string, error)
 	CloseSession(context.Context, string) error
 }
 
@@ -65,6 +67,18 @@ func (h *agentRuntimeHolder) RecoverSession(
 		return nil, nil, errors.New("no active agent engine is configured")
 	}
 	return engine.RecoverSession(ctx, conversationID, history)
+}
+
+func (h *agentRuntimeHolder) RecoverSessionDetails(
+	ctx context.Context,
+	conversationID string,
+	history []agentic.Message,
+) (coderagent.RecoveryDetails, []string, error) {
+	engine := h.current()
+	if engine == nil {
+		return coderagent.RecoveryDetails{}, nil, errors.New("no active agent engine is configured")
+	}
+	return engine.RecoverSessionDetails(ctx, conversationID, history)
 }
 
 func (h *agentRuntimeHolder) CloseSession(ctx context.Context, conversationID string) error {
@@ -459,6 +473,24 @@ type agentOperationReconciler struct {
 	sessions *session.Store
 }
 
+const noSelectableCheckpointReason = "The durable session journal is append-only; restoring to an earlier named checkpoint is not supported."
+
+func recoveryFrontierFromAgentDetails(details coderagent.RecoveryDetails) *engine.RecoveryFrontier {
+	if !details.SnapshotAvailable {
+		return nil
+	}
+	return &engine.RecoveryFrontier{
+		JournalCursor:                details.JournalCursor,
+		SessionState:                 details.SessionState,
+		RunID:                        details.RunID,
+		PendingInputCount:            details.PendingInputCount,
+		SuspensionID:                 details.SuspensionID,
+		SuspensionKind:               details.SuspensionKind,
+		CheckpointSelectionSupported: false,
+		CheckpointSelectionReason:    noSelectableCheckpointReason,
+	}
+}
+
 func (x agentOperationReconciler) ReconcileOperation(
 	ctx context.Context,
 	operation engine.Operation,
@@ -471,7 +503,8 @@ func (x agentOperationReconciler) ReconcileOperation(
 			Warnings: []string{"The previous session checkpoint could not be loaded; inspect the session before continuing."},
 		}, nil
 	}
-	_, uncertainTools, err := x.agent.RecoverSession(ctx, conversationID, history)
+	details, uncertainTools, err := x.agent.RecoverSessionDetails(ctx, conversationID, history)
+	frontier := recoveryFrontierFromAgentDetails(details)
 	if err != nil {
 		if ctx.Err() != nil {
 			return engine.OperationReconciliation{}, ctx.Err()
@@ -479,6 +512,7 @@ func (x agentOperationReconciler) ReconcileOperation(
 		return engine.OperationReconciliation{
 			State:    engine.RecoveryStateNeedsAttention,
 			Warnings: []string{"The previous execution checkpoint could not be reconciled; inspect the session before continuing."},
+			Frontier: frontier,
 		}, nil
 	}
 	if len(uncertainTools) > 0 {
@@ -488,7 +522,8 @@ func (x agentOperationReconciler) ReconcileOperation(
 			Warnings: []string{
 				"Indeterminate tool outcomes were recorded as unknown; inspect their side effects before assuming success or failure: " + strings.Join(uncertainTools, ", "),
 			},
+			Frontier: frontier,
 		}, nil
 	}
-	return engine.OperationReconciliation{State: engine.RecoveryStateClean}, nil
+	return engine.OperationReconciliation{State: engine.RecoveryStateClean, Frontier: frontier}, nil
 }
