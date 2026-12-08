@@ -28,6 +28,9 @@ type fakeAgentRuntime struct {
 	recoverHistory        []agentic.Message
 	closedConversationID  string
 	beforeRun             func()
+	snapshotHistory      []byte
+	snapshotDetails      coderagent.RecoveryDetails
+	snapshotErr          error
 }
 
 func (f *fakeAgentRuntime) RunStream(_ context.Context, conversationID, _ string, history []agentic.Message) (*agentic.StreamResult, []string, error) {
@@ -60,6 +63,15 @@ func (f *fakeAgentRuntime) CloseSession(_ context.Context, conversationID string
 	f.closedConversationID = conversationID
 	return nil
 }
+
+func (f *fakeAgentRuntime) SnapshotSession(
+	_ context.Context,
+	_ string,
+	_ []agentic.Message,
+) ([]byte, coderagent.RecoveryDetails, error) {
+	return append([]byte(nil), f.snapshotHistory...), f.snapshotDetails, f.snapshotErr
+}
+
 
 func makeAgentStream(events ...agentic.StreamEvent) *agentic.StreamResult {
 	ch := make(chan agentic.StreamEvent, len(events))
@@ -508,5 +520,108 @@ func TestAgentOperationReconcilerReturnsSafeFrontierMetadata(t *testing.T) {
 	}
 	if result.Frontier.CheckpointSelectionReason == "" {
 		t.Fatal("frontier does not explain why checkpoint selection is unavailable")
+	}
+}
+
+func TestAgentOperationExecutorPersistsConversationCheckpointAfterSuccess(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &fakeAgentRuntime{
+		stream: makeAgentStream(agentic.StreamEvent{
+			Type: agentic.StreamEventTextDelta,
+			Delta: "Completed response",
+		}),
+		snapshotHistory: []byte(`{"messages":[{"role":"user","content":"first"}]}`),
+		snapshotDetails: coderagent.RecoveryDetails{
+			SnapshotAvailable: true,
+			JournalCursor: 77,
+			MessageCount: 2,
+			SessionState: "idle",
+		},
+	}
+	executor := agentOperationExecutor{agent: agent, sessions: store}
+	result, err := executor.ExecuteOperation(context.Background(), engine.Operation{
+		ID: "op_checkpoint_1", SessionID: sessionID,
+	}, "Inspect the project", func(engine.Event) {})
+	if err != nil {
+		t.Fatalf("ExecuteOperation() error = %v", err)
+	}
+	if result.FinalMessage != "Completed response" {
+		t.Fatalf("final message = %q", result.FinalMessage)
+	}
+
+	transcript, err := store.LoadTranscript(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcript.Records) != 2 ||
+		transcript.Records[0].Type != "user" ||
+		transcript.Records[0].Content != "Inspect the project" ||
+		transcript.Records[1].Type != "assistant" ||
+		transcript.Records[1].Content != "Completed response" {
+		t.Fatalf("persisted transcript = %#v", transcript.Records)
+	}
+
+	checkpoints, err := store.ListCheckpoints(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checkpoints) != 1 {
+		t.Fatalf("checkpoint count = %d, want 1", len(checkpoints))
+	}
+	if checkpoints[0].OperationID != "op_checkpoint_1" ||
+		checkpoints[0].JournalCursor != 77 ||
+		checkpoints[0].MessageCount != 2 ||
+		checkpoints[0].TranscriptMessages != 2 {
+		t.Fatalf("checkpoint summary = %#v", checkpoints[0])
+	}
+	loaded, err := store.LoadCheckpoint(sessionID, checkpoints[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(loaded.History) != string(agent.snapshotHistory) ||
+		loaded.Transcript.Records[1].Content != "Completed response" {
+		t.Fatalf("saved checkpoint snapshot = %#v", loaded)
+	}
+}
+
+func TestAgentOperationExecutorDoesNotCheckpointFailedTurns(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &fakeAgentRuntime{
+		stream: makeAgentStream(agentic.StreamEvent{
+			Type: agentic.StreamEventTextDelta, Delta: "partial",
+		}),
+		snapshotHistory: []byte(`{"messages":[]}`),
+		snapshotDetails: coderagent.RecoveryDetails{SnapshotAvailable: true, SessionState: "idle"},
+	}
+	// Stream snapshot failure prevents checkpoint creation even if the stream
+	// emitted partial assistant text.
+	agent.stream.SetSnapshot(agentic.ExecutionSnapshot{Status: agentic.ExecutionFailed})
+	executor := agentOperationExecutor{agent: agent, sessions: store}
+	_, err = executor.ExecuteOperation(context.Background(), engine.Operation{
+		ID: "op_checkpoint_failed", SessionID: sessionID,
+	}, "A request that fails", func(engine.Event) {})
+	if err == nil {
+		t.Fatal("expected failed stream to return an error")
+	}
+	checkpoints, err := store.ListCheckpoints(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checkpoints) != 0 {
+		t.Fatalf("failed turn created %d checkpoints", len(checkpoints))
 	}
 }
