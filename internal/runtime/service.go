@@ -414,8 +414,8 @@ func (s *engineService) RespondToApproval(ctx context.Context, request engine.Ap
 var errUsageCSVByteLimit = errors.New("usage CSV byte limit exceeded")
 
 const (
-	defaultUsageReportRange   = 30 * 24 * time.Hour
-	maxUsageReportRange       = 366 * 24 * time.Hour
+	defaultUsageReportRange  = 30 * 24 * time.Hour
+	maxUsageReportRange      = 366 * 24 * time.Hour
 	maxUsageReportRecords    = 10000
 	maxUsageAggregateEntries = 100
 	maxUsageDayEntries       = 367
