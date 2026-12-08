@@ -163,9 +163,10 @@ only returned capabilities as enabled.
 The dispatcher advertises `health.get`, `shutdown`, session lifecycle and
 recovery, operation submission/status/cancellation/reconciliation, event
 subscriptions, approval listing/response, durable planning reads/decisions/
-amendments/status changes, and provider/model inspection and selection as
-supported capabilities. The host must request only capabilities it knows how
-to consume and must use only the methods returned by negotiation.
+amendments/status changes, provider/model inspection and selection, and usage
+report/export as supported capabilities. The host must request only
+capabilities it knows how to consume and must use only the methods returned by
+negotiation.
 
 ### Lifecycle control methods
 
@@ -182,7 +183,7 @@ reconciliation can run before further work is submitted.
 
 
 
-## Engine RPC method contract (P3-11, P4-01 and P4-02)
+## Engine RPC method contract (P3-11, P4-01, P4-02 and P4-03)
 
 The desktop method surface exposes the existing `engine.EngineService`
 operations. The Go engine remains authoritative for session state, operation
@@ -216,6 +217,8 @@ capability name is also the method name used in the request envelope.
 | `planning.plan.status.set` | `{"session_id": string, "expected_plan_revision": integer, "status": "active"|"paused"|"cancelled"}` | Updated planning snapshot |
 | `models.get` | `{}` | Configured model and safe provider availability snapshot |
 | `models.select` | `{"provider": string, "base_url"?: string, "model": string}` | Updated configured model and availability snapshot |
+| `usage.report.get` | `{"from"?: timestamp, "until"?: timestamp, "provider"?: string, "model"?: string, "session_id"?: string, "task_id"?: string}` | Bounded usage summary and provider/model/session/task/day aggregates |
+| `usage.export.csv` | Same usage filter fields | Bounded CSV content, suggested filename and record count; no filesystem path |
 
 The planning snapshot contains a session-scoped durable `workflow` and/or
 `plan`. Workflow data includes stage, revision, recommendations, decision
@@ -254,6 +257,55 @@ pause/resume/cancel transitions are validated by the session store and are
 rejected while the session has an active operation. Recommendation and
 final-plan decisions remain available while the agent is waiting at their
 respective explicit user-decision gates.
+
+### Usage reports and CSV export
+
+The `usage.report.get` and `usage.export.csv` methods use the existing
+`Runtime.CostService`, usage repository and request-level pricing snapshots.
+They do not create another database or pricing calculator. Both methods flush
+queued asynchronous usage records before querying so the report/export includes
+records accepted before the flush barrier.
+
+The filter fields are optional. When both `from` and `until` are omitted,
+the engine defaults to the most recent 30 days. When either date is supplied,
+both are required. `from` is inclusive and `until` is exclusive. The maximum
+range is 366 days. Provider, model, session and plan-task filters are applied
+consistently to the summary and all aggregate dimensions. A session ID must be
+a valid logical session ID.
+
+A report includes request success/failure, input/output/cached/cache-write/
+reasoning/total token counts, cache hit rate, cost, cache economics, pricing
+status counts, tracked-task counts and average task cost. It exposes the
+existing provider, model, session, task and day aggregates. Cache savings are
+calculated only for records whose stored pricing snapshot supports the
+calculation. Unknown pricing and unavailable usage remain separate from a
+known zero-cost local/no-charge request.
+
+Report and export queries are capped at 10,000 request records. A query that
+would exceed the limit fails with `failed_precondition` and asks the host to
+narrow its date range or filters; partial totals are never returned as if they
+were complete. Each aggregate dimension returns at most 500 entries and
+includes a dimension-specific `*_truncated` flag when additional groups exist.
+
+CSV export includes request metadata only: timestamp, provider/model, session/
+task/run IDs, attempt, token counts, price/currency/status/version, stored
+rate snapshots, cache input economics, success, error type and duration.
+Prompt text, assistant responses, raw tool content/arguments, credentials and
+raw error messages are not part of the usage record or CSV schema. CSV output
+is limited to 10,000 rows and 8 MiB. The export result contains a suggested
+filename, MIME type, CSV content, record count, byte count and generation
+timestamp. It never contains a path or accepts a destination path.
+
+The desktop host must use a native save dialog and a narrow privileged native
+write command to persist the returned content to the user's chosen location.
+React must not receive arbitrary filesystem access or choose a filesystem
+path for the engine to write. The engine's suggested filename is metadata only;
+the native dialog owns the final destination.
+
+If usage storage failed to initialize or cannot be queried, the engine returns
+`unavailable`. It must never represent unavailable storage as an empty report
+or zero spend. Invalid filters return `invalid_argument`; oversized query or
+export results return `failed_precondition`.
 
 ### Provider and model selection
 
