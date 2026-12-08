@@ -293,7 +293,9 @@ CSV export includes request metadata only: timestamp, provider/model, session/
 task/run IDs, attempt, token counts, price/currency/status/version, stored
 rate snapshots, cache input economics, success, error type and duration.
 Prompt text, assistant responses, raw tool content/arguments, credentials and
-raw error messages are not part of the usage record or CSV schema. CSV output
+raw error messages are not part of the usage record or CSV schema. Text cells
+that could be interpreted as spreadsheet formulas are prefixed to neutralize
+them when the CSV is opened in spreadsheet software. CSV output
 is limited to 10,000 rows and 128 KiB so the complete result fits within the
 sidecar's 1 MiB protocol frame limit. The export result contains a suggested
 filename, MIME type, CSV content, record count, byte count and generation
