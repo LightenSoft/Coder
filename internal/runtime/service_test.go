@@ -603,12 +603,14 @@ func TestSelectModelPersistsConfigAndSessionMetadataWithoutExposingCredential(t 
 		t.Fatalf("create workspace: %v", err)
 	}
 	const secret = "model-selection-test-secret"
-	t.Setenv("OPENAI_API_KEY", secret)
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("CODER_MODEL_SELECTION_KEY", secret)
 
 	cfg := config.Default()
 	cfg.Model.Provider = "openai_compatible"
 	cfg.Model.BaseURL = "http://127.0.0.1:1/v1"
 	cfg.Model.Model = "initial-model"
+	cfg.Model.APIKeyEnv = "CODER_MODEL_SELECTION_KEY"
 	cfg.Sessions.Directory = filepath.Join(root, "sessions")
 	configPath := filepath.Join(root, "config.toml")
 	if err := config.Save(configPath, cfg); err != nil {
@@ -648,7 +650,7 @@ func TestSelectModelPersistsConfigAndSessionMetadataWithoutExposingCredential(t 
 	if persisted.Model.Model != "selected-model" || persisted.Model.Provider != "openai_compatible" {
 		t.Fatalf("persisted model config = %#v", persisted.Model)
 	}
-	if persisted.Model.APIKey != "" || persisted.Model.APIKeyEnv != "OPENAI_API_KEY" {
+	if persisted.Model.APIKey != "" || persisted.Model.APIKeyEnv != "CODER_MODEL_SELECTION_KEY" {
 		t.Fatalf("persisted config should contain only the credential reference: %#v", persisted.Model)
 	}
 	summaries, err := runtime.Sessions.List()
