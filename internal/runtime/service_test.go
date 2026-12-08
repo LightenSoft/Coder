@@ -859,14 +859,14 @@ func TestGetUsageReportFlushesAndAppliesEveryFilter(t *testing.T) {
 		events: &events,
 		records: []usage.Record{
 			{
-				ID: "priced", Provider: "openai", Model: "gpt-mini", SessionID: runtime.SessionID,
+				ID: "priced", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
 				TaskID: "task-a", EstimatedCostUSD: &knownCost, Currency: usage.CurrencyUSD,
 				PricingStatus: usage.PricingPriced, Succeeded: true,
 				ModelUsage: usage.ModelUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150},
 				CreatedAt: now.Add(-time.Hour),
 			},
 			{
-				ID: "unknown", Provider: "openai", Model: "gpt-mini", SessionID: runtime.SessionID,
+				ID: "unknown", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
 				TaskID: "task-a", PricingStatus: usage.PricingUnknown, Succeeded: false,
 				ModelUsage: usage.ModelUsage{InputTokens: 20, TotalTokens: 20},
 				CreatedAt: now.Add(-30 * time.Minute),
@@ -878,7 +878,7 @@ func TestGetUsageReportFlushesAndAppliesEveryFilter(t *testing.T) {
 				CreatedAt: now.Add(-25 * time.Minute),
 			},
 			{
-				ID: "different-model", Provider: "openai", Model: "gpt-large", SessionID: runtime.SessionID,
+				ID: "different-model", Provider: "openai_compatible", Model: "gpt-large", SessionID: runtime.SessionID,
 				TaskID: "task-a", EstimatedCostUSD: &knownCost, PricingStatus: usage.PricingPriced,
 				CreatedAt: now.Add(-20 * time.Minute),
 			},
@@ -888,7 +888,7 @@ func TestGetUsageReportFlushesAndAppliesEveryFilter(t *testing.T) {
 				CreatedAt: now.Add(-10 * time.Minute),
 			},
 			{
-				ID: "different-task", Provider: "openai", Model: "gpt-mini", SessionID: runtime.SessionID,
+				ID: "different-task", Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID,
 				TaskID: "task-b", EstimatedCostUSD: &knownCost, PricingStatus: usage.PricingPriced,
 				CreatedAt: now.Add(-5 * time.Minute),
 			},
@@ -898,7 +898,7 @@ func TestGetUsageReportFlushesAndAppliesEveryFilter(t *testing.T) {
 
 	filter := engine.UsageReportFilter{
 		From: now.Add(-24 * time.Hour), Until: now,
-		Model: "gpt-mini", SessionID: runtime.SessionID, TaskID: "task-a",
+		Provider: "openai_compatible", Model: "gpt-mini", SessionID: runtime.SessionID, TaskID: "task-a",
 	}
 	report, err := service.GetUsageReport(context.Background(), filter)
 	if err != nil {
@@ -913,10 +913,10 @@ func TestGetUsageReportFlushesAndAppliesEveryFilter(t *testing.T) {
 	if report.TotalTokens != 175 || report.TrackedTasks != 1 || report.AverageCostTasks != 0 {
 		t.Fatalf("token/task summary = %#v", report)
 	}
-	if len(report.ByProvider) != 2 || len(report.ByModel) != 1 {
+	if len(report.ByProvider) != 1 || report.ByProvider[0].Key != "openai_compatible" || len(report.ByModel) != 1 {
 		t.Fatalf("report aggregates = provider %#v model %#v", report.ByProvider, report.ByModel)
 	}
-	if repository.filter.Provider != "openai" || repository.filter.Model != "gpt-mini" ||
+	if repository.filter.Provider != "openai_compatible" || repository.filter.Model != "gpt-mini" ||
 		repository.filter.SessionID != runtime.SessionID || repository.filter.TaskID != "task-a" ||
 		repository.filter.Limit != maxUsageReportRecords+1 {
 		t.Fatalf("repository filter = %#v", repository.filter)
