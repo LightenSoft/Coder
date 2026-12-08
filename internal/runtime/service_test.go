@@ -149,6 +149,56 @@ func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 	}
 }
 
+func TestSubmitOperationPersistsPromptAndSessionTitleBeforeReturning(t *testing.T) {
+	service, runtime, store := newEngineServiceFixture(t, true, nil)
+	request := engine.SubmitOperationRequest{
+		SessionID:      runtime.SessionID,
+		IdempotencyKey: "persist-session-title",
+		Prompt:         "  Implement reliable   session titles  ",
+	}
+
+	operation, err := service.SubmitOperation(context.Background(), request)
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+
+	listed, err := service.ListSessions(context.Background())
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	if len(listed) != 1 || listed[0].Title != "Implement reliable session titles" {
+		t.Fatalf("session summaries = %#v, want title derived from accepted prompt", listed)
+	}
+
+	transcript, err := store.LoadTranscript(runtime.SessionID)
+	if err != nil {
+		t.Fatalf("LoadTranscript() error = %v", err)
+	}
+	if len(transcript.Records) != 1 ||
+		transcript.Records[0].Type != "user" ||
+		transcript.Records[0].Content != request.Prompt ||
+		transcript.Records[0].OperationID != operation.ID {
+		t.Fatalf("transcript records = %#v, want one prompt correlated with operation %q", transcript.Records, operation.ID)
+	}
+
+	// A retry after an acknowledgement/persistence error returns the same
+	// operation and must not add a second copy of its prompt.
+	retried, err := service.SubmitOperation(context.Background(), request)
+	if err != nil {
+		t.Fatalf("idempotent SubmitOperation() retry error = %v", err)
+	}
+	if retried.ID != operation.ID {
+		t.Fatalf("retry operation ID = %q, want %q", retried.ID, operation.ID)
+	}
+	transcript, err = store.LoadTranscript(runtime.SessionID)
+	if err != nil {
+		t.Fatalf("LoadTranscript() after retry error = %v", err)
+	}
+	if len(transcript.Records) != 1 {
+		t.Fatalf("retry duplicated the user prompt: %#v", transcript.Records)
+	}
+}
+
 func TestSessionRecoverySnapshotIsMetadataOnlyAndRedactsTitle(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, true, nil)
 	if err := store.Append(runtime.SessionID, session.Record{Type: "user", Content: "Inspect API_KEY=super-secret-value safely"}); err != nil {
