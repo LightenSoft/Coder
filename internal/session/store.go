@@ -253,10 +253,10 @@ func (s *Store) Append(id string, record Record) error {
 	return s.appendLocked(id, record)
 }
 
-// AppendUserPrompt persists the visible prompt associated with an accepted
-// operation. Operation IDs make retries idempotent, including when the engine
-// accepted an operation but the first transcript write failed.
-func (s *Store) AppendUserPrompt(id, operationID, prompt string) error {
+// AppendSessionTitle persists the display title associated with an accepted
+// operation without adding a partial user-only row to the visible chat transcript.
+// Operation IDs make retries idempotent after durable operation acceptance.
+func (s *Store) AppendSessionTitle(id, operationID, prompt string) error {
 	if !validID(id) {
 		return fmt.Errorf("invalid session id")
 	}
@@ -281,7 +281,7 @@ func (s *Store) AppendUserPrompt(id, operationID, prompt string) error {
 	for scanner.Scan() {
 		var existing Record
 		if json.Unmarshal(scanner.Bytes(), &existing) == nil &&
-			existing.Type == "user" && existing.OperationID == operationID {
+			existing.Type == "session_title" && existing.OperationID == operationID {
 			_ = f.Close()
 			return nil
 		}
@@ -296,9 +296,9 @@ func (s *Store) AppendUserPrompt(id, operationID, prompt string) error {
 	}
 
 	return s.appendLocked(id, Record{
-		Type:        "user",
+		Type:        "session_title",
 		OperationID: operationID,
-		Content:     prompt,
+		Content:     sessionTitle(prompt),
 	})
 }
 
@@ -525,7 +525,7 @@ func (s *Store) List() ([]Summary, error) {
 				if summary.ID != "" {
 					summary.Title = ""
 				}
-			case "user":
+			case "session_title", "user":
 				if summary.ID != "" && summary.Title == "" {
 					summary.Title = sessionTitle(record.Content)
 				}
