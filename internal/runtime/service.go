@@ -245,6 +245,9 @@ func (s *engineService) RestoreSessionCheckpoint(
 	if _, err := agentic.LoadHistory(checkpoint.History); err != nil {
 		return engine.RestoreSessionCheckpointResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "conversation checkpoint history is not valid for this engine version", false, err)
 	}
+	if err := requestContextError(ctx); err != nil {
+		return engine.RestoreSessionCheckpointResult{}, err
+	}
 
 	conversationID, err := s.runtime.Sessions.LoadConversationID(request.SessionID)
 	if err != nil {
@@ -276,9 +279,9 @@ func (s *engineService) RestoreSessionCheckpoint(
 		return engine.RestoreSessionCheckpointResult{}, mapSessionStoreError("could not activate restored session", err)
 	}
 
-	if err := requestContextError(ctx); err != nil {
-		return engine.RestoreSessionCheckpointResult{}, err
-	}
+	// Once the durable restore marker and operation transition are committed,
+	// return the result even if the caller's context is cancelled. Reporting a
+	// cancellation after commit would make a successful fork look uncertain.
 	s.runtime.SessionID = request.SessionID
 	s.runtime.HasActiveSession = true
 	recovery := engine.SessionRecovery{
