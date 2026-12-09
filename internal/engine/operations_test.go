@@ -787,3 +787,26 @@ func TestSubmitOperationRejectsRetryOfNonRetryableFailure(t *testing.T) {
 		t.Fatalf("retry error = %v, want failed_precondition", err)
 	}
 }
+
+func TestRequestFingerprintPreservesLegacySubmissionsAndScopesRetries(t *testing.T) {
+	normal := SubmitOperationRequest{
+		SessionID: testSessionID,
+		Prompt: "continue after restart",
+	}
+	legacy := sha256.Sum256([]byte(normal.SessionID + "\x00" + normal.Prompt))
+	if got, want := requestFingerprint(normal), hex.EncodeToString(legacy[:]); got != want {
+		t.Fatalf("normal request fingerprint = %q, want legacy fingerprint %q", got, want)
+	}
+
+	retry := normal
+	retry.RetryOfOperationID = "op_original"
+	if requestFingerprint(retry) == requestFingerprint(normal) {
+		t.Fatal("retry fingerprint must be distinct from a normal prompt submission")
+	}
+	otherRetry := retry
+	otherRetry.RetryOfOperationID = "op_other"
+	if requestFingerprint(otherRetry) == requestFingerprint(retry) {
+		t.Fatal("retry fingerprint must include its source operation ID")
+	}
+}
+
