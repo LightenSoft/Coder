@@ -309,7 +309,7 @@ func (s *Service) discoverRepository(ctx context.Context, candidate string) (str
 	if err != nil {
 		return "", "", err
 	}
-	root := strings.TrimSpace(string(output))
+	root := strings.TrimSuffix(strings.TrimSuffix(string(output), "\n"), "\r")
 	if root == "" {
 		return "", "", engine.NewServiceError(engine.CodeFailedPrecondition, "selected path is not inside a Git repository", false, nil)
 	}
@@ -429,11 +429,11 @@ func (s *Service) runGitAllowExitStats(ctx context.Context, root string, outputL
 	case strings.Contains(message, "not a git repository"):
 		return nil, 0, false, engine.NewServiceError(engine.CodeFailedPrecondition, "selected path is not inside a Git repository", false, err)
 	case strings.Contains(message, "permission denied") || strings.Contains(message, "operation not permitted"):
-		return nil, false, engine.NewServiceError(engine.CodePermissionDenied, "Git cannot access the selected repository", false, err)
+		return nil, 0, false, engine.NewServiceError(engine.CodePermissionDenied, "Git cannot access the selected repository", false, err)
 	case errors.Is(err, exec.ErrNotFound):
-		return nil, false, engine.NewServiceError(engine.CodeUnavailable, "Git is not installed or is not available on PATH", false, err)
+		return nil, 0, false, engine.NewServiceError(engine.CodeUnavailable, "Git is not installed or is not available on PATH", false, err)
 	default:
-		return nil, false, engine.NewServiceError(engine.CodeFailedPrecondition, "Git could not complete the read-only repository request", false, err)
+		return nil, 0, false, engine.NewServiceError(engine.CodeFailedPrecondition, "Git could not complete the read-only repository request", false, err)
 	}
 }
 
@@ -578,7 +578,7 @@ func (s *Service) operationState(ctx context.Context, root string) string {
 		if err != nil {
 			continue
 		}
-		path := strings.TrimSpace(string(value))
+		path := strings.TrimSuffix(strings.TrimSuffix(string(value), "\n"), "\r")
 		if path == "" {
 			continue
 		}
