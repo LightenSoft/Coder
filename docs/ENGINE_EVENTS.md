@@ -45,7 +45,7 @@ There is no durable output-artifact retrieval endpoint in this phase. A truncate
 ## Explicit non-goals
 
 - Approval request/response state remains on the existing approval broker and is implemented in P3-07 (#42); the current TUI approval pane is not driven by Agentic text or tool activity events.
-- Terminal-only state such as scroll positions, viewport batching, command-pane dismissal, progress narration formatting, local elapsed-time ticks and key handling is not an engine event.
+- Terminal-only state such as scroll positions, viewport batching, command-pane dismissal, local elapsed-time ticks and key handling is not an engine event.
 - Provider-specific thinking signatures and opaque tool argument deltas are not forwarded as renderer-facing DTOs.
 - This phase does not add a durable tool-output archive or output retrieval API.
 - The existing TUI continues consuming its current StreamResult, activity broker and plan-event subscriptions; no React or terminal presentation type is imported by the engine contract.
