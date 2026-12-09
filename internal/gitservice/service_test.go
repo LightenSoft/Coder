@@ -26,6 +26,10 @@ func runGitSetup(t *testing.T, root string, args ...string) string {
 	t.Helper()
 	command := exec.Command("git", args...)
 	command.Dir = root
+	// Match the service's sanitized environment so ambient GIT_DIR,
+	// GIT_WORK_TREE, GIT_INDEX_FILE, and GIT_CONFIG_* overrides cannot make
+	// fixture setup target a different repository or index than the service.
+	command.Env = gitEnvironment()
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v failed: %v\n%s", args, err, output)
@@ -197,6 +201,10 @@ func TestDiffSupportsTrackedAndUntrackedFilesAndBoundsOutput(t *testing.T) {
 	// Force-stage the fixture so host-specific ignore templates cannot hide it.
 	// Untracked-file diff rendering is covered separately above.
 	runGitSetup(t, root, "add", "-f", "large.txt")
+	stagedStat := runGitSetup(t, root, "diff", "--cached", "--numstat", "--", "large.txt")
+	if stagedStat == "" {
+		t.Fatal("large diff fixture was not staged: git diff --cached --numstat returned no output")
+	}
 	largeDiff, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
 		RepositoryPath: ".", Path: "large.txt", Staged: true,
 	})
