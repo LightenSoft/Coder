@@ -366,9 +366,9 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 	now := m.clock()
 	entry := &operationEntry{
 		operation: Operation{
-			ID:          id,
-			SessionID:   request.SessionID,
-			Kind:        OperationKindPrompt,
+			ID:                 id,
+			SessionID:          request.SessionID,
+			Kind:               OperationKindPrompt,
 			State:              OperationStateQueued,
 			SubmittedAt:        now,
 			UpdatedAt:          now,
