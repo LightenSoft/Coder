@@ -59,6 +59,9 @@ func New(w *workspace.Workspace) *Service {
 // ListRepositories discovers repositories and worktrees without following
 // directory symlinks or leaving the canonical workspace.
 func (s *Service) ListRepositories(ctx context.Context, _ engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := s.ready(ctx); err != nil {
 		return engine.ListGitRepositoriesResult{}, err
 	}
@@ -160,6 +163,9 @@ func (s *Service) ListRepositories(ctx context.Context, _ engine.ListGitReposito
 
 // GetStatus returns branch metadata and the bounded porcelain-v2 working tree.
 func (s *Service) GetStatus(ctx context.Context, request engine.GetGitStatusRequest) (engine.GitStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := s.ready(ctx); err != nil {
 		return engine.GitStatus{}, err
 	}
@@ -190,6 +196,9 @@ func (s *Service) GetStatus(ctx context.Context, request engine.GetGitStatusRequ
 // GetDiff returns a bounded staged or unstaged diff. External diff programs and
 // text conversion filters are disabled; paths are always passed after "--".
 func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest) (engine.GitDiff, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := s.ready(ctx); err != nil {
 		return engine.GitDiff{}, err
 	}
