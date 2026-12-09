@@ -413,7 +413,7 @@ func (s *Service) repositoryLock(root string) *sync.Mutex {
 }
 
 type boundedBuffer struct {
-	bytes.Buffer
+	buffer    bytes.Buffer
 	limit     int
 	total     int64
 	truncated bool
@@ -421,13 +421,13 @@ type boundedBuffer struct {
 
 func (b *boundedBuffer) Write(value []byte) (int, error) {
 	b.total += int64(len(value))
-	remaining := b.limit - b.Len()
+	remaining := b.limit - b.buffer.Len()
 	if remaining > 0 {
 		if len(value) > remaining {
-			_, _ = b.Buffer.Write(value[:remaining])
+			_, _ = b.buffer.Write(value[:remaining])
 			b.truncated = true
 		} else {
-			_, _ = b.Buffer.Write(value)
+			_, _ = b.buffer.Write(value)
 		}
 	} else if len(value) > 0 {
 		b.truncated = true
@@ -435,8 +435,20 @@ func (b *boundedBuffer) Write(value []byte) (int, error) {
 	return len(value), nil
 }
 
-// boundedBufferWriter deliberately exposes only io.Writer. This prevents
-// io.Copy from selecting bytes.Buffer.ReadFrom and bypassing boundedBuffer.Write.
+func (b *boundedBuffer) Len() int {
+	return b.buffer.Len()
+}
+
+func (b *boundedBuffer) Bytes() []byte {
+	return b.buffer.Bytes()
+}
+
+func (b *boundedBuffer) String() string {
+	return b.buffer.String()
+}
+
+// boundedBufferWriter deliberately exposes only io.Writer, ensuring all bytes
+// copied by ReadFrom pass through boundedBuffer.Write.
 type boundedBufferWriter struct {
 	buffer *boundedBuffer
 }
@@ -445,10 +457,9 @@ func (w boundedBufferWriter) Write(value []byte) (int, error) {
 	return w.buffer.Write(value)
 }
 
-// ReadFrom overrides the ReadFrom method promoted by the embedded bytes.Buffer.
-// os/exec copies command output with io.Copy, which prefers io.ReaderFrom when
-// available. Without this override, bytes.Buffer.ReadFrom bypasses Write,
-// allowing unbounded output and leaving total/truncated incorrect.
+// ReadFrom is used by os/exec's io.Copy when command output is piped into this
+// buffer. The non-embedding design also prevents bytes.Buffer's promoted
+// WriteString and WriteTo fast paths from bypassing the bounded Write method.
 func (b *boundedBuffer) ReadFrom(reader io.Reader) (int64, error) {
 	return io.Copy(boundedBufferWriter{buffer: b}, reader)
 }
