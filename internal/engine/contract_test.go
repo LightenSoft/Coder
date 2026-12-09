@@ -81,6 +81,15 @@ func (*contractFake) ExportUsageCSV(context.Context, UsageReportFilter) (UsageCS
 func (*contractFake) SelectModel(context.Context, SelectModelRequest) (ModelSnapshot, error) {
 	return ModelSnapshot{}, nil
 }
+func (*contractFake) ListGitRepositories(context.Context, ListGitRepositoriesRequest) (ListGitRepositoriesResult, error) {
+	return ListGitRepositoriesResult{Repositories: []GitRepository{}}, nil
+}
+func (*contractFake) GetGitStatus(context.Context, GetGitStatusRequest) (GitStatus, error) {
+	return GitStatus{Files: []GitFileStatus{}}, nil
+}
+func (*contractFake) GetGitDiff(context.Context, GetGitDiffRequest) (GitDiff, error) {
+	return GitDiff{}, nil
+}
 func (*contractFake) RespondToApproval(context.Context, ApprovalResponse) error { return nil }
 func (*contractFake) Close(context.Context) error                               { return nil }
 
