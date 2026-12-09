@@ -281,14 +281,11 @@ func (x agentOperationExecutor) ExecuteOperation(
 	snapshot, hasSnapshot := stream.Snapshot()
 	completedSuccessfully := streamErr == nil && ctx.Err() == nil &&
 		(!hasSnapshot || snapshot.Status == agentic.ExecutionCompleted)
+	var finalAssistantText string
 	if completedSuccessfully {
-		finalText := pendingText.String()
-		if strings.TrimSpace(finalText) != "" {
-			assistantText.WriteString(finalText)
-			emit(engine.Event{
-				Type: engine.EventAssistantDelta,
-				Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: finalText},
-			})
+		finalAssistantText = pendingText.String()
+		if strings.TrimSpace(finalAssistantText) != "" {
+			assistantText.WriteString(finalAssistantText)
 		}
 	} else {
 		flushNarration()
@@ -299,6 +296,12 @@ func (x agentOperationExecutor) ExecuteOperation(
 	// unsubscribing so the last tool result and plan revision are not lost.
 	drainActivityEvents(activityEvents, emit)
 	drainPlanEvents(planEvents, operation.SessionID, x.sessions, emit)
+	if strings.TrimSpace(finalAssistantText) != "" {
+		emit(engine.Event{
+			Type: engine.EventAssistantDelta,
+			Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: finalAssistantText},
+		})
+	}
 	if terminalProgress != nil {
 		emit(*terminalProgress)
 	}
