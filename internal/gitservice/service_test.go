@@ -237,6 +237,31 @@ func TestRepositoryAndDiffPathsCannotEscapeWorkspaceOrRepository(t *testing.T) {
 	}
 }
 
+func TestDiffPathCannotEscapeRepositoryThroughSymlinks(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("outside workspace data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(root, "outside-file.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "outside-directory")); err != nil {
+		t.Fatal(err)
+	}
+	service := newTestService(t, root)
+
+	for _, path := range []string{"outside-file.txt", filepath.Join("outside-directory", "missing.txt")} {
+		_, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+			RepositoryPath: ".", Path: path,
+		})
+		if code, ok := engine.ErrorCodeOf(err); !ok || code != engine.CodePermissionDenied {
+			t.Fatalf("symlink diff path %q error = %v (%v)", path, err, code)
+		}
+	}
+}
+
 func TestStatusDetectsInProgressMerge(t *testing.T) {
 	root := t.TempDir()
 	initTestRepository(t, root)
