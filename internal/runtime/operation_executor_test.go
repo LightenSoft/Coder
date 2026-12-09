@@ -254,9 +254,16 @@ func TestAgentOperationExecutorPropagatesStreamAndRunErrors(t *testing.T) {
 		agentic.StreamEvent{Type: agentic.StreamEventError, Error: streamErr},
 	)}
 	executor := agentOperationExecutor{agent: agent}
-	_, err := executor.ExecuteOperation(context.Background(), engine.Operation{SessionID: "0123456789abcdef01234567"}, "prompt", func(engine.Event) {})
+	var failedEvents []engine.Event
+	_, err := executor.ExecuteOperation(context.Background(), engine.Operation{SessionID: "0123456789abcdef01234567"}, "prompt", func(event engine.Event) {
+		failedEvents = append(failedEvents, event)
+	})
 	if !errors.Is(err, streamErr) {
 		t.Fatalf("stream error = %v, want wrapped %v", err, streamErr)
+	}
+	if len(failedEvents) != 1 || failedEvents[0].Type != engine.EventNarrationDelta ||
+		failedEvents[0].Text == nil || failedEvents[0].Text.Text != "partial" {
+		t.Fatalf("failed partial output must remain narration, got %#v", failedEvents)
 	}
 
 	runErr := errors.New("preflight failed")
