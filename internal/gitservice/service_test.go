@@ -58,6 +58,15 @@ func TestListRepositoriesFindsNestedReposAndLinkedWorktrees(t *testing.T) {
 	nested := filepath.Join(root, "packages", "nested")
 	initTestRepository(t, nested)
 
+	submoduleSource := t.TempDir()
+	initTestRepository(t, submoduleSource)
+	if err := os.WriteFile(filepath.Join(submoduleSource, "module.txt"), []byte("submodule\\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, submoduleSource, "add", "module.txt")
+	runGitSetup(t, submoduleSource, "commit", "-qm", "submodule commit")
+	runGitSetup(t, root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", submoduleSource, "modules/submodule")
+
 	worktree := filepath.Join(root, ".worktrees", "linked")
 	if err := os.MkdirAll(filepath.Dir(worktree), 0o755); err != nil {
 		t.Fatal(err)
@@ -81,6 +90,9 @@ func TestListRepositoriesFindsNestedReposAndLinkedWorktrees(t *testing.T) {
 	}
 	if repository, ok := found[".worktrees/linked"]; !ok || !repository.IsWorktree {
 		t.Fatalf("linked worktree missing or not identified: %#v", repository)
+	}
+	if repository, ok := found["modules/submodule"]; !ok || repository.IsWorktree {
+		t.Fatalf("submodule was misidentified as a linked worktree: %#v", repository)
 	}
 }
 
