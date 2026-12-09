@@ -356,6 +356,63 @@ func TestStageAndUnstagePathsUseFreshStatusAndLiteralPathspecs(t *testing.T) {
 	}
 }
 
+func TestStageAndUnstageMultiplePathsInOneRequest(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "baseline.txt"), []byte("baseline\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "baseline.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	paths := []string{"first.txt", "nested/second file.txt"}
+	if err := os.MkdirAll(filepath.Join(root, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(path)), []byte(path+" content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := newTestService(t, root)
+	before, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: paths,
+		ExpectedStatusSnapshotID: before.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  before.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		file := findGitFileStatus(t, staged.Status, path)
+		if !file.Staged || file.Untracked {
+			t.Fatalf("path %q was not staged by the group request: %#v", path, file)
+		}
+	}
+
+	unstaged, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: paths,
+		ExpectedStatusSnapshotID: staged.Status.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  staged.Status.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		file := findGitFileStatus(t, unstaged.Status, path)
+		if !file.Untracked || file.Staged {
+			t.Fatalf("path %q was not unstaged by the group request: %#v", path, file)
+		}
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(path))); err != nil {
+			t.Fatalf("group unstage removed %q from the working tree: %v", path, err)
+		}
+	}
+}
+
 func TestUnstageStagedRenameRestoresBothPaths(t *testing.T) {
 	root := t.TempDir()
 	initTestRepository(t, root)
