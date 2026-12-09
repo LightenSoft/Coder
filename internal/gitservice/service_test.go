@@ -307,8 +307,37 @@ func TestStageAndUnstagePathsUseFreshStatusAndLiteralPathspecs(t *testing.T) {
 		t.Fatalf("stale stage request error = %v, want failed_precondition", err)
 	}
 
+	// Re-stage updated contents of the same path. Porcelain status remains
+	// "added", but the index object ID changes. The old index token must reject
+	// an unstage request even though the status snapshot is unchanged.
+	if err := os.WriteFile(filepath.Join(root, selectedPath), []byte("newer staged content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "-f", selectedPath)
+	updatedIndexStatus, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedIndexStatus.StatusSnapshotID != staged.Status.StatusSnapshotID {
+		t.Fatalf("status snapshot unexpectedly changed for same path state: old=%s new=%s",
+			staged.Status.StatusSnapshotID, updatedIndexStatus.StatusSnapshotID)
+	}
+	if updatedIndexStatus.IndexSnapshotID == staged.Status.IndexSnapshotID {
+		t.Fatal("index snapshot did not change after re-staging different contents")
+	}
+	_, err = service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{selectedPath},
+		ExpectedStatusSnapshotID: staged.Status.StatusSnapshotID,
+		ExpectedIndexSnapshotID: staged.Status.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("stale index unstage error = %v, want failed_precondition", err)
+	}
+
 	unstaged, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: staged.Status.StatusSnapshotID, ExpectedIndexSnapshotID: staged.Status.IndexSnapshotID,
+		RepositoryPath: ".", Paths: []string{selectedPath},
+		ExpectedStatusSnapshotID: updatedIndexStatus.StatusSnapshotID,
+		ExpectedIndexSnapshotID: updatedIndexStatus.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -448,13 +477,16 @@ func TestDiscardRestoresOnlyWorkingTreeAndRejectsStalePreview(t *testing.T) {
 func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
 	root := t.TempDir()
 	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "baseline.txt"), []byte("baseline\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "baseline.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
 	for _, path := range []string{"one.txt", "two.txt"} {
 		if err := os.WriteFile(filepath.Join(root, path), []byte(path+" content\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	runGitSetup(t, root, "add", "one.txt")
-	runGitSetup(t, root, "commit", "-qm", "initial")
 
 	service := newTestService(t, root)
 	status, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
