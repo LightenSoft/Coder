@@ -928,6 +928,24 @@ func (s *Service) runGitAllowExitStatsWithInput(
 	}
 }
 
+func gitEnvironment() []string {
+	values := make([]string, 0, len(os.Environ())+3)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		// Git repository-selection and command-control variables must not redirect
+		// a workspace-scoped request to another index, worktree or executable.
+		if strings.HasPrefix(strings.ToUpper(key), "GIT_") {
+			continue
+		}
+		values = append(values, entry)
+	}
+	return append(values,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_PAGER=cat",
+	)
+}
+
 func parseStatus(output []byte, truncated bool) engine.GitStatus {
 	status := engine.GitStatus{Files: make([]engine.GitFileStatus, 0)}
 	text := string(output)
