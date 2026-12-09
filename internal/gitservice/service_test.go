@@ -359,6 +359,51 @@ func TestStageAndUnstagePathsUseFreshStatusAndLiteralPathspecs(t *testing.T) {
 	}
 }
 
+func TestUnstageStagedRenameRestoresBothPaths(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "original.txt"), []byte("rename me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "original.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	runGitSetup(t, root, "mv", "original.txt", "renamed.txt")
+
+	service := newTestService(t, root)
+	status, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := findGitFileStatus(t, status, "renamed.txt")
+	if !renamed.Staged || !renamed.Renamed || renamed.OriginalPath != "original.txt" {
+		t.Fatalf("staged rename status = %#v", renamed)
+	}
+
+	result, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{"renamed.txt"},
+		ExpectedStatusSnapshotID: status.StatusSnapshotID,
+		ExpectedIndexSnapshotID: status.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := findGitFileStatus(t, result.Status, "original.txt")
+	newPath := findGitFileStatus(t, result.Status, "renamed.txt")
+	if original.Staged || !original.Unstaged || !original.Deleted {
+		t.Fatalf("original path after unstage = %#v", original)
+	}
+	if newPath.Staged || !newPath.Untracked {
+		t.Fatalf("renamed path after unstage = %#v", newPath)
+	}
+	content, err := os.ReadFile(filepath.Join(root, "renamed.txt"))
+	if err != nil {
+		t.Fatalf("unstaging removed renamed working-tree file: %v", err)
+	}
+	if string(content) != "rename me\n" {
+		t.Fatalf("renamed file content = %q", content)
+	}
+}
+
 func TestUnstageSupportsAnUnbornRepository(t *testing.T) {
 	root := t.TempDir()
 	initTestRepository(t, root)
