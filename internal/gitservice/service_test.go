@@ -380,7 +380,8 @@ func TestStageAndUnstageMultiplePathsInOneRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	staged, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: paths,
+		RepositoryPath:           ".",
+		Paths:                    paths,
 		ExpectedStatusSnapshotID: before.StatusSnapshotID,
 		ExpectedIndexSnapshotID:  before.IndexSnapshotID,
 	})
@@ -395,7 +396,8 @@ func TestStageAndUnstageMultiplePathsInOneRequest(t *testing.T) {
 	}
 
 	unstaged, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: paths,
+		RepositoryPath:           ".",
+		Paths:                    paths,
 		ExpectedStatusSnapshotID: staged.Status.StatusSnapshotID,
 		ExpectedIndexSnapshotID:  staged.Status.IndexSnapshotID,
 	})
@@ -758,10 +760,10 @@ func TestResetLastCommitSoftStagesLatestCommitAndPreservesWorkingTree(t *testing
 	}
 
 	result, err := service.ResetLastCommitSoft(context.Background(), engine.ResetSoftGitCommitRequest{
-		RepositoryPath: ".",
-		ExpectedHeadCommitSHA: before.HeadCommitSHA,
+		RepositoryPath:           ".",
+		ExpectedHeadCommitSHA:    before.HeadCommitSHA,
 		ExpectedStatusSnapshotID: before.StatusSnapshotID,
-		ExpectedIndexSnapshotID: before.IndexSnapshotID,
+		ExpectedIndexSnapshotID:  before.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -809,8 +811,10 @@ func TestResetLastCommitSoftRejectsStaleSnapshotsAndInitialCommit(t *testing.T) 
 		t.Fatalf("initial commit unexpectedly reports a parent: %#v", initial)
 	}
 	_, err = service.ResetLastCommitSoft(context.Background(), engine.ResetSoftGitCommitRequest{
-		RepositoryPath: ".", ExpectedHeadCommitSHA: initial.HeadCommitSHA,
-		ExpectedStatusSnapshotID: initial.StatusSnapshotID, ExpectedIndexSnapshotID: initial.IndexSnapshotID,
+		RepositoryPath:           ".",
+		ExpectedHeadCommitSHA:    initial.HeadCommitSHA,
+		ExpectedStatusSnapshotID: initial.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  initial.IndexSnapshotID,
 	})
 	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
 		t.Fatalf("initial commit soft reset error = %v, want failed_precondition", err)
@@ -822,8 +826,10 @@ func TestResetLastCommitSoftRejectsStaleSnapshotsAndInitialCommit(t *testing.T) 
 	runGitSetup(t, root, "add", "file.txt")
 	runGitSetup(t, root, "commit", "-qm", "second")
 	_, err = service.ResetLastCommitSoft(context.Background(), engine.ResetSoftGitCommitRequest{
-		RepositoryPath: ".", ExpectedHeadCommitSHA: initial.HeadCommitSHA,
-		ExpectedStatusSnapshotID: initial.StatusSnapshotID, ExpectedIndexSnapshotID: initial.IndexSnapshotID,
+		RepositoryPath:           ".",
+		ExpectedHeadCommitSHA:    initial.HeadCommitSHA,
+		ExpectedStatusSnapshotID: initial.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  initial.IndexSnapshotID,
 	})
 	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
 		t.Fatalf("stale soft reset error = %v, want failed_precondition", err)
