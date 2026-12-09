@@ -2,7 +2,6 @@ package gitservice
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -264,9 +263,7 @@ func TestGitUnavailableIsReportedWithoutFailingConstruction(t *testing.T) {
 	service := New(w)
 	service.gitBinary = ""
 	_, err = service.ListRepositories(context.Background(), engine.ListGitRepositoriesRequest{})
-	if !errors.Is(err, nil) {
-		if code, ok := engine.ErrorCodeOf(err); !ok || code != engine.CodeUnavailable {
-			t.Fatalf("Git unavailable error = %v (%v)", err, code)
-		}
+	if code, ok := engine.ErrorCodeOf(err); !ok || code != engine.CodeUnavailable {
+		t.Fatalf("Git unavailable error = %v (%v)", err, code)
 	}
 }
