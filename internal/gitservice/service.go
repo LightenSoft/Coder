@@ -52,7 +52,7 @@ func New(w *workspace.Workspace) *Service {
 	return &Service{
 		workspace: w,
 		gitBinary: binary,
-		locks:     make(map[string]*sync.RWMutex),
+		locks:     make(map[string]*sync.Mutex),
 	}
 }
 
@@ -369,7 +369,7 @@ func (s *Service) repositoryLock(root string) *sync.Mutex {
 	defer s.lockMu.Unlock()
 	lock := s.locks[root]
 	if lock == nil {
-		lock = &sync.RWMutex{}
+		lock = &sync.Mutex{}
 		s.locks[root] = lock
 	}
 	return lock
