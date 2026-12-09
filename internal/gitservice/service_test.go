@@ -151,6 +151,12 @@ func TestStatusReportsStagedUnstagedUntrackedAndRenamedFiles(t *testing.T) {
 func TestDiffSupportsTrackedAndUntrackedFilesAndBoundsOutput(t *testing.T) {
 	root := t.TempDir()
 	initTestRepository(t, root)
+	// Ignore user-level excludes so this test always treats large.txt as untracked.
+	excludes := filepath.Join(t.TempDir(), "empty-gitignore")
+	if err := os.WriteFile(excludes, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "config", "core.excludesFile", excludes)
 	tracked := filepath.Join(root, "tracked.txt")
 	if err := os.WriteFile(tracked, []byte("before\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -325,6 +331,9 @@ func TestUntrackedBinaryDiffIsMarkedAsBinary(t *testing.T) {
 func TestMissingCommitIdentityIsReportedInStatus(t *testing.T) {
 	root := t.TempDir()
 	runGitSetup(t, root, "init", "-q")
+	// Empty repository-level values override any machine-wide Git identity.
+	runGitSetup(t, root, "config", "user.name", "")
+	runGitSetup(t, root, "config", "user.email", "")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
