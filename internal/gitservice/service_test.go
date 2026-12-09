@@ -345,10 +345,6 @@ func TestRepositoryPathCannotResolveThroughWorkspaceSymlinkEscape(t *testing.T) 
 	if err := os.Symlink(outside, filepath.Join(root, "outside-link")); err != nil {
 		t.Skipf("symlinks are unavailable on this host: %v", err)
 	}
-	w, err := workspace.New(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	service := newTestService(t, root)
 	_, err = service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "outside-link"})
 	if code, ok := engine.ErrorCodeOf(err); !ok || code != engine.CodeInvalidArgument {
