@@ -534,6 +534,38 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		value, err := d.service.GetGitDiff(ctx, params)
 		return engineDispatchResult(value, err)
 
+	case "git.stage":
+		var params engine.MutateGitPathsRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.stage parameters are invalid", false)
+		}
+		value, err := d.service.StageGitPaths(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "git.unstage":
+		var params engine.MutateGitPathsRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.unstage parameters are invalid", false)
+		}
+		value, err := d.service.UnstageGitPaths(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "git.discard":
+		var params engine.DiscardGitChangesRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.discard parameters are invalid", false)
+		}
+		value, err := d.service.DiscardGitChanges(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "git.commit":
+		var params engine.CommitGitChangesRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.commit parameters are invalid", false)
+		}
+		value, err := d.service.CommitGitChanges(ctx, params)
+		return engineDispatchResult(value, err)
+
 	case "operations.events.subscribe":
 		var params struct {
 			OperationID   string  `json:"operation_id"`
