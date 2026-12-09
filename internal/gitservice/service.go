@@ -115,9 +115,14 @@ func (s *Service) ListRepositories(ctx context.Context, _ engine.ListGitReposito
 
 		canonical, repositoryPath, err := s.discoverRepository(ctx, path)
 		if err != nil {
+			if code, ok := engine.ErrorCodeOf(err); ok && code == engine.CodePermissionDenied && len(result.Warnings) < 32 {
+				relative, relErr := filepath.Rel(root, path)
+				if relErr == nil {
+					result.Warnings = append(result.Warnings, filepath.ToSlash(relative)+": Git does not trust or cannot access this repository")
+				}
+			}
 			// A stale or invalid .git marker should not make the whole workspace
-			// unavailable. Permission and Git execution errors are surfaced when
-			// the user explicitly selects that repository.
+			// unavailable. Permission warnings remain visible in the snapshot.
 			return nil
 		}
 		if _, exists := seen[canonical]; exists {
@@ -236,7 +241,7 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 		}
 	}
 
-	output, truncated, err := s.runGitAllowExit(ctx, root, maxDiffOutputBytes, []int{1}, arguments...)
+	output, totalBytes, truncated, err := s.runGitAllowExitStats(ctx, root, maxDiffOutputBytes, []int{1}, arguments...)
 	if err != nil {
 		return engine.GitDiff{}, err
 	}
@@ -247,7 +252,7 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 		Path:           relativePath,
 		Staged:         request.Staged,
 		Content:        strings.ToValidUTF8(content, "�"),
-		Bytes:          int64(len(output)),
+		Bytes:          totalBytes,
 		Truncated:      truncated,
 		Binary:         binary,
 	}, nil
@@ -385,10 +390,16 @@ func (b *boundedBuffer) Write(value []byte) (int, error) {
 }
 
 func (s *Service) runGit(ctx context.Context, root string, outputLimit int, arguments ...string) ([]byte, bool, error) {
-	return s.runGitAllowExit(ctx, root, outputLimit, nil, arguments...)
+	output, _, truncated, err := s.runGitAllowExitStats(ctx, root, outputLimit, nil, arguments...)
+	return output, truncated, err
 }
 
 func (s *Service) runGitAllowExit(ctx context.Context, root string, outputLimit int, acceptedExitCodes []int, arguments ...string) ([]byte, bool, error) {
+	output, _, truncated, err := s.runGitAllowExitStats(ctx, root, outputLimit, acceptedExitCodes, arguments...)
+	return output, truncated, err
+}
+
+func (s *Service) runGitAllowExitStats(ctx context.Context, root string, outputLimit int, acceptedExitCodes []int, arguments ...string) ([]byte, int64, bool, error) {
 	base := []string{"--no-pager", "-C", root, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}
 	base = append(base, arguments...)
 	command := exec.CommandContext(ctx, s.gitBinary, base...)
@@ -399,24 +410,24 @@ func (s *Service) runGitAllowExit(ctx context.Context, root string, outputLimit 
 	command.Stderr = stderr
 	err := command.Run()
 	if err == nil {
-		return stdout.Bytes(), stdout.truncated, nil
+		return stdout.Bytes(), stdout.total, stdout.truncated, nil
 	}
 	if exitError, ok := err.(*exec.ExitError); ok {
 		for _, accepted := range acceptedExitCodes {
 			if exitError.ExitCode() == accepted {
-				return stdout.Bytes(), stdout.truncated, nil
+				return stdout.Bytes(), stdout.total, stdout.truncated, nil
 			}
 		}
 	}
 	if ctxErr := contextServiceError(ctx); ctxErr != nil {
-		return nil, false, ctxErr
+		return nil, 0, false, ctxErr
 	}
 	message := strings.ToLower(strings.TrimSpace(stderr.String()))
 	switch {
 	case strings.Contains(message, "dubious ownership") || strings.Contains(message, "safe.directory"):
-		return nil, false, engine.NewServiceError(engine.CodePermissionDenied, "Git refused to inspect this repository because its ownership is not trusted", false, err)
+		return nil, 0, false, engine.NewServiceError(engine.CodePermissionDenied, "Git refused to inspect this repository because its ownership is not trusted", false, err)
 	case strings.Contains(message, "not a git repository"):
-		return nil, false, engine.NewServiceError(engine.CodeFailedPrecondition, "selected path is not inside a Git repository", false, err)
+		return nil, 0, false, engine.NewServiceError(engine.CodeFailedPrecondition, "selected path is not inside a Git repository", false, err)
 	case strings.Contains(message, "permission denied") || strings.Contains(message, "operation not permitted"):
 		return nil, false, engine.NewServiceError(engine.CodePermissionDenied, "Git cannot access the selected repository", false, err)
 	case errors.Is(err, exec.ErrNotFound):
@@ -563,7 +574,7 @@ func (s *Service) operationState(ctx context.Context, root string) string {
 		if err := ctx.Err(); err != nil {
 			return ""
 		}
-		value, _, err := s.runGit(ctx, root, maxGitErrorBytes, "rev-parse", "--git-path", check.path)
+		value, _, err := s.runGit(ctx, root, maxGitErrorBytes, "rev-parse", "--path-format=absolute", "--git-path", check.path)
 		if err != nil {
 			continue
 		}
