@@ -198,9 +198,21 @@ func (x agentOperationExecutor) ExecuteOperation(
 	}
 
 	var assistantText strings.Builder
+	var pendingText strings.Builder
 	toolNames := make(map[string]string)
 	var streamErr error
 	var terminalProgress *engine.Event
+	flushNarration := func() {
+		content := strings.TrimSpace(pendingText.String())
+		pendingText.Reset()
+		if content == "" {
+			return
+		}
+		emit(engine.Event{
+			Type: engine.EventNarrationDelta,
+			Text: &engine.TextDelta{Channel: engine.TextChannelNarration, Text: content},
+		})
+	}
 	streamEvents := stream.Events
 	ctxDone := ctx.Done()
 
@@ -210,6 +222,17 @@ func (x agentOperationExecutor) ExecuteOperation(
 			if !ok {
 				streamEvents = nil
 				continue
+			}
+			// Assistant text is held until the next tool boundary or stream
+			// completion. Text preceding a tool call is visible narration;
+			// text left when a successful run finishes is the final answer.
+			if value.Type == agentic.StreamEventTextDelta {
+				pendingText.WriteString(value.Delta)
+				continue
+			}
+			if value.Type == agentic.StreamEventToolCallStart &&
+				value.ToolUse != nil && value.ToolUse.ID != "" {
+				flushNarration()
 			}
 			event, mapped, eventErr := mapAgentStreamEvent(value, toolNames)
 			if mapped {
@@ -223,9 +246,6 @@ func (x agentOperationExecutor) ExecuteOperation(
 			}
 			if eventErr != nil {
 				streamErr = eventErr
-			}
-			if value.Type == agentic.StreamEventTextDelta {
-				assistantText.WriteString(value.Delta)
 			}
 
 		case value, ok := <-activityEvents:
@@ -255,6 +275,25 @@ func (x agentOperationExecutor) ExecuteOperation(
 		}
 	}
 
+	// Classify the last assistant text only after the run outcome is known.
+	// A failed or cancelled partial response remains a working update and must
+	// never be persisted as a completed assistant answer.
+	snapshot, hasSnapshot := stream.Snapshot()
+	completedSuccessfully := streamErr == nil && ctx.Err() == nil &&
+		(!hasSnapshot || snapshot.Status == agentic.ExecutionCompleted)
+	if completedSuccessfully {
+		finalText := strings.TrimSpace(pendingText.String())
+		if finalText != "" {
+			assistantText.WriteString(finalText)
+			emit(engine.Event{
+				Type: engine.EventAssistantDelta,
+				Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: finalText},
+			})
+		}
+	} else {
+		flushNarration()
+	}
+
 	// The Agentic stream closes only after its prompt and durable snapshot have
 	// settled. Drain already-published side-channel notifications before
 	// unsubscribing so the last tool result and plan revision are not lost.
@@ -271,7 +310,7 @@ func (x agentOperationExecutor) ExecuteOperation(
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if snapshot, ok := stream.Snapshot(); ok && snapshot.Status != agentic.ExecutionCompleted {
+	if hasSnapshot && snapshot.Status != agentic.ExecutionCompleted {
 		return result, fmt.Errorf("agent execution ended with status %d", snapshot.Status)
 	}
 	if x.sessions != nil {
