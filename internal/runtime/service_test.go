@@ -1493,16 +1493,16 @@ func containsRecoveryAction(actions []engine.RecoveryAction, wanted engine.Recov
 
 func TestValidateFailedOperationRetryRequiresLatestRetryableMatchingPrompt(t *testing.T) {
 	request := engine.SubmitOperationRequest{
-		SessionID: "0123456789abcdef01234567",
-		IdempotencyKey: "retry-attempt",
-		Prompt: "Read dashboard API contract",
+		SessionID:          "0123456789abcdef01234567",
+		IdempotencyKey:     "retry-attempt",
+		Prompt:             "Read dashboard API contract",
 		RetryOfOperationID: "op-failed",
 	}
 	latest := &engine.Operation{
-		ID: "op-failed",
+		ID:        "op-failed",
 		SessionID: request.SessionID,
-		State: engine.OperationStateFailed,
-		Failure: engine.NewServiceError(engine.CodeUnavailable, "temporary provider failure", true, nil),
+		State:     engine.OperationStateFailed,
+		Failure:   engine.NewServiceError(engine.CodeUnavailable, "temporary provider failure", true, nil),
 	}
 	transcript := session.Transcript{
 		Records: []session.Record{
