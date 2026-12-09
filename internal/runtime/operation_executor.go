@@ -282,8 +282,8 @@ func (x agentOperationExecutor) ExecuteOperation(
 	completedSuccessfully := streamErr == nil && ctx.Err() == nil &&
 		(!hasSnapshot || snapshot.Status == agentic.ExecutionCompleted)
 	if completedSuccessfully {
-		finalText := strings.TrimSpace(pendingText.String())
-		if finalText != "" {
+		finalText := pendingText.String()
+		if strings.TrimSpace(finalText) != "" {
 			assistantText.WriteString(finalText)
 			emit(engine.Event{
 				Type: engine.EventAssistantDelta,
