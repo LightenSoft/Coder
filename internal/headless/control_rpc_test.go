@@ -26,6 +26,9 @@ type dispatcherStub struct {
 	selectModelFn         func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
 	usageReportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
 	usageExportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
+	gitRepositoriesFn     func(context.Context, engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error)
+	gitStatusFn           func(context.Context, engine.GetGitStatusRequest) (engine.GitStatus, error)
+	gitDiffFn             func(context.Context, engine.GetGitDiffRequest) (engine.GitDiff, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
@@ -104,6 +107,27 @@ func (s *dispatcherStub) ExportUsageCSV(ctx context.Context, filter engine.Usage
 	return engine.UsageCSVExport{}, nil
 }
 
+func (s *dispatcherStub) ListGitRepositories(ctx context.Context, request engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error) {
+	if s.gitRepositoriesFn != nil {
+		return s.gitRepositoriesFn(ctx, request)
+	}
+	return engine.ListGitRepositoriesResult{Repositories: []engine.GitRepository{}}, nil
+}
+
+func (s *dispatcherStub) GetGitStatus(ctx context.Context, request engine.GetGitStatusRequest) (engine.GitStatus, error) {
+	if s.gitStatusFn != nil {
+		return s.gitStatusFn(ctx, request)
+	}
+	return engine.GitStatus{Files: []engine.GitFileStatus{}}, nil
+}
+
+func (s *dispatcherStub) GetGitDiff(ctx context.Context, request engine.GetGitDiffRequest) (engine.GitDiff, error) {
+	if s.gitDiffFn != nil {
+		return s.gitDiffFn(ctx, request)
+	}
+	return engine.GitDiff{}, nil
+}
+
 func (s *dispatcherStub) SubscribeOperationEvents(ctx context.Context, r engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error) {
 	if s.subscribeFn != nil {
 		return s.subscribeFn(ctx, r)
@@ -144,6 +168,8 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	var listedCheckpoints engine.ListSessionCheckpointsRequest
 	var restoredCheckpoint engine.RestoreSessionCheckpointRequest
 	var acknowledgedCheckpoint engine.AcknowledgeSessionCheckpointReviewRequest
+	var gitStatusRequest engine.GetGitStatusRequest
+	var gitDiffRequest engine.GetGitDiffRequest
 	usageReport := engine.UsageReport{
 		Requests:               4,
 		UnknownPricingRequests: 1,
@@ -179,6 +205,17 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		usageExportFn: func(_ context.Context, filter engine.UsageReportFilter) (engine.UsageCSVExport, error) {
 			requestedUsageFilter = filter
 			return usageExport, nil
+		},
+		gitRepositoriesFn: func(context.Context, engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error) {
+			return engine.ListGitRepositoriesResult{Repositories: []engine.GitRepository{{Path: ".", Name: "coder"}}}, nil
+		},
+		gitStatusFn: func(_ context.Context, request engine.GetGitStatusRequest) (engine.GitStatus, error) {
+			gitStatusRequest = request
+			return engine.GitStatus{RepositoryPath: request.RepositoryPath, Branch: "main", Clean: true, Files: []engine.GitFileStatus{}}, nil
+		},
+		gitDiffFn: func(_ context.Context, request engine.GetGitDiffRequest) (engine.GitDiff, error) {
+			gitDiffRequest = request
+			return engine.GitDiff{RepositoryPath: request.RepositoryPath, Path: request.Path, Content: "diff --git a/file b/file", Bytes: 24}, nil
 		},
 		listFn: func(context.Context) ([]engine.Session, error) {
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
@@ -234,6 +271,9 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"models.select", "{\"provider\":\"lm_studio\",\"base_url\":\"http://localhost:1234/v1\",\"model\":\"qwen-local\"}"},
 		{"usage.report.get", "{\"provider\":\"openai\",\"model\":\"gpt-test\"}"},
 		{"usage.export.csv", "{\"provider\":\"openai\",\"model\":\"gpt-test\"}"},
+		{"git.repositories.list", "{}"},
+		{"git.status.get", "{\"repository_path\":\"packages/api\"}"},
+		{"git.diff.get", "{\"repository_path\":\"packages/api\",\"path\":\"src/main.go\",\"staged\":true,\"context_lines\":5}"},
 	} {
 		result, failure := d.dispatch(dispatcherRequest(tc.method, tc.params))
 		if failure != nil {
@@ -303,6 +343,13 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	if requestedUsageFilter.Provider != "openai" || requestedUsageFilter.Model != "gpt-test" {
 		t.Fatalf("usage filter = %#v", requestedUsageFilter)
 	}
+	if gitStatusRequest.RepositoryPath != "packages/api" {
+		t.Fatalf("Git status request = %#v", gitStatusRequest)
+	}
+	if gitDiffRequest.RepositoryPath != "packages/api" || gitDiffRequest.Path != "src/main.go" ||
+		!gitDiffRequest.Staged || gitDiffRequest.ContextLines != 5 {
+		t.Fatalf("Git diff request = %#v", gitDiffRequest)
+	}
 
 	if listedCheckpoints.SessionID != sessionID {
 		t.Fatalf("checkpoint list request = %#v", listedCheckpoints)
@@ -328,6 +375,14 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	_, failure = d.dispatch(dispatcherRequest("usage.report.get", "{\"unexpected\":true}"))
 	if failure == nil || failure.code != "invalid_argument" {
 		t.Fatalf("unknown usage filter field failure = %#v", failure)
+	}
+	_, failure = d.dispatch(dispatcherRequest("git.status.get", "{\"repository_path\":\".\",\"unexpected\":true}"))
+	if failure == nil || failure.code != "invalid_argument" {
+		t.Fatalf("unknown Git status field failure = %#v", failure)
+	}
+	_, failure = d.dispatch(dispatcherRequest("git.diff.get", "{\"repository_path\":\".\",\"context_lines\":99}"))
+	if failure != nil {
+		t.Fatalf("Git diff parameter validation belongs to the service; decode should succeed: %#v", failure)
 	}
 	_, failure = d.dispatch(dispatcherRequest("future.method", "{}"))
 	if failure == nil || failure.code != "method_not_found" {
