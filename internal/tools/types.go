@@ -35,9 +35,14 @@ type readFileOutput struct {
 	Truncated bool   `json:"truncated"`
 }
 
+type gitStatusInput struct {
+	RepositoryPath string `json:"repository_path,omitempty" description:"Repository path relative to the workspace. Defaults to the workspace root."`
+}
+
 type gitDiffInput struct {
-	Staged bool   `json:"staged,omitempty" description:"When true, show the staged diff."`
-	Path   string `json:"path,omitempty" description:"Optional file path to limit the diff."`
+	RepositoryPath string `json:"repository_path,omitempty" description:"Repository path relative to the workspace. Defaults to the workspace root."`
+	Staged         bool   `json:"staged,omitempty" description:"When true, show the staged diff."`
+	Path           string `json:"path,omitempty" description:"Optional file path relative to the selected repository."`
 }
 
 type commandOutput struct {

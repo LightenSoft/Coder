@@ -141,6 +141,16 @@ type EngineService interface {
 	// reject changes while an operation or approval is unresolved.
 	SelectModel(ctx context.Context, request SelectModelRequest) (ModelSnapshot, error)
 
+	// ListGitRepositories discovers repositories and linked worktrees under the
+	// canonical workspace. Returned repository paths are workspace-relative.
+	ListGitRepositories(ctx context.Context, request ListGitRepositoriesRequest) (ListGitRepositoriesResult, error)
+
+	// GetGitStatus returns bounded branch and working-tree state for one repository.
+	GetGitStatus(ctx context.Context, request GetGitStatusRequest) (GitStatus, error)
+
+	// GetGitDiff returns a bounded staged or unstaged diff for one repository.
+	GetGitDiff(ctx context.Context, request GetGitDiffRequest) (GitDiff, error)
+
 	// Close stops accepting requests, cancels active operations, waits for
 	// owned work to settle subject to ctx, and releases process resources.
 	// It is safe to call more than once.

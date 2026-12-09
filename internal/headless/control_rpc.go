@@ -510,6 +510,30 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		value, err := d.service.ExportUsageCSV(ctx, filter)
 		return engineDispatchResult(value, err)
 
+	case "git.repositories.list":
+		var params engine.ListGitRepositoriesRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.repositories.list parameters are invalid", false)
+		}
+		value, err := d.service.ListGitRepositories(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "git.status.get":
+		var params engine.GetGitStatusRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.status.get parameters are invalid", false)
+		}
+		value, err := d.service.GetGitStatus(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "git.diff.get":
+		var params engine.GetGitDiffRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.diff.get parameters are invalid", false)
+		}
+		value, err := d.service.GetGitDiff(ctx, params)
+		return engineDispatchResult(value, err)
+
 	case "operations.events.subscribe":
 		var params struct {
 			OperationID   string  `json:"operation_id"`
