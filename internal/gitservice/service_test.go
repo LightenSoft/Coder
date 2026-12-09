@@ -661,6 +661,121 @@ func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
 	}
 }
 
+func TestResetLastCommitSoftStagesLatestCommitAndPreservesWorkingTree(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "baseline.txt"), []byte("baseline\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "baseline.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	initialSHA := runGitSetup(t, root, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(root, "committed.txt"), []byte("commit me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "committed.txt")
+	runGitSetup(t, root, "commit", "-qm", "latest commit to undo")
+
+	// These changes are made after the latest commit. A soft reset must keep
+	// the staged addition in the index and leave the other worktree changes
+	// exactly where they were.
+	if err := os.WriteFile(filepath.Join(root, "pre-staged.txt"), []byte("already staged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "pre-staged.txt")
+	if err := os.WriteFile(filepath.Join(root, "baseline.txt"), []byte("working tree edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("untracked data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestService(t, root)
+	before, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.HeadCommitSHA == "" || !before.HeadHasParent || before.HeadCommitSubject != "latest commit to undo" {
+		t.Fatalf("latest commit metadata = %#v", before)
+	}
+
+	result, err := service.ResetLastCommitSoft(context.Background(), engine.ResetSoftGitCommitRequest{
+		RepositoryPath: ".",
+		ExpectedHeadCommitSHA: before.HeadCommitSHA,
+		ExpectedStatusSnapshotID: before.StatusSnapshotID,
+		ExpectedIndexSnapshotID: before.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runGitSetup(t, root, "rev-parse", "HEAD"); got != initialSHA {
+		t.Fatalf("HEAD after soft reset = %q, want parent %q", got, initialSHA)
+	}
+	committedFile := findGitFileStatus(t, result.Status, "committed.txt")
+	if !committedFile.Staged || committedFile.Unstaged {
+		t.Fatalf("latest commit content was not returned to staging: %#v", committedFile)
+	}
+	preStagedFile := findGitFileStatus(t, result.Status, "pre-staged.txt")
+	if !preStagedFile.Staged {
+		t.Fatalf("pre-existing staged content was not preserved: %#v", preStagedFile)
+	}
+	baselineFile := findGitFileStatus(t, result.Status, "baseline.txt")
+	if !baselineFile.Unstaged || baselineFile.Staged {
+		t.Fatalf("unstaged working-tree edit changed during soft reset: %#v", baselineFile)
+	}
+	untrackedFile := findGitFileStatus(t, result.Status, "untracked.txt")
+	if !untrackedFile.Untracked {
+		t.Fatalf("untracked file changed during soft reset: %#v", untrackedFile)
+	}
+	content, err := os.ReadFile(filepath.Join(root, "baseline.txt"))
+	if err != nil || string(content) != "working tree edit\n" {
+		t.Fatalf("working-tree content after soft reset = %q, err %v", content, err)
+	}
+}
+
+func TestResetLastCommitSoftRejectsStaleSnapshotsAndInitialCommit(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "file.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	service := newTestService(t, root)
+
+	initial, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.HeadHasParent {
+		t.Fatalf("initial commit unexpectedly reports a parent: %#v", initial)
+	}
+	_, err = service.ResetLastCommitSoft(context.Background(), engine.ResetSoftGitCommitRequest{
+		RepositoryPath: ".", ExpectedHeadCommitSHA: initial.HeadCommitSHA,
+		ExpectedStatusSnapshotID: initial.StatusSnapshotID, ExpectedIndexSnapshotID: initial.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("initial commit soft reset error = %v, want failed_precondition", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "file.txt")
+	runGitSetup(t, root, "commit", "-qm", "second")
+	_, err = service.ResetLastCommitSoft(context.Background(), engine.ResetSoftGitCommitRequest{
+		RepositoryPath: ".", ExpectedHeadCommitSHA: initial.HeadCommitSHA,
+		ExpectedStatusSnapshotID: initial.StatusSnapshotID, ExpectedIndexSnapshotID: initial.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("stale soft reset error = %v, want failed_precondition", err)
+	}
+	if got := runGitSetup(t, root, "log", "-1", "--format=%s"); got != "second" {
+		t.Fatalf("stale request changed latest commit: %q", got)
+	}
+}
+
 func findGitFileStatus(t *testing.T, status engine.GitStatus, path string) engine.GitFileStatus {
 	t.Helper()
 	for _, file := range status.Files {
