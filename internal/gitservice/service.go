@@ -206,6 +206,13 @@ func (s *Service) getStatusLocked(ctx context.Context, root, repositoryPath stri
 	}
 	status.CommitIdentityConfigured = s.hasCommitIdentity(ctx, root)
 	status.Operation = s.operationState(ctx, root)
+	headSHA, headSubject, headHasParent, headErr := s.headCommitMetadata(ctx, root)
+	if headErr != nil {
+		return engine.GitStatus{}, headErr
+	}
+	status.HeadCommitSHA = headSHA
+	status.HeadCommitSubject = headSubject
+	status.HeadHasParent = headHasParent
 	if err := contextServiceError(ctx); err != nil {
 		return engine.GitStatus{}, err
 	}
@@ -449,6 +456,28 @@ func (s *Service) hasHead(ctx context.Context, root string) (bool, error) {
 	return len(bytes.TrimSpace(output)) > 0, nil
 }
 
+func (s *Service) headCommitMetadata(ctx context.Context, root string) (string, string, bool, error) {
+	output, _, err := s.runGitAllowExit(ctx, root, maxGitErrorBytes, []int{1, 128},
+		"rev-list", "--parents", "-n", "1", "HEAD",
+	)
+	if err != nil {
+		return "", "", false, err
+	}
+	fields := strings.Fields(string(output))
+	if len(fields) == 0 {
+		return "", "", false, nil
+	}
+	subjectOutput, _, err := s.runGit(ctx, root, maxGitErrorBytes, "show", "-s", "--format=%s", "HEAD")
+	if err != nil {
+		return "", "", false, err
+	}
+	subject := strings.TrimSpace(string(subjectOutput))
+	if len(subject) > 512 {
+		subject = subject[:512]
+	}
+	return fields[0], subject, len(fields) > 1, nil
+}
+
 // DiscardChanges restores only the selected file's working-tree state. Staged
 // changes are preserved, and untracked files are removed only after the exact
 // working-tree diff snapshot has been checked again under the repository lock.
@@ -583,6 +612,67 @@ func (s *Service) CommitChanges(ctx context.Context, request engine.CommitGitCha
 		CommitSHA:      strings.TrimSpace(string(commitOutput)),
 		Status:         refreshed,
 	}, nil
+}
+
+// ResetLastCommitSoft implements git reset --soft HEAD~1. It moves the
+// current branch/ref back one commit while preserving both the index and
+// working tree, so the removed commit's changes become staged.
+func (s *Service) ResetLastCommitSoft(ctx context.Context, request engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.ready(ctx); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if request.ExpectedHeadCommitSHA == "" || request.ExpectedStatusSnapshotID == "" || request.ExpectedIndexSnapshotID == "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument,
+			"expected_head_commit_sha, expected_status_snapshot_id and expected_index_snapshot_id are required", false, nil)
+	}
+	root, repositoryPath, err := s.repositoryRoot(ctx, request.RepositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	lock := s.repositoryLock(root)
+	lock.Lock()
+	defer lock.Unlock()
+
+	status, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if status.FilesTruncated || status.StatusSnapshotID == "" || status.IndexSnapshotID == "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+			"repository status or index is incomplete; refresh before undoing the latest commit", true, nil)
+	}
+	if status.StatusSnapshotID != request.ExpectedStatusSnapshotID ||
+		status.IndexSnapshotID != request.ExpectedIndexSnapshotID ||
+		status.HeadCommitSHA != request.ExpectedHeadCommitSHA {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+			"repository, index or latest commit changed; refresh before undoing the latest commit", true, nil)
+	}
+	if status.Operation != "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+			"finish the current Git operation before undoing the latest commit", false, nil)
+	}
+	for _, file := range status.Files {
+		if file.Conflicted {
+			return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+				"resolve conflicted files before undoing the latest commit", false, nil)
+		}
+	}
+	if !status.HeadHasParent {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+			"the initial commit has no parent and cannot be undone with HEAD~1", false, nil)
+	}
+
+	if _, _, err := s.runGit(ctx, root, maxGitErrorBytes, "reset", "--soft", "HEAD~1"); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	refreshed, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	return engine.GitMutationResult{RepositoryPath: repositoryPath, Status: refreshed}, nil
 }
 
 func hashSnapshotParts(parts ...string) string {
