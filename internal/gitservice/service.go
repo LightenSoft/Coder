@@ -243,7 +243,7 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 		if untracked {
 			arguments = []string{
 				"diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color",
-				fmt.Sprintf("--unified=%d", contextLines), "--", "/dev/null", relativePath,
+				fmt.Sprintf("--unified=%d", contextLines), "--", os.DevNull, relativePath,
 			}
 		} else {
 			arguments = append(arguments, "--", ":(literal)"+relativePath)
