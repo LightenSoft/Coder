@@ -52,6 +52,7 @@ var controlCapabilities = []string{
 	"git.unstage",
 	"git.discard",
 	"git.commit",
+	"git.reset.soft",
 }
 
 // serveControlProtocol owns process stdin/stdout after the bootstrap readiness
