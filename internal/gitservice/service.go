@@ -347,15 +347,41 @@ func (s *Service) repositoryRelativePath(repositoryRoot, requested string) (stri
 		return "", engine.NewServiceError(engine.CodePermissionDenied, "diff path must remain inside the selected repository", false, nil)
 	}
 	candidate := filepath.Join(repositoryRoot, clean)
-	resolved, err := s.workspace.Resolve(candidate, false)
-	if err != nil {
-		return "", engine.NewServiceError(engine.CodePermissionDenied, "diff path is invalid or escapes the workspace", false, err)
+
+	// Resolve an existing leaf (including a symlink) and reject targets outside
+	// the selected repository. If the leaf does not exist yet, resolve its
+	// nearest existing parent so a symlinked directory cannot redirect the
+	// Git pathspec into another repository or outside the workspace.
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err == nil {
+		if !within(repositoryRoot, resolved) || !within(s.workspace.Root, resolved) {
+			return "", engine.NewServiceError(engine.CodePermissionDenied, "diff path resolves outside the selected repository", false, nil)
+		}
+		return filepath.ToSlash(clean), nil
 	}
-	relative, err := filepath.Rel(repositoryRoot, resolved)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-		return "", engine.NewServiceError(engine.CodePermissionDenied, "diff path must remain inside the selected repository", false, err)
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", engine.NewServiceError(engine.CodePermissionDenied, "diff path could not be safely resolved", false, err)
 	}
-	return filepath.ToSlash(relative), nil
+
+	parent := filepath.Dir(candidate)
+	for {
+		resolvedParent, evalErr := filepath.EvalSymlinks(parent)
+		if evalErr == nil {
+			if !within(repositoryRoot, resolvedParent) || !within(s.workspace.Root, resolvedParent) {
+				return "", engine.NewServiceError(engine.CodePermissionDenied, "diff path parent resolves outside the selected repository", false, nil)
+			}
+			break
+		}
+		if !errors.Is(evalErr, os.ErrNotExist) {
+			return "", engine.NewServiceError(engine.CodePermissionDenied, "diff path parent could not be safely resolved", false, evalErr)
+		}
+		next := filepath.Dir(parent)
+		if next == parent {
+			return "", engine.NewServiceError(engine.CodePermissionDenied, "diff path parent could not be resolved", false, nil)
+		}
+		parent = next
+	}
+	return filepath.ToSlash(clean), nil
 }
 
 func within(root, candidate string) bool {
