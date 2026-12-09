@@ -261,9 +261,21 @@ func TestAgentOperationExecutorPropagatesStreamAndRunErrors(t *testing.T) {
 	if !errors.Is(err, streamErr) {
 		t.Fatalf("stream error = %v, want wrapped %v", err, streamErr)
 	}
-	if len(failedEvents) != 1 || failedEvents[0].Type != engine.EventNarrationDelta ||
-		failedEvents[0].Text == nil || failedEvents[0].Text.Text != "partial" {
-		t.Fatalf("failed partial output must remain narration, got %#v", failedEvents)
+	narrationCount, assistantCount := 0, 0
+	for _, event := range failedEvents {
+		switch event.Type {
+		case engine.EventNarrationDelta:
+			narrationCount++
+			if event.Text == nil || event.Text.Channel != engine.TextChannelNarration ||
+				event.Text.Text != "partial" {
+				t.Fatalf("failed narration event = %#v", event.Text)
+			}
+		case engine.EventAssistantDelta:
+			assistantCount++
+		}
+	}
+	if narrationCount != 1 || assistantCount != 0 {
+		t.Fatalf("failed partial output must remain narration, events = %#v", failedEvents)
 	}
 
 	runErr := errors.New("preflight failed")
