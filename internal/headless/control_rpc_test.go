@@ -407,11 +407,13 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		t.Fatalf("Git diff request = %#v", gitDiffRequest)
 	}
 	if gitStageRequest.RepositoryPath != "packages/api" || len(gitStageRequest.Paths) != 1 ||
-		gitStageRequest.Paths[0] != "src/main.go" || gitStageRequest.ExpectedStatusSnapshotID != "status-snapshot" {
+		gitStageRequest.Paths[0] != "src/main.go" || gitStageRequest.ExpectedStatusSnapshotID != "status-snapshot" ||
+		gitStageRequest.ExpectedIndexSnapshotID != "index-snapshot" {
 		t.Fatalf("Git stage request = %#v", gitStageRequest)
 	}
 	if gitUnstageRequest.RepositoryPath != "packages/api" || len(gitUnstageRequest.Paths) != 1 ||
-		gitUnstageRequest.Paths[0] != "src/main.go" || gitUnstageRequest.ExpectedStatusSnapshotID != "status-snapshot" {
+		gitUnstageRequest.Paths[0] != "src/main.go" || gitUnstageRequest.ExpectedStatusSnapshotID != "status-snapshot" ||
+		gitUnstageRequest.ExpectedIndexSnapshotID != "index-snapshot" {
 		t.Fatalf("Git unstage request = %#v", gitUnstageRequest)
 	}
 	if gitDiscardRequest.RepositoryPath != "packages/api" || gitDiscardRequest.Path != "src/main.go" ||
