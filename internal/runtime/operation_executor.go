@@ -426,13 +426,9 @@ func mapAgentStreamEvent(
 ) (engine.Event, bool, error) {
 	switch value.Type {
 	case agentic.StreamEventTextDelta:
-		if value.Delta == "" {
-			return engine.Event{}, false, nil
-		}
-		return engine.Event{
-			Type: engine.EventAssistantDelta,
-			Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: value.Delta},
-		}, true, nil
+		// The executor buffers these fragments and classifies them only when
+		// it reaches a tool boundary or knows the run completed successfully.
+		return engine.Event{}, false, nil
 
 	case agentic.StreamEventThinkingDelta:
 		if value.Delta == "" {
