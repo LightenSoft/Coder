@@ -254,6 +254,59 @@ func TestStatusDetectsInProgressMerge(t *testing.T) {
 	}
 }
 
+func TestUntrackedBinaryDiffIsMarkedAsBinary(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	binary := []byte{0, 1, 2, 3, 0, 255, 10}
+	if err := os.WriteFile(filepath.Join(root, "binary.dat"), binary, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	service := newTestService(t, root)
+	diff, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: ".", Path: "binary.dat",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diff.Binary {
+		t.Fatalf("binary diff was not marked: %#v", diff)
+	}
+}
+
+func TestMissingCommitIdentityIsReportedInStatus(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	service := newTestService(t, root)
+	status, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.CommitIdentityConfigured {
+		t.Fatalf("status should report missing identity: %#v", status)
+	}
+}
+
+func TestRepositoryPathCannotResolveThroughWorkspaceSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	initTestRepository(t, outside)
+	if err := os.Symlink(outside, filepath.Join(root, "outside-link")); err != nil {
+		t.Fatal(err)
+	}
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := newTestService(t, root)
+	_, err = service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "outside-link"})
+	if code, ok := engine.ErrorCodeOf(err); !ok || code != engine.CodeInvalidArgument {
+		t.Fatalf("symlink repository escape error = %v (%v)", err, code)
+	}
+}
+
 func TestGitUnavailableIsReportedWithoutFailingConstruction(t *testing.T) {
 	root := t.TempDir()
 	w, err := workspace.New(root)
