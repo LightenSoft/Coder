@@ -273,6 +273,11 @@ func validateJournalRecord(record operationJournalRecord) error {
 	if record.Operation.Kind != OperationKindPrompt || !validOperationState(record.Operation.State) {
 		return errors.New("operation kind or state is invalid")
 	}
+	if record.Operation.RetryOfOperationID != "" {
+		if err := validateOperationID(record.Operation.RetryOfOperationID); err != nil {
+			return fmt.Errorf("retry source operation ID: %w", err)
+		}
+	}
 	return nil
 }
 
