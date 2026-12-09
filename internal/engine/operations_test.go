@@ -728,9 +728,9 @@ func TestSubmitOperationRetriesOnlyRetryableFailedOperation(t *testing.T) {
 	}
 
 	retried, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
-		SessionID: testSessionID,
-		IdempotencyKey: "second-attempt",
-		Prompt: "Inspect the API contract",
+		SessionID:          testSessionID,
+		IdempotencyKey:     "second-attempt",
+		Prompt:             "Inspect the API contract",
 		RetryOfOperationID: first.ID,
 	})
 	if err != nil {
@@ -778,9 +778,9 @@ func TestSubmitOperationRejectsRetryOfNonRetryableFailure(t *testing.T) {
 	waitForOperationState(t, manager, first.ID, OperationStateFailed)
 
 	_, err = manager.SubmitOperation(context.Background(), SubmitOperationRequest{
-		SessionID: testSessionID,
-		IdempotencyKey: "unsafe-retry",
-		Prompt: "Change infrastructure",
+		SessionID:          testSessionID,
+		IdempotencyKey:     "unsafe-retry",
+		Prompt:             "Change infrastructure",
 		RetryOfOperationID: first.ID,
 	})
 	if !IsCode(err, CodeFailedPrecondition) {
