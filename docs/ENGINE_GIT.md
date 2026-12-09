@@ -101,5 +101,5 @@ The desktop host has typed Rust/TypeScript adapters and a Source Control view.
 Its P5-05 read-only discovery/status/diff scenarios remain in the companion
 desktop validation guide at
 https://github.com/LightenSoft/Coder-IDE/blob/main/docs/testing/phase-5-read-only-git.md.
-P5-06 adds stage, unstage, discard and commit scenarios to the P5-06 desktop
-validation guide.
+P5-06 stage, unstage, discard and commit scenarios are documented in the
+[Git mutation validation guide](https://github.com/LightenSoft/Coder-IDE/blob/main/docs/testing/phase-5-git-mutations.md).
