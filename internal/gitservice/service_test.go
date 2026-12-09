@@ -322,7 +322,7 @@ func TestStageAndUnstagePathsUseFreshStatusAndLiteralPathspecs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, selectedPath), []byte("newer staged content\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runGitSetup(t, root, "add", "-f", selectedPath)
+	runGitSetup(t, root, "add", "-f", "--", selectedPath)
 	updatedIndexStatus, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
 	if err != nil {
 		t.Fatal(err)
