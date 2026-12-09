@@ -499,6 +499,12 @@ is assigned while holding the serialized stdout writer lock. The nested
 engine-event sequence is scoped to its operation and is the resume cursor.
 The host correlates events using both `subscription_id` and `operation_id`.
 
+Text-bearing events use the nested event's `type` and `text.channel` together:
+`narration.delta` / `narration` carries a transient, user-visible working
+update flushed before a tool call; `assistant.delta` / `assistant` carries
+the completed user-facing response; and `thinking.delta` / `thinking`
+remains the provider thinking preview. Narration is not transcript data.
+
 The server emits `operation.stream.closed` with the subscription ID,
 operation ID and a bounded reason when a subscription ends naturally or due
 to overflow. The host can cancel a live subscription with
