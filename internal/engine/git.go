@@ -38,8 +38,9 @@ type GitFileStatus struct {
 	Deleted        bool   `json:"deleted,omitempty"`
 }
 
-// GitStatus is a bounded snapshot. Snapshot IDs bind later mutations to the
-// exact status/index state the UI showed when the user selected an action.
+// GitStatus is a bounded snapshot. StatusSnapshotID fingerprints porcelain
+// state; IndexSnapshotID fingerprints the staged index entries. Mutations require
+// both tokens so stale UI state cannot act on a changed status or index.
 type GitStatus struct {
 	RepositoryPath           string          `json:"repository_path"`
 	Branch                   string          `json:"branch,omitempty"`
@@ -68,7 +69,8 @@ type GetGitDiffRequest struct {
 
 // GitDiff is a bounded diff snapshot. Bytes reports the full output size even
 // when Content has been truncated. SnapshotID fingerprints the complete diff
-// and selected working-tree file, not just the displayed preview.
+// and, when safely available, the selected working-tree file. It is empty when
+// a complete working-tree fingerprint is not safe or practical.
 type GitDiff struct {
 	RepositoryPath string `json:"repository_path"`
 	Path           string `json:"path,omitempty"`
@@ -81,8 +83,8 @@ type GitDiff struct {
 }
 
 // MutateGitPathsRequest stages or unstages a set of exact repository-relative
-// paths. ExpectedStatusSnapshotID prevents stale UI selections from being
-// applied after the working-tree status has changed.
+// paths. Both expected snapshot IDs prevent stale selections from being applied
+// after either working-tree status or staged index contents have changed.
 type MutateGitPathsRequest struct {
 	RepositoryPath            string   `json:"repository_path"`
 	Paths                     []string `json:"paths"`
