@@ -181,7 +181,7 @@ func (x agentOperationExecutor) ExecuteOperation(
 	if err != nil {
 		return engine.OperationResult{}, err
 	}
-	if x.sessions != nil {
+	if x.sessions != nil && operation.RetryOfOperationID == "" {
 		if err := x.sessions.Append(operation.SessionID, session.Record{
 			Type: "user", Content: prompt, Status: "accepted",
 		}); err != nil {
