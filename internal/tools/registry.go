@@ -16,6 +16,8 @@ import (
 	"github.com/ubpat16/coder/internal/commandsafety"
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/executil"
+	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/gitservice"
 	"github.com/ubpat16/coder/internal/session"
 	sshclient "github.com/ubpat16/coder/internal/ssh"
 	"github.com/ubpat16/coder/internal/websearch"
@@ -24,6 +26,7 @@ import (
 
 type Registry struct {
 	workspace                   *workspace.Workspace
+	gitService                  *gitservice.Service
 	limits                      config.LimitsConfig
 	ssh                         sshclient.Client
 	approval                    *approval.Broker
@@ -40,6 +43,15 @@ type Registry struct {
 }
 
 func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Broker, plans *session.Store, activityBrokers ...*activityevents.Broker) *Registry {
+	return NewRegistryWithGitService(w, cfg, broker, plans, nil, activityBrokers...)
+}
+
+// NewRegistryWithGitService wires Agent tools to the same read-only Git
+// service used by the host RPC layer.
+func NewRegistryWithGitService(w *workspace.Workspace, cfg config.Config, broker *approval.Broker, plans *session.Store, git *gitservice.Service, activityBrokers ...*activityevents.Broker) *Registry {
+	if git == nil {
+		git = gitservice.New(w)
+	}
 	var workspaceRoot string
 	if w != nil {
 		workspaceRoot = w.Root
@@ -52,7 +64,7 @@ func NewRegistry(w *workspace.Workspace, cfg config.Config, broker *approval.Bro
 		activityBroker = activityBrokers[0]
 	}
 	return &Registry{
-		workspace: w, limits: cfg.Limits, webConfig: cfg.Web, plans: plans,
+		workspace: w, gitService: git, limits: cfg.Limits, webConfig: cfg.Web, plans: plans,
 		autoApproveFileMutations:    cfg.Workspace.AutoApproveFileMutations,
 		approvalPolicy:              cfg.Workspace.EffectiveApprovalPolicy(),
 		autoApproveSafeCommands:     cfg.Workspace.AutoApproveSafeCommands,
@@ -118,33 +130,34 @@ func (r *Registry) addReadTools(agent *agentic.Agent) error {
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "git_status", "Show the current Git working tree status. Read-only.", func(ctx context.Context, in emptyInput) (commandOutput, error) {
+	if err := addAuto(agent, "git_repositories", "List Git repositories and worktrees inside the current workspace. Read-only.", func(ctx context.Context, _ emptyInput) (engine.ListGitRepositoriesResult, error) {
 		if err := r.acquire(ctx); err != nil {
-			return commandOutput{}, err
+			return engine.ListGitRepositoriesResult{}, err
 		}
 		defer r.release()
-		return r.fixedCommand(ctx, "git", "status", "--short", "--branch")
+		return r.gitService.ListRepositories(ctx, engine.ListGitRepositoriesRequest{})
 	}); err != nil {
 		return err
 	}
-	if err := addAuto(agent, "git_diff", "Show the current unstaged and staged Git diff. Read-only.", func(ctx context.Context, in gitDiffInput) (commandOutput, error) {
+	if err := addAuto(agent, "git_status", "Show branch, upstream, staged, unstaged, untracked and conflicted-file state for a workspace repository. repository_path is relative to the workspace; use \".\" for the root repository. Read-only.", func(ctx context.Context, in gitStatusInput) (engine.GitStatus, error) {
 		if err := r.acquire(ctx); err != nil {
-			return commandOutput{}, err
+			return engine.GitStatus{}, err
 		}
 		defer r.release()
-		args := []string{"diff", "--no-ext-diff", "--no-color"}
-		if in.Staged {
-			args = append(args, "--cached")
+		return r.gitService.GetStatus(ctx, engine.GetGitStatusRequest{RepositoryPath: in.RepositoryPath})
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "git_diff", "Show a bounded staged or unstaged diff for one workspace repository. repository_path is relative to the workspace; path is relative to the repository. Both values must remain inside the workspace. Read-only.", func(ctx context.Context, in gitDiffInput) (engine.GitDiff, error) {
+		if err := r.acquire(ctx); err != nil {
+			return engine.GitDiff{}, err
 		}
-		if in.Path != "" {
-			path, err := r.workspace.Resolve(in.Path, false)
-			if err != nil {
-				return commandOutput{}, err
-			}
-			rel, _ := filepath.Rel(r.workspace.Root, path)
-			args = append(args, "--", rel)
-		}
-		return r.fixedCommand(ctx, "git", args...)
+		defer r.release()
+		return r.gitService.GetDiff(ctx, engine.GetGitDiffRequest{
+			RepositoryPath: in.RepositoryPath,
+			Path: in.Path,
+			Staged: in.Staged,
+		})
 	}); err != nil {
 		return err
 	}
