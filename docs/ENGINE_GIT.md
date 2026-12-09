@@ -1,32 +1,69 @@
 # Workspace Git service
 
-The headless engine exposes a single read-only `gitservice.Service` per
-workspace. Coder Agent tools and desktop hosts use that same service through
-the transport-neutral `engine.EngineService` contract.
+The headless engine owns one gitservice.Service per workspace. Coder Agent
+read-only Git tools and desktop hosts use that same service through the
+transport-neutral engine.EngineService contract. The renderer never executes
+Git or receives general shell/process access.
 
 ## Host RPC methods
 
 | Method | Request | Result |
 | --- | --- | --- |
-| `git.repositories.list` | Empty object | Workspace-relative repositories and worktrees |
-| `git.status.get` | `repository_path` | Branch/upstream metadata and changed-file status |
-| `git.diff.get` | `repository_path`, optional `path`, `staged`, optional `context_lines` | Bounded staged or working-tree diff |
+| git.repositories.list | Empty object | Workspace-relative repositories and worktrees |
+| git.status.get | repository_path | Branch/upstream metadata, changed files and mutation snapshot tokens |
+| git.diff.get | repository_path, optional path, staged, optional context_lines | Bounded staged or working-tree diff and preview snapshot token |
+| git.stage | repository_path, paths, expected status and index snapshot IDs | Stages only the selected paths and returns fresh status |
+| git.unstage | repository_path, paths, expected status and index snapshot IDs | Removes selected paths from the index and returns fresh status |
+| git.discard | repository_path, path, expected diff snapshot ID | Discards working-tree changes for one path and returns fresh status |
+| git.commit | repository_path, message, expected index snapshot ID | Commits the staged index and returns commit SHA plus fresh status |
 
 All repository paths are relative to the canonical workspace root. A repository
-at the workspace root is represented as `.`. Diff paths are relative to the
-selected repository. The service rejects absolute paths, traversal, and
-symlinks that resolve outside the selected repository or workspace.
+at the workspace root is represented as ".". Diff and mutation paths are
+relative to the selected repository. The service rejects absolute paths,
+traversal, non-normalized mutation paths, duplicate selections, and symlinks
+that resolve outside the selected repository or workspace.
+
+## Mutation semantics
+
+- Stage and unstage accept 1–100 exact repository-relative paths. Each request
+  must carry both the current status snapshot and index snapshot returned by
+  git.status.get. If either has changed, the request fails with
+  failed_precondition and asks the UI to refresh.
+- Stage uses git add with literal pathspecs. It can stage a working-tree
+  change, an untracked file, or an explicit conflict resolution. It does not
+  stage paths that are no longer changed.
+- Unstage preserves working-tree contents. With an existing HEAD it uses
+  git restore --staged; in an unborn repository it removes staged additions
+  from the index with git rm --cached. Conflicted paths are rejected.
+- Discard is restricted to one current working-tree path. The service
+  regenerates the selected diff while holding the per-repository lock and
+  compares its complete snapshot token with the preview the user confirmed.
+  Tracked paths are restored from the index, preserving staged content.
+  Untracked paths are removed with a path-scoped git clean -f. Conflicted
+  paths are rejected. If the file changed after preview, discard is refused.
+- Commit requires a non-empty message (maximum 64 KiB), configured author
+  identity, no unresolved conflicts, and the current index snapshot. The message
+  is sent through stdin to git commit --file -; it is never interpolated
+  into a command. Git hooks and signing remain enabled. Only the staged index
+  is committed; unstaged and untracked content is not added automatically.
+- The engine serializes requests per canonical repository/worktree. Stale
+  snapshots are rejected; mutations are not silently retried.
+- Large or special working-tree files remain diff-previewable, but do not
+  receive a discard token when the service cannot safely fingerprint their
+  contents within its snapshot limit. The UI must keep discard disabled when
+  no snapshot token is returned.
 
 ## Agent tools
 
-The Agent registry exposes the same service through:
+The Agent registry exposes the shared read-only service through:
 
-- `git_repositories`
-- `git_status`
-- `git_diff`
+- git_repositories
+- git_status
+- git_diff
 
-The registry created by `Runtime` receives the Runtime-owned Git service;
-there is no second Git implementation in the Agent tool handlers.
+The registry created by Runtime receives the Runtime-owned Git service;
+there is no second Git implementation in the Agent tool handlers. Git mutation
+RPCs are host/UI operations and are not exposed as Agent tools.
 
 ## Safety and resource limits
 
@@ -34,21 +71,18 @@ there is no second Git implementation in the Agent tool handlers.
   shell command strings are constructed.
 - Repository roots are resolved by Git and canonicalized before use.
 - Git environment variables are removed so callers cannot redirect the index,
-  worktree, config injection or executable behavior.
+  worktree, configuration or executable behavior.
 - External diff drivers and text-conversion filters are disabled.
 - Interactive Git prompts and pagers are disabled.
 - Repository discovery is capped at 128 results, 20,000 directories and depth
   16. Common generated/vendor directories are skipped.
 - Status output is capped at 2 MiB and 2,000 file entries.
-- Diff output is capped at 1 MiB. The DTO reports the total byte count and
-  whether the preview was truncated; binary results are marked explicitly.
+- Diff output is capped at 1 MiB. The DTO reports total bytes and whether the
+  preview was truncated; binary results are marked explicitly.
+- Discard snapshot hashing is bounded to regular files no larger than 32 MiB.
 - Requests for the same repository are serialized through the shared service.
 - Git being unavailable does not prevent engine startup; requests return a
-  typed `unavailable` service error.
-
-This phase is read-only. Staging, unstaging, discarding, committing, switching
-branches, and other Git mutations are intentionally deferred to the next Git
-phase.
+  typed unavailable service error.
 
 ## Validation
 
@@ -60,9 +94,12 @@ make lint
 GOOS=darwin GOARCH=arm64 SIDECAR_TARGET_TRIPLE=aarch64-apple-darwin make build-engine-sidecar
 ```
 
-The formatter target `make fmt` formats every Go file in the repository. For
-a focused formatting pass, run `gofmt` on the changed Go files.
+The formatter target make fmt formats every Go file in the repository. For
+a focused formatting pass, run gofmt on the changed Go files.
 
-The desktop host has its own typed Rust/TypeScript adapters and Source Control
-view. Its manual scenarios are documented in the companion
-[desktop validation guide](https://github.com/LightenSoft/Coder-IDE/blob/main/docs/testing/phase-5-read-only-git.md).
+The desktop host has typed Rust/TypeScript adapters and a Source Control view.
+Its P5-05 read-only discovery/status/diff scenarios remain in the companion
+desktop validation guide at
+https://github.com/LightenSoft/Coder-IDE/blob/main/docs/testing/phase-5-read-only-git.md.
+P5-06 adds stage, unstage, discard and commit scenarios to the P5-06 desktop
+validation guide.
