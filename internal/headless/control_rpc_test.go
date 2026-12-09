@@ -33,6 +33,7 @@ type dispatcherStub struct {
 	gitUnstageFn          func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
 	gitDiscardFn          func(context.Context, engine.DiscardGitChangesRequest) (engine.GitMutationResult, error)
 	gitCommitFn           func(context.Context, engine.CommitGitChangesRequest) (engine.GitCommitResult, error)
+	gitResetSoftFn         func(context.Context, engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
@@ -160,6 +161,13 @@ func (s *dispatcherStub) CommitGitChanges(ctx context.Context, request engine.Co
 	return engine.GitCommitResult{}, nil
 }
 
+func (s *dispatcherStub) ResetSoftGitCommit(ctx context.Context, request engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error) {
+	if s.gitResetSoftFn != nil {
+		return s.gitResetSoftFn(ctx, request)
+	}
+	return engine.GitMutationResult{}, nil
+}
+
 func (s *dispatcherStub) SubscribeOperationEvents(ctx context.Context, r engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error) {
 	if s.subscribeFn != nil {
 		return s.subscribeFn(ctx, r)
@@ -206,6 +214,7 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	var gitUnstageRequest engine.MutateGitPathsRequest
 	var gitDiscardRequest engine.DiscardGitChangesRequest
 	var gitCommitRequest engine.CommitGitChangesRequest
+	var gitResetSoftRequest engine.ResetSoftGitCommitRequest
 	usageReport := engine.UsageReport{
 		Requests:               4,
 		UnknownPricingRequests: 1,
@@ -269,6 +278,10 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 			gitCommitRequest = request
 			return engine.GitCommitResult{RepositoryPath: request.RepositoryPath, CommitSHA: "abc123"}, nil
 		},
+		gitResetSoftFn: func(_ context.Context, request engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error) {
+			gitResetSoftRequest = request
+			return engine.GitMutationResult{RepositoryPath: request.RepositoryPath}, nil
+		},
 		listFn: func(context.Context) ([]engine.Session, error) {
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
 		},
@@ -330,6 +343,7 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"git.unstage", "{\"repository_path\":\"packages/api\",\"paths\":[\"src/main.go\"],\"expected_status_snapshot_id\":\"status-snapshot\",\"expected_index_snapshot_id\":\"index-snapshot\"}"},
 		{"git.discard", "{\"repository_path\":\"packages/api\",\"path\":\"src/main.go\",\"expected_diff_snapshot_id\":\"diff-snapshot\"}"},
 		{"git.commit", "{\"repository_path\":\"packages/api\",\"message\":\"fix: update api\",\"expected_index_snapshot_id\":\"index-snapshot\"}"},
+		{"git.reset.soft", "{\"repository_path\":\"packages/api\",\"expected_head_commit_sha\":\"head-sha\",\"expected_status_snapshot_id\":\"status-snapshot\",\"expected_index_snapshot_id\":\"index-snapshot\"}"},
 	} {
 		result, failure := d.dispatch(dispatcherRequest(tc.method, tc.params))
 		if failure != nil {
@@ -423,6 +437,12 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	if gitCommitRequest.RepositoryPath != "packages/api" || gitCommitRequest.Message != "fix: update api" ||
 		gitCommitRequest.ExpectedIndexSnapshotID != "index-snapshot" {
 		t.Fatalf("Git commit request = %#v", gitCommitRequest)
+	}
+	if gitResetSoftRequest.RepositoryPath != "packages/api" ||
+		gitResetSoftRequest.ExpectedHeadCommitSHA != "head-sha" ||
+		gitResetSoftRequest.ExpectedStatusSnapshotID != "status-snapshot" ||
+		gitResetSoftRequest.ExpectedIndexSnapshotID != "index-snapshot" {
+		t.Fatalf("Git soft reset request = %#v", gitResetSoftRequest)
 	}
 
 	if listedCheckpoints.SessionID != sessionID {
