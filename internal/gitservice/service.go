@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -432,6 +433,24 @@ func (b *boundedBuffer) Write(value []byte) (int, error) {
 		b.truncated = true
 	}
 	return len(value), nil
+}
+
+// boundedBufferWriter deliberately exposes only io.Writer. This prevents
+// io.Copy from selecting bytes.Buffer.ReadFrom and bypassing boundedBuffer.Write.
+type boundedBufferWriter struct {
+	buffer *boundedBuffer
+}
+
+func (w boundedBufferWriter) Write(value []byte) (int, error) {
+	return w.buffer.Write(value)
+}
+
+// ReadFrom overrides the ReadFrom method promoted by the embedded bytes.Buffer.
+// os/exec copies command output with io.Copy, which prefers io.ReaderFrom when
+// available. Without this override, bytes.Buffer.ReadFrom bypasses Write,
+// allowing unbounded output and leaving total/truncated incorrect.
+func (b *boundedBuffer) ReadFrom(reader io.Reader) (int64, error) {
+	return io.Copy(boundedBufferWriter{buffer: b}, reader)
 }
 
 func (s *Service) runGit(ctx context.Context, root string, outputLimit int, arguments ...string) ([]byte, bool, error) {
