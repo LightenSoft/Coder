@@ -102,6 +102,9 @@ func (*contractFake) DiscardGitChanges(context.Context, DiscardGitChangesRequest
 func (*contractFake) CommitGitChanges(context.Context, CommitGitChangesRequest) (GitCommitResult, error) {
 	return GitCommitResult{}, nil
 }
+func (*contractFake) ResetSoftGitCommit(context.Context, ResetSoftGitCommitRequest) (GitMutationResult, error) {
+	return GitMutationResult{}, nil
+}
 func (*contractFake) RespondToApproval(context.Context, ApprovalResponse) error { return nil }
 func (*contractFake) Close(context.Context) error                               { return nil }
 
