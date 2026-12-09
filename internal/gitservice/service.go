@@ -1,12 +1,15 @@
-// Package gitservice provides one workspace-scoped, read-only Git boundary
-// shared by Coder Agent and host RPC adapters.
+// Package gitservice provides one workspace-scoped Git boundary shared by
+// Coder Agent and host RPC adapters.
 package gitservice
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -29,6 +32,9 @@ const (
 	maxStatusFileEntries   = 2000
 	maxDiffOutputBytes     = 1 << 20
 	maxGitErrorBytes       = 8 << 10
+	maxGitMutationPaths    = 100
+	maxGitCommitMessageBytes = 64 << 10
+	maxDiscardSnapshotBytes  = 32 << 20
 )
 
 var skippedDirectories = map[string]struct{}{
@@ -177,7 +183,10 @@ func (s *Service) GetStatus(ctx context.Context, request engine.GetGitStatusRequ
 	lock := s.repositoryLock(root)
 	lock.Lock()
 	defer lock.Unlock()
+	return s.getStatusLocked(ctx, root, repositoryPath)
+}
 
+func (s *Service) getStatusLocked(ctx context.Context, root, repositoryPath string) (engine.GitStatus, error) {
 	output, truncated, err := s.runGit(ctx, root, maxStatusOutputBytes,
 		"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all",
 	)
@@ -186,8 +195,24 @@ func (s *Service) GetStatus(ctx context.Context, request engine.GetGitStatusRequ
 	}
 	status := parseStatus(output, truncated)
 	status.RepositoryPath = repositoryPath
+	if !truncated {
+		status.StatusSnapshotID = hashSnapshotParts(root, string(output))
+	}
+	indexOutput, indexTruncated, indexErr := s.runGit(ctx, root, maxStatusOutputBytes,
+		"ls-files", "--stage", "-z",
+	)
+	if indexErr == nil && !indexTruncated {
+		status.IndexSnapshotID = hashSnapshotParts(root, string(indexOutput))
+	}
 	status.CommitIdentityConfigured = s.hasCommitIdentity(ctx, root)
 	status.Operation = s.operationState(ctx, root)
+	headSHA, headSubject, headHasParent, headErr := s.headCommitMetadata(ctx, root)
+	if headErr != nil {
+		return engine.GitStatus{}, headErr
+	}
+	status.HeadCommitSHA = headSHA
+	status.HeadCommitSubject = headSubject
+	status.HeadHasParent = headHasParent
 	if err := contextServiceError(ctx); err != nil {
 		return engine.GitStatus{}, err
 	}
@@ -207,6 +232,13 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 	if err != nil {
 		return engine.GitDiff{}, err
 	}
+	lock := s.repositoryLock(root)
+	lock.Lock()
+	defer lock.Unlock()
+	return s.getDiffLocked(ctx, root, repositoryPath, request)
+}
+
+func (s *Service) getDiffLocked(ctx context.Context, root, repositoryPath string, request engine.GetGitDiffRequest) (engine.GitDiff, error) {
 	if request.ContextLines < 0 || request.ContextLines > 20 {
 		return engine.GitDiff{}, engine.NewServiceError(engine.CodeInvalidArgument, "context_lines must be between 0 and 20", false, nil)
 	}
@@ -216,15 +248,12 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 	}
 	relativePath := ""
 	if request.Path != "" {
+		var err error
 		relativePath, err = s.repositoryRelativePath(root, request.Path)
 		if err != nil {
 			return engine.GitDiff{}, err
 		}
 	}
-
-	lock := s.repositoryLock(root)
-	lock.Lock()
-	defer lock.Unlock()
 
 	arguments := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", fmt.Sprintf("--unified=%d", contextLines)}
 	if request.Staged {
@@ -251,9 +280,26 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 		}
 	}
 
-	output, totalBytes, truncated, err := s.runGitAllowExitStats(ctx, root, maxDiffOutputBytes, []int{1}, arguments...)
+	output, totalBytes, truncated, snapshotID, err := s.runGitAllowExitStats(ctx, root, maxDiffOutputBytes, []int{1}, arguments...)
 	if err != nil {
 		return engine.GitDiff{}, err
+	}
+	// Bind every preview token to the canonical repository and exact path so
+	// a snapshot from another repository cannot authorize this operation.
+	snapshotID = hashSnapshotParts(root, relativePath, strconv.FormatBool(request.Staged), snapshotID)
+	if !request.Staged && relativePath != "" {
+		fileSnapshotID, snapshotErr := workingTreePathSnapshot(ctx, filepath.Join(root, filepath.FromSlash(relativePath)))
+		if snapshotErr != nil {
+			return engine.GitDiff{}, engine.NewServiceError(engine.CodeFailedPrecondition, "working-tree file changed or could not be fingerprinted safely", true, snapshotErr)
+		}
+		// Large or special files remain previewable, but they do not receive a
+		// discard token because a complete content fingerprint would be costly
+		// or ambiguous. The UI must keep discard disabled without this token.
+		if fileSnapshotID == "" {
+			snapshotID = ""
+		} else {
+			snapshotID = combineSnapshotIDs(snapshotID, fileSnapshotID)
+		}
 	}
 	content := string(output)
 	binary := strings.Contains(content, "Binary files ") || strings.Contains(content, "GIT binary patch")
@@ -265,7 +311,436 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 		Bytes:          totalBytes,
 		Truncated:      truncated,
 		Binary:         binary,
+		SnapshotID:     snapshotID,
 	}, nil
+}
+
+// StagePaths stages exact selected paths from the current status snapshot.
+func (s *Service) StagePaths(ctx context.Context, request engine.MutateGitPathsRequest) (engine.GitMutationResult, error) {
+	return s.mutatePaths(ctx, request, true)
+}
+
+// UnstagePaths removes exact selected paths from the index while preserving
+// their working-tree contents.
+func (s *Service) UnstagePaths(ctx context.Context, request engine.MutateGitPathsRequest) (engine.GitMutationResult, error) {
+	return s.mutatePaths(ctx, request, false)
+}
+
+func (s *Service) mutatePaths(ctx context.Context, request engine.MutateGitPathsRequest, stage bool) (engine.GitMutationResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.ready(ctx); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if len(request.Paths) == 0 || len(request.Paths) > maxGitMutationPaths {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument,
+			fmt.Sprintf("paths must contain between 1 and %d entries", maxGitMutationPaths), false, nil)
+	}
+	if request.ExpectedStatusSnapshotID == "" || request.ExpectedIndexSnapshotID == "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "expected_status_snapshot_id and expected_index_snapshot_id are required", false, nil)
+	}
+	root, repositoryPath, err := s.repositoryRoot(ctx, request.RepositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	lock := s.repositoryLock(root)
+	lock.Lock()
+	defer lock.Unlock()
+
+	status, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if status.FilesTruncated || status.StatusSnapshotID == "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "repository status is incomplete; refresh before changing files", true, nil)
+	}
+	if status.StatusSnapshotID != request.ExpectedStatusSnapshotID || status.IndexSnapshotID != request.ExpectedIndexSnapshotID {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "repository status or index changed; refresh and retry the selected action", true, nil)
+	}
+
+	filesByPath := make(map[string]engine.GitFileStatus, len(status.Files))
+	for _, file := range status.Files {
+		filesByPath[file.Path] = file
+	}
+	pathspecs := make([]string, 0, len(request.Paths)*2)
+	selected := make([]engine.GitFileStatus, 0, len(request.Paths))
+	seenRequests := make(map[string]struct{}, len(request.Paths))
+	seenPathspecs := make(map[string]struct{}, len(request.Paths)*2)
+	appendPathspec := func(relative string) {
+		if _, exists := seenPathspecs[relative]; exists {
+			return
+		}
+		seenPathspecs[relative] = struct{}{}
+		pathspecs = append(pathspecs, ":(literal)"+relative)
+	}
+	for _, requestedPath := range request.Paths {
+		relative, pathErr := s.repositoryRelativePath(root, requestedPath)
+		if pathErr != nil {
+			return engine.GitMutationResult{}, pathErr
+		}
+		if relative != filepath.ToSlash(filepath.Clean(filepath.FromSlash(requestedPath))) {
+			return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "each path must be a normalized repository-relative path", false, nil)
+		}
+		if _, duplicate := seenRequests[relative]; duplicate {
+			return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "paths must not contain duplicates", false, nil)
+		}
+		seenRequests[relative] = struct{}{}
+		file, exists := filesByPath[relative]
+		if !exists {
+			return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "a selected path is no longer changed; refresh repository status", true, nil)
+		}
+		if stage {
+			if !file.Unstaged && !file.Untracked && !file.Conflicted {
+				return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "a selected path has no working-tree changes to stage", false, nil)
+			}
+		} else {
+			if file.Conflicted {
+				return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "conflicted paths cannot be unstaged by this action", false, nil)
+			}
+			if !file.Staged {
+				return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "a selected path has no staged changes to unstage", false, nil)
+			}
+		}
+		selected = append(selected, file)
+		// Porcelain-v2 represents a rename as one destination path plus its
+		// original path. Mutating only the destination can leave half of a
+		// rename staged, so include both exact paths in the Git pathspec.
+		if file.OriginalPath != "" {
+			original, originalErr := s.repositoryRelativePath(root, file.OriginalPath)
+			if originalErr != nil {
+				return engine.GitMutationResult{}, originalErr
+			}
+			if original != filepath.ToSlash(filepath.Clean(filepath.FromSlash(file.OriginalPath))) {
+				return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "Git reported a non-normalized rename source path", false, nil)
+			}
+			appendPathspec(original)
+		}
+		appendPathspec(relative)
+	}
+	arguments := []string{"add", "--"}
+	if !stage {
+		hasHead, headErr := s.hasHead(ctx, root)
+		if headErr != nil {
+			return engine.GitMutationResult{}, headErr
+		}
+		if !hasHead {
+			for _, file := range selected {
+				if file.IndexStatus != "A" {
+					return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "the initial commit contains an unsupported staged state; refresh and resolve it manually", false, nil)
+				}
+			}
+			arguments = []string{"rm", "--cached", "--quiet", "--"}
+		} else {
+			arguments = []string{"restore", "--staged", "--"}
+		}
+	}
+	arguments = append(arguments, pathspecs...)
+	if _, _, err := s.runGit(ctx, root, maxGitErrorBytes, arguments...); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	refreshed, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	return engine.GitMutationResult{RepositoryPath: repositoryPath, Status: refreshed}, nil
+}
+
+func (s *Service) hasHead(ctx context.Context, root string) (bool, error) {
+	output, _, err := s.runGitAllowExit(ctx, root, maxGitErrorBytes, []int{1},
+		"rev-parse", "--verify", "--quiet", "HEAD",
+	)
+	if err != nil {
+		return false, err
+	}
+	return len(bytes.TrimSpace(output)) > 0, nil
+}
+
+func (s *Service) headCommitMetadata(ctx context.Context, root string) (string, string, bool, error) {
+	output, _, err := s.runGitAllowExit(ctx, root, maxGitErrorBytes, []int{1, 128},
+		"rev-list", "--parents", "-n", "1", "HEAD",
+	)
+	if err != nil {
+		return "", "", false, err
+	}
+	fields := strings.Fields(string(output))
+	if len(fields) == 0 {
+		return "", "", false, nil
+	}
+	subjectOutput, _, err := s.runGit(ctx, root, maxGitErrorBytes, "show", "-s", "--format=%s", "HEAD")
+	if err != nil {
+		return "", "", false, err
+	}
+	subject := strings.TrimSpace(string(subjectOutput))
+	if len(subject) > 512 {
+		subject = subject[:512]
+	}
+	return fields[0], subject, len(fields) > 1, nil
+}
+
+// DiscardChanges restores only the selected file's working-tree state. Staged
+// changes are preserved, and untracked files are removed only after the exact
+// working-tree diff snapshot has been checked again under the repository lock.
+func (s *Service) DiscardChanges(ctx context.Context, request engine.DiscardGitChangesRequest) (engine.GitMutationResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.ready(ctx); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if request.ExpectedDiffSnapshotID == "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "expected_diff_snapshot_id is required", false, nil)
+	}
+	root, repositoryPath, err := s.repositoryRoot(ctx, request.RepositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	relativePath, err := s.repositoryRelativePath(root, request.Path)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	lock := s.repositoryLock(root)
+	lock.Lock()
+	defer lock.Unlock()
+
+	status, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if status.FilesTruncated {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "repository status is incomplete; refresh before discarding changes", true, nil)
+	}
+	var selected *engine.GitFileStatus
+	for index := range status.Files {
+		if status.Files[index].Path == relativePath {
+			selected = &status.Files[index]
+			break
+		}
+	}
+	if selected == nil || (!selected.Unstaged && !selected.Untracked) {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "the selected path no longer has working-tree changes; refresh before discarding", true, nil)
+	}
+	if selected.Conflicted {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "conflicted paths cannot be discarded by this action", false, nil)
+	}
+	currentDiff, err := s.getDiffLocked(ctx, root, repositoryPath, engine.GetGitDiffRequest{
+		RepositoryPath: request.RepositoryPath,
+		Path:           relativePath,
+	})
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if currentDiff.SnapshotID != request.ExpectedDiffSnapshotID {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "the file changed after the discard preview; refresh and review the diff again", true, nil)
+	}
+
+	arguments := []string{"restore", "--worktree", "--", ":(literal)"+relativePath}
+	if selected.Untracked {
+		arguments = []string{"clean", "-f", "--", ":(literal)"+relativePath}
+	}
+	if _, _, err := s.runGit(ctx, root, maxGitErrorBytes, arguments...); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	refreshed, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	return engine.GitMutationResult{RepositoryPath: repositoryPath, Status: refreshed}, nil
+}
+
+// CommitChanges commits exactly the validated index snapshot. Git hooks and
+// configured signing remain enabled; failures are returned without retrying.
+func (s *Service) CommitChanges(ctx context.Context, request engine.CommitGitChangesRequest) (engine.GitCommitResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.ready(ctx); err != nil {
+		return engine.GitCommitResult{}, err
+	}
+	message := strings.TrimSpace(request.Message)
+	if message == "" || len(message) > maxGitCommitMessageBytes || strings.ContainsRune(request.Message, '\x00') {
+		return engine.GitCommitResult{}, engine.NewServiceError(engine.CodeInvalidArgument,
+			fmt.Sprintf("commit message must be non-empty and no longer than %d bytes", maxGitCommitMessageBytes), false, nil)
+	}
+	if request.ExpectedIndexSnapshotID == "" {
+		return engine.GitCommitResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "expected_index_snapshot_id is required", false, nil)
+	}
+	root, repositoryPath, err := s.repositoryRoot(ctx, request.RepositoryPath)
+	if err != nil {
+		return engine.GitCommitResult{}, err
+	}
+	lock := s.repositoryLock(root)
+	lock.Lock()
+	defer lock.Unlock()
+
+	status, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitCommitResult{}, err
+	}
+	if status.FilesTruncated {
+		return engine.GitCommitResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "repository status is incomplete; refresh before committing", true, nil)
+	}
+	if status.IndexSnapshotID == "" || status.IndexSnapshotID != request.ExpectedIndexSnapshotID {
+		return engine.GitCommitResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "the staged index changed; refresh and review staged files before committing", true, nil)
+	}
+	staged := false
+	for _, file := range status.Files {
+		if file.Conflicted {
+			return engine.GitCommitResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "resolve all conflicted files before committing", false, nil)
+		}
+		staged = staged || file.Staged
+	}
+	if !staged {
+		return engine.GitCommitResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "there are no staged changes to commit", false, nil)
+	}
+	if !status.CommitIdentityConfigured {
+		return engine.GitCommitResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "configure Git user.name and user.email before committing", false, nil)
+	}
+	if _, err := s.runGitWithInput(ctx, root, maxGitErrorBytes, strings.NewReader(message+"\n"), "commit", "--file", "-"); err != nil {
+		return engine.GitCommitResult{}, err
+	}
+	commitOutput, _, err := s.runGit(ctx, root, maxGitErrorBytes, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return engine.GitCommitResult{}, err
+	}
+	refreshed, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitCommitResult{}, err
+	}
+	return engine.GitCommitResult{
+		RepositoryPath: repositoryPath,
+		CommitSHA:      strings.TrimSpace(string(commitOutput)),
+		Status:         refreshed,
+	}, nil
+}
+
+// ResetLastCommitSoft implements git reset --soft HEAD~1. It moves the
+// current branch/ref back one commit while preserving both the index and
+// working tree, so the removed commit's changes become staged.
+func (s *Service) ResetLastCommitSoft(ctx context.Context, request engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.ready(ctx); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if request.ExpectedHeadCommitSHA == "" || request.ExpectedStatusSnapshotID == "" || request.ExpectedIndexSnapshotID == "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument,
+			"expected_head_commit_sha, expected_status_snapshot_id and expected_index_snapshot_id are required", false, nil)
+	}
+	root, repositoryPath, err := s.repositoryRoot(ctx, request.RepositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	lock := s.repositoryLock(root)
+	lock.Lock()
+	defer lock.Unlock()
+
+	status, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if status.FilesTruncated || status.StatusSnapshotID == "" || status.IndexSnapshotID == "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+			"repository status or index is incomplete; refresh before undoing the latest commit", true, nil)
+	}
+	if status.StatusSnapshotID != request.ExpectedStatusSnapshotID ||
+		status.IndexSnapshotID != request.ExpectedIndexSnapshotID ||
+		status.HeadCommitSHA != request.ExpectedHeadCommitSHA {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+			"repository, index or latest commit changed; refresh before undoing the latest commit", true, nil)
+	}
+	if status.Operation != "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+			"finish the current Git operation before undoing the latest commit", false, nil)
+	}
+	for _, file := range status.Files {
+		if file.Conflicted {
+			return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+				"resolve conflicted files before undoing the latest commit", false, nil)
+		}
+	}
+	if !status.HeadHasParent {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition,
+			"the initial commit has no parent and cannot be undone with HEAD~1", false, nil)
+	}
+
+	if _, _, err := s.runGit(ctx, root, maxGitErrorBytes, "reset", "--soft", "HEAD~1"); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	refreshed, err := s.getStatusLocked(ctx, root, repositoryPath)
+	if err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	return engine.GitMutationResult{RepositoryPath: repositoryPath, Status: refreshed}, nil
+}
+
+func hashSnapshotParts(parts ...string) string {
+	hasher := sha256.New()
+	for _, part := range parts {
+		_, _ = hasher.Write([]byte(part))
+		_, _ = hasher.Write([]byte{0})
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+func snapshotBytes(value []byte) string {
+	digest := sha256.Sum256(value)
+	return hex.EncodeToString(digest[:])
+}
+
+func combineSnapshotIDs(values ...string) string {
+	return hashSnapshotParts(values...)
+}
+
+func workingTreePathSnapshot(ctx context.Context, path string) (string, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return hashSnapshotParts("missing"), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, readErr := os.Readlink(path)
+		if readErr != nil {
+			return "", readErr
+		}
+		return hashSnapshotParts("symlink", target), nil
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxDiscardSnapshotBytes {
+		return "", nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hasher := sha256.New()
+	buffer := make([]byte, 64*1024)
+	for {
+		if ctxErr := contextServiceError(ctx); ctxErr != nil {
+			return "", ctxErr
+		}
+		count, readErr := file.Read(buffer)
+		if count > 0 {
+			_, _ = hasher.Write(buffer[:count])
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return "", readErr
+		}
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(info, after) || info.Size() != after.Size() || !info.ModTime().Equal(after.ModTime()) {
+		return "", errors.New("file changed while its discard snapshot was being calculated")
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func (s *Service) ready(ctx context.Context) error {
@@ -417,9 +892,14 @@ type boundedBuffer struct {
 	limit     int
 	total     int64
 	truncated bool
+	digest    hash.Hash
 }
 
 func (b *boundedBuffer) Write(value []byte) (int, error) {
+	if b.digest == nil {
+		b.digest = sha256.New()
+	}
+	_, _ = b.digest.Write(value)
 	b.total += int64(len(value))
 	remaining := b.limit - b.buffer.Len()
 	if remaining > 0 {
@@ -447,8 +927,15 @@ func (b *boundedBuffer) String() string {
 	return b.buffer.String()
 }
 
-// boundedBufferWriter deliberately exposes only io.Writer, ensuring all bytes
-// copied by ReadFrom pass through boundedBuffer.Write.
+func (b *boundedBuffer) SnapshotID() string {
+	if b.digest == nil {
+		b.digest = sha256.New()
+	}
+	return hex.EncodeToString(b.digest.Sum(nil))
+}
+
+// boundedBufferWriter exposes only io.Writer, so io.Copy cannot bypass the
+// bounded buffer's accounting through bytes.Buffer fast-path methods.
 type boundedBufferWriter struct {
 	buffer *boundedBuffer
 }
@@ -457,58 +944,77 @@ func (w boundedBufferWriter) Write(value []byte) (int, error) {
 	return w.buffer.Write(value)
 }
 
-// ReadFrom is used by os/exec's io.Copy when command output is piped into this
-// buffer. The non-embedding design also prevents bytes.Buffer's promoted
-// WriteString and WriteTo fast paths from bypassing the bounded Write method.
 func (b *boundedBuffer) ReadFrom(reader io.Reader) (int64, error) {
 	return io.Copy(boundedBufferWriter{buffer: b}, reader)
 }
 
 func (s *Service) runGit(ctx context.Context, root string, outputLimit int, arguments ...string) ([]byte, bool, error) {
-	output, _, truncated, err := s.runGitAllowExitStats(ctx, root, outputLimit, nil, arguments...)
+	output, _, truncated, _, err := s.runGitAllowExitStats(ctx, root, outputLimit, nil, arguments...)
 	return output, truncated, err
 }
 
 func (s *Service) runGitAllowExit(ctx context.Context, root string, outputLimit int, acceptedExitCodes []int, arguments ...string) ([]byte, bool, error) {
-	output, _, truncated, err := s.runGitAllowExitStats(ctx, root, outputLimit, acceptedExitCodes, arguments...)
+	output, _, truncated, _, err := s.runGitAllowExitStats(ctx, root, outputLimit, acceptedExitCodes, arguments...)
 	return output, truncated, err
 }
 
-func (s *Service) runGitAllowExitStats(ctx context.Context, root string, outputLimit int, acceptedExitCodes []int, arguments ...string) ([]byte, int64, bool, error) {
+func (s *Service) runGitWithInput(ctx context.Context, root string, outputLimit int, input io.Reader, arguments ...string) ([]byte, error) {
+	output, _, _, _, err := s.runGitAllowExitStatsWithInput(ctx, root, outputLimit, nil, input, arguments...)
+	return output, err
+}
+
+func (s *Service) runGitAllowExitStats(ctx context.Context, root string, outputLimit int, acceptedExitCodes []int, arguments ...string) ([]byte, int64, bool, string, error) {
+	return s.runGitAllowExitStatsWithInput(ctx, root, outputLimit, acceptedExitCodes, nil, arguments...)
+}
+
+func (s *Service) runGitAllowExitStatsWithInput(
+	ctx context.Context,
+	root string,
+	outputLimit int,
+	acceptedExitCodes []int,
+	input io.Reader,
+	arguments ...string,
+) ([]byte, int64, bool, string, error) {
 	base := []string{"--no-pager", "-C", root, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}
 	base = append(base, arguments...)
 	command := exec.CommandContext(ctx, s.gitBinary, base...)
 	command.Env = gitEnvironment()
+	command.Stdin = input
 	stdout := &boundedBuffer{limit: outputLimit}
 	stderr := &boundedBuffer{limit: maxGitErrorBytes}
 	command.Stdout = stdout
 	command.Stderr = stderr
 	err := command.Run()
 	if err == nil {
-		return stdout.Bytes(), stdout.total, stdout.truncated, nil
+		return stdout.Bytes(), stdout.total, stdout.truncated, stdout.SnapshotID(), nil
 	}
 	if exitError, ok := err.(*exec.ExitError); ok {
 		for _, accepted := range acceptedExitCodes {
 			if exitError.ExitCode() == accepted {
-				return stdout.Bytes(), stdout.total, stdout.truncated, nil
+				return stdout.Bytes(), stdout.total, stdout.truncated, stdout.SnapshotID(), nil
 			}
 		}
 	}
 	if ctxErr := contextServiceError(ctx); ctxErr != nil {
-		return nil, 0, false, ctxErr
+		return nil, 0, false, "", ctxErr
 	}
 	message := strings.ToLower(strings.TrimSpace(stderr.String()))
 	switch {
 	case strings.Contains(message, "dubious ownership") || strings.Contains(message, "safe.directory"):
-		return nil, 0, false, engine.NewServiceError(engine.CodePermissionDenied, "Git refused to inspect this repository because its ownership is not trusted", false, err)
+		return nil, 0, false, "", engine.NewServiceError(engine.CodePermissionDenied, "Git refused to inspect this repository because its ownership is not trusted", false, err)
 	case strings.Contains(message, "not a git repository"):
-		return nil, 0, false, engine.NewServiceError(engine.CodeFailedPrecondition, "selected path is not inside a Git repository", false, err)
+		return nil, 0, false, "", engine.NewServiceError(engine.CodeFailedPrecondition, "selected path is not inside a Git repository", false, err)
 	case strings.Contains(message, "permission denied") || strings.Contains(message, "operation not permitted"):
-		return nil, 0, false, engine.NewServiceError(engine.CodePermissionDenied, "Git cannot access the selected repository", false, err)
+		return nil, 0, false, "", engine.NewServiceError(engine.CodePermissionDenied, "Git cannot access the selected repository", false, err)
 	case errors.Is(err, exec.ErrNotFound):
-		return nil, 0, false, engine.NewServiceError(engine.CodeUnavailable, "Git is not installed or is not available on PATH", false, err)
+		return nil, 0, false, "", engine.NewServiceError(engine.CodeUnavailable, "Git is not installed or is not available on PATH", false, err)
 	default:
-		return nil, 0, false, engine.NewServiceError(engine.CodeFailedPrecondition, "Git could not complete the read-only repository request", false, err)
+		detail := strings.TrimSpace(stderr.String())
+		errorMessage := "Git could not complete the repository request"
+		if detail != "" {
+			errorMessage = "Git could not complete the repository request: " + detail
+		}
+		return nil, 0, false, "", engine.NewServiceError(engine.CodeFailedPrecondition, errorMessage, false, err)
 	}
 }
 

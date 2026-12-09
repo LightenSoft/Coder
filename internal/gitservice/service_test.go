@@ -2,6 +2,7 @@ package gitservice
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -265,6 +266,599 @@ func TestDiffSupportsTrackedAndUntrackedFilesAndBoundsOutput(t *testing.T) {
 	if len(largeDiff.Content) > maxDiffOutputBytes {
 		t.Fatalf("diff exceeded limit: %d", len(largeDiff.Content))
 	}
+}
+
+func TestStageAndUnstagePathsUseFreshStatusAndLiteralPathspecs(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "initial.txt"), []byte("initial\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "initial.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+
+	selectedPath := "-leading-dash.txt"
+	if err := os.WriteFile(filepath.Join(root, selectedPath), []byte("new file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	service := newTestService(t, root)
+	before, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.StatusSnapshotID == "" {
+		t.Fatal("status snapshot ID is required for safe mutations")
+	}
+
+	_, err = service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{"../outside.txt"},
+		ExpectedStatusSnapshotID: before.StatusSnapshotID, ExpectedIndexSnapshotID: before.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodePermissionDenied) {
+		t.Fatalf("traversal stage error = %v, want permission_denied", err)
+	}
+
+	staged, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: before.StatusSnapshotID, ExpectedIndexSnapshotID: before.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := findGitFileStatus(t, staged.Status, selectedPath)
+	if !file.Staged || file.Untracked {
+		t.Fatalf("staged file status = %#v", file)
+	}
+
+	_, err = service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: before.StatusSnapshotID, ExpectedIndexSnapshotID: before.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("stale stage request error = %v, want failed_precondition", err)
+	}
+
+	// Re-stage updated contents of the same path. The status and index
+	// snapshots are both refreshed; now deliberately combine the fresh status
+	// token with the old index token to prove the index guard is independent.
+	if err := os.WriteFile(filepath.Join(root, selectedPath), []byte("newer staged content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "-f", "--", selectedPath)
+	updatedIndexStatus, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedIndexStatus.IndexSnapshotID == staged.Status.IndexSnapshotID {
+		t.Fatal("index snapshot did not change after re-staging different contents")
+	}
+	_, err = service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{selectedPath},
+		ExpectedStatusSnapshotID: updatedIndexStatus.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  staged.Status.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("stale index unstage error = %v, want failed_precondition", err)
+	}
+
+	unstaged, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{selectedPath},
+		ExpectedStatusSnapshotID: updatedIndexStatus.StatusSnapshotID,
+		ExpectedIndexSnapshotID: updatedIndexStatus.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file = findGitFileStatus(t, unstaged.Status, selectedPath)
+	if !file.Untracked || file.Staged {
+		t.Fatalf("unstaged new file status = %#v", file)
+	}
+	if _, err := os.Stat(filepath.Join(root, selectedPath)); err != nil {
+		t.Fatalf("unstaging removed the working-tree file: %v", err)
+	}
+}
+
+func TestStageAndUnstageMultiplePathsInOneRequest(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "baseline.txt"), []byte("baseline\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "baseline.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	paths := []string{"first.txt", "nested/second file.txt"}
+	if err := os.MkdirAll(filepath.Join(root, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(path)), []byte(path+" content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := newTestService(t, root)
+	before, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath:           ".",
+		Paths:                    paths,
+		ExpectedStatusSnapshotID: before.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  before.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		file := findGitFileStatus(t, staged.Status, path)
+		if !file.Staged || file.Untracked {
+			t.Fatalf("path %q was not staged by the group request: %#v", path, file)
+		}
+	}
+
+	unstaged, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath:           ".",
+		Paths:                    paths,
+		ExpectedStatusSnapshotID: staged.Status.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  staged.Status.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		file := findGitFileStatus(t, unstaged.Status, path)
+		if !file.Untracked || file.Staged {
+			t.Fatalf("path %q was not unstaged by the group request: %#v", path, file)
+		}
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(path))); err != nil {
+			t.Fatalf("group unstage removed %q from the working tree: %v", path, err)
+		}
+	}
+}
+
+func TestUnstageStagedRenameRestoresBothPaths(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "original.txt"), []byte("rename me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "original.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	runGitSetup(t, root, "mv", "original.txt", "renamed.txt")
+
+	service := newTestService(t, root)
+	status, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := findGitFileStatus(t, status, "renamed.txt")
+	if !renamed.Staged || !renamed.Renamed || renamed.OriginalPath != "original.txt" {
+		t.Fatalf("staged rename status = %#v", renamed)
+	}
+
+	result, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{"renamed.txt"},
+		ExpectedStatusSnapshotID: status.StatusSnapshotID,
+		ExpectedIndexSnapshotID: status.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := findGitFileStatus(t, result.Status, "original.txt")
+	newPath := findGitFileStatus(t, result.Status, "renamed.txt")
+	if original.Staged || !original.Unstaged || !original.Deleted {
+		t.Fatalf("original path after unstage = %#v", original)
+	}
+	if newPath.Staged || !newPath.Untracked {
+		t.Fatalf("renamed path after unstage = %#v", newPath)
+	}
+	content, err := os.ReadFile(filepath.Join(root, "renamed.txt"))
+	if err != nil {
+		t.Fatalf("unstaging removed renamed working-tree file: %v", err)
+	}
+	if string(content) != "rename me\n" {
+		t.Fatalf("renamed file content = %q", content)
+	}
+}
+
+func TestUnstageSupportsAnUnbornRepository(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	path := "first.txt"
+	if err := os.WriteFile(filepath.Join(root, path), []byte("first commit content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", path)
+
+	service := newTestService(t, root)
+	status, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID: status.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := findGitFileStatus(t, result.Status, path)
+	if !file.Untracked || file.Staged {
+		t.Fatalf("unborn repository unstage status = %#v", file)
+	}
+	if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+		t.Fatalf("unborn repository unstage removed file: %v", err)
+	}
+}
+
+func TestDiscardRestoresOnlyWorkingTreeAndRejectsStalePreview(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	path := "tracked.txt"
+	if err := os.WriteFile(filepath.Join(root, path), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", path)
+	runGitSetup(t, root, "commit", "-qm", "initial")
+
+	service := newTestService(t, root)
+	if err := os.WriteFile(filepath.Join(root, path), []byte("staged version\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	initialStatus, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: initialStatus.StatusSnapshotID, ExpectedIndexSnapshotID: initialStatus.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, path), []byte("unstaged version\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{RepositoryPath: ".", Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.SnapshotID == "" {
+		t.Fatal("working-tree diff snapshot ID must not be empty")
+	}
+	discarded, err := service.DiscardChanges(context.Background(), engine.DiscardGitChangesRequest{
+		RepositoryPath: ".", Path: path, ExpectedDiffSnapshotID: preview.SnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(root, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "staged version\n" {
+		t.Fatalf("discarded content = %q, want staged content preserved", content)
+	}
+	file := findGitFileStatus(t, discarded.Status, path)
+	if !file.Staged || file.Unstaged {
+		t.Fatalf("discard should preserve staged state and clear only working-tree state: %#v", file)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, path), []byte("previewed content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stalePreview, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{RepositoryPath: ".", Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, path), []byte("newer content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.DiscardChanges(context.Background(), engine.DiscardGitChangesRequest{
+		RepositoryPath: ".", Path: path, ExpectedDiffSnapshotID: stalePreview.SnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("stale discard error = %v, want failed_precondition", err)
+	}
+	content, err = os.ReadFile(filepath.Join(root, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "newer content\n" {
+		t.Fatalf("stale discard changed newer content: %q", content)
+	}
+
+	untrackedPath := "untracked.txt"
+	if err := os.WriteFile(filepath.Join(root, untrackedPath), []byte("remove me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	untrackedPreview, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{RepositoryPath: ".", Path: untrackedPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.DiscardChanges(context.Background(), engine.DiscardGitChangesRequest{
+		RepositoryPath: ".", Path: untrackedPath, ExpectedDiffSnapshotID: untrackedPreview.SnapshotID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, untrackedPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("untracked file still exists after discard: %v", err)
+	}
+}
+
+func TestMutationSnapshotsAreBoundToCanonicalRepository(t *testing.T) {
+	workspaceRoot := t.TempDir()
+	repositories := []string{"repo-a", "repo-b"}
+	for _, repository := range repositories {
+		root := filepath.Join(workspaceRoot, repository)
+		initTestRepository(t, root)
+		if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("same content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := newTestService(t, workspaceRoot)
+	statusA, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "repo-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusB, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "repo-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statusA.StatusSnapshotID == statusB.StatusSnapshotID || statusA.IndexSnapshotID == statusB.IndexSnapshotID {
+		t.Fatal("status and index snapshot IDs must be repository-specific")
+	}
+	_, err = service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: "repo-b", Paths: []string{"untracked.txt"},
+		ExpectedStatusSnapshotID: statusA.StatusSnapshotID,
+		ExpectedIndexSnapshotID: statusA.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("cross-repository stage error = %v, want failed_precondition", err)
+	}
+
+	diffA, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: "repo-a", Path: "untracked.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diffB, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: "repo-b", Path: "untracked.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diffA.SnapshotID == diffB.SnapshotID {
+		t.Fatal("diff snapshot IDs must be repository-specific")
+	}
+	_, err = service.DiscardChanges(context.Background(), engine.DiscardGitChangesRequest{
+		RepositoryPath: "repo-b", Path: "untracked.txt", ExpectedDiffSnapshotID: diffA.SnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("cross-repository discard error = %v, want failed_precondition", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspaceRoot, "repo-b", "untracked.txt")); err != nil {
+		t.Fatalf("cross-repository discard changed target file: %v", err)
+	}
+}
+
+func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "baseline.txt"), []byte("baseline\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "baseline.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	for _, path := range []string{"one.txt", "two.txt"} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(path+" content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := newTestService(t, root)
+	status, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstStage, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{"one.txt"}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID: status.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondStage, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{"two.txt"}, ExpectedStatusSnapshotID: firstStage.Status.StatusSnapshotID, ExpectedIndexSnapshotID: firstStage.Status.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = service.CommitChanges(context.Background(), engine.CommitGitChangesRequest{
+		RepositoryPath: ".", Message: "stale commit", ExpectedIndexSnapshotID: firstStage.Status.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("stale commit error = %v, want failed_precondition", err)
+	}
+
+	untrackedPath := "not-staged.txt"
+	if err := os.WriteFile(filepath.Join(root, untrackedPath), []byte("must not be committed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitMessage := "release; $(touch should-not-exist)"
+	committed, err := service.CommitChanges(context.Background(), engine.CommitGitChangesRequest{
+		RepositoryPath: ".", Message: commitMessage, ExpectedIndexSnapshotID: secondStage.Status.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(committed.CommitSHA) != 40 && len(committed.CommitSHA) != 64 {
+		t.Fatalf("commit SHA = %q", committed.CommitSHA)
+	}
+	commitSubject := runGitSetup(t, root, "log", "-1", "--format=%s")
+	if commitSubject != commitMessage {
+		t.Fatalf("commit subject = %q, want literal message %q", commitSubject, commitMessage)
+	}
+	if _, err := os.Stat(filepath.Join(root, "should-not-exist")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("commit message was treated as a shell expression: %v", err)
+	}
+	committedFile := runGitSetup(t, root, "show", "HEAD:one.txt")
+	if committedFile != "one.txt content" {
+		t.Fatalf("committed one.txt = %q", committedFile)
+	}
+	if _, err := runGitSetupOutput(root, "show", "HEAD:not-staged.txt"); err == nil {
+		t.Fatal("unstaged file was included in commit")
+	}
+	file := findGitFileStatus(t, committed.Status, untrackedPath)
+	if !file.Untracked {
+		t.Fatalf("uncommitted file status = %#v", file)
+	}
+	_, err = service.CommitChanges(context.Background(), engine.CommitGitChangesRequest{
+		RepositoryPath: ".", Message: "nothing staged", ExpectedIndexSnapshotID: committed.Status.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("empty-index commit error = %v, want failed_precondition", err)
+	}
+}
+
+func TestResetLastCommitSoftStagesLatestCommitAndPreservesWorkingTree(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "baseline.txt"), []byte("baseline\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "baseline.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	initialSHA := runGitSetup(t, root, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(root, "committed.txt"), []byte("commit me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "committed.txt")
+	runGitSetup(t, root, "commit", "-qm", "latest commit to undo")
+
+	// These changes are made after the latest commit. A soft reset must keep
+	// the staged addition in the index and leave the other worktree changes
+	// exactly where they were.
+	if err := os.WriteFile(filepath.Join(root, "pre-staged.txt"), []byte("already staged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "pre-staged.txt")
+	if err := os.WriteFile(filepath.Join(root, "baseline.txt"), []byte("working tree edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("untracked data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestService(t, root)
+	before, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.HeadCommitSHA == "" || !before.HeadHasParent || before.HeadCommitSubject != "latest commit to undo" {
+		t.Fatalf("latest commit metadata = %#v", before)
+	}
+
+	result, err := service.ResetLastCommitSoft(context.Background(), engine.ResetSoftGitCommitRequest{
+		RepositoryPath:           ".",
+		ExpectedHeadCommitSHA:    before.HeadCommitSHA,
+		ExpectedStatusSnapshotID: before.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  before.IndexSnapshotID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runGitSetup(t, root, "rev-parse", "HEAD"); got != initialSHA {
+		t.Fatalf("HEAD after soft reset = %q, want parent %q", got, initialSHA)
+	}
+	committedFile := findGitFileStatus(t, result.Status, "committed.txt")
+	if !committedFile.Staged || committedFile.Unstaged {
+		t.Fatalf("latest commit content was not returned to staging: %#v", committedFile)
+	}
+	preStagedFile := findGitFileStatus(t, result.Status, "pre-staged.txt")
+	if !preStagedFile.Staged {
+		t.Fatalf("pre-existing staged content was not preserved: %#v", preStagedFile)
+	}
+	baselineFile := findGitFileStatus(t, result.Status, "baseline.txt")
+	if !baselineFile.Unstaged || baselineFile.Staged {
+		t.Fatalf("unstaged working-tree edit changed during soft reset: %#v", baselineFile)
+	}
+	untrackedFile := findGitFileStatus(t, result.Status, "untracked.txt")
+	if !untrackedFile.Untracked {
+		t.Fatalf("untracked file changed during soft reset: %#v", untrackedFile)
+	}
+	content, err := os.ReadFile(filepath.Join(root, "baseline.txt"))
+	if err != nil || string(content) != "working tree edit\n" {
+		t.Fatalf("working-tree content after soft reset = %q, err %v", content, err)
+	}
+}
+
+func TestResetLastCommitSoftRejectsStaleSnapshotsAndInitialCommit(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "file.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	service := newTestService(t, root)
+
+	initial, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.HeadHasParent {
+		t.Fatalf("initial commit unexpectedly reports a parent: %#v", initial)
+	}
+	_, err = service.ResetLastCommitSoft(context.Background(), engine.ResetSoftGitCommitRequest{
+		RepositoryPath:           ".",
+		ExpectedHeadCommitSHA:    initial.HeadCommitSHA,
+		ExpectedStatusSnapshotID: initial.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  initial.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("initial commit soft reset error = %v, want failed_precondition", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "file.txt")
+	runGitSetup(t, root, "commit", "-qm", "second")
+	_, err = service.ResetLastCommitSoft(context.Background(), engine.ResetSoftGitCommitRequest{
+		RepositoryPath:           ".",
+		ExpectedHeadCommitSHA:    initial.HeadCommitSHA,
+		ExpectedStatusSnapshotID: initial.StatusSnapshotID,
+		ExpectedIndexSnapshotID:  initial.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("stale soft reset error = %v, want failed_precondition", err)
+	}
+	if got := runGitSetup(t, root, "log", "-1", "--format=%s"); got != "second" {
+		t.Fatalf("stale request changed latest commit: %q", got)
+	}
+}
+
+func findGitFileStatus(t *testing.T, status engine.GitStatus, path string) engine.GitFileStatus {
+	t.Helper()
+	for _, file := range status.Files {
+		if file.Path == path {
+			return file
+		}
+	}
+	t.Fatalf("Git status does not contain %q: %#v", path, status.Files)
+	return engine.GitFileStatus{}
+}
+
+func runGitSetupOutput(root string, args ...string) (string, error) {
+	command := exec.Command("git", args...)
+	command.Dir = root
+	command.Env = gitEnvironment()
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(output)), nil
 }
 
 func TestStatusParserHandlesDetachedUpstreamConflictsAndRenames(t *testing.T) {

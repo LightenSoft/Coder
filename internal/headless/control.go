@@ -48,6 +48,11 @@ var controlCapabilities = []string{
 	"git.repositories.list",
 	"git.status.get",
 	"git.diff.get",
+	"git.stage",
+	"git.unstage",
+	"git.discard",
+	"git.commit",
+	"git.reset.soft",
 }
 
 // serveControlProtocol owns process stdin/stdout after the bootstrap readiness

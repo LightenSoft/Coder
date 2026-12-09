@@ -90,6 +90,21 @@ func (*contractFake) GetGitStatus(context.Context, GetGitStatusRequest) (GitStat
 func (*contractFake) GetGitDiff(context.Context, GetGitDiffRequest) (GitDiff, error) {
 	return GitDiff{}, nil
 }
+func (*contractFake) StageGitPaths(context.Context, MutateGitPathsRequest) (GitMutationResult, error) {
+	return GitMutationResult{}, nil
+}
+func (*contractFake) UnstageGitPaths(context.Context, MutateGitPathsRequest) (GitMutationResult, error) {
+	return GitMutationResult{}, nil
+}
+func (*contractFake) DiscardGitChanges(context.Context, DiscardGitChangesRequest) (GitMutationResult, error) {
+	return GitMutationResult{}, nil
+}
+func (*contractFake) CommitGitChanges(context.Context, CommitGitChangesRequest) (GitCommitResult, error) {
+	return GitCommitResult{}, nil
+}
+func (*contractFake) ResetSoftGitCommit(context.Context, ResetSoftGitCommitRequest) (GitMutationResult, error) {
+	return GitMutationResult{}, nil
+}
 func (*contractFake) RespondToApproval(context.Context, ApprovalResponse) error { return nil }
 func (*contractFake) Close(context.Context) error                               { return nil }
 
