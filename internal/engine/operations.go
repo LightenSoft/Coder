@@ -1123,7 +1123,15 @@ func (m *OperationManager) clock() time.Time {
 }
 
 func requestFingerprint(request SubmitOperationRequest) string {
-	sum := sha256.Sum256([]byte(request.SessionID + "\x00" + request.Prompt + "\x00" + request.RetryOfOperationID))
+	// Preserve the original prompt fingerprint for ordinary submissions so
+	// durable idempotency records written by older engine versions still match.
+	value := request.SessionID + "\x00" + request.Prompt
+	if request.RetryOfOperationID != "" {
+		// Retry fingerprints use a distinct namespace and include the source
+		// operation, so a retry can never alias a normal prompt submission.
+		value = "coder-operation-retry-v1\x00" + value + "\x00" + request.RetryOfOperationID
+	}
+	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
 
