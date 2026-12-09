@@ -811,4 +811,3 @@ func TestRequestFingerprintPreservesLegacySubmissionsAndScopesRetries(t *testing
 		t.Fatal("retry fingerprint must include its source operation ID")
 	}
 }
-
