@@ -527,6 +527,64 @@ func TestDiscardRestoresOnlyWorkingTreeAndRejectsStalePreview(t *testing.T) {
 	}
 }
 
+func TestMutationSnapshotsAreBoundToCanonicalRepository(t *testing.T) {
+	workspaceRoot := t.TempDir()
+	repositories := []string{"repo-a", "repo-b"}
+	for _, repository := range repositories {
+		root := filepath.Join(workspaceRoot, repository)
+		initTestRepository(t, root)
+		if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("same content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := newTestService(t, workspaceRoot)
+	statusA, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "repo-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusB, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "repo-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statusA.StatusSnapshotID == statusB.StatusSnapshotID || statusA.IndexSnapshotID == statusB.IndexSnapshotID {
+		t.Fatal("status and index snapshot IDs must be repository-specific")
+	}
+	_, err = service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: "repo-b", Paths: []string{"untracked.txt"},
+		ExpectedStatusSnapshotID: statusA.StatusSnapshotID,
+		ExpectedIndexSnapshotID: statusA.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("cross-repository stage error = %v, want failed_precondition", err)
+	}
+
+	diffA, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: "repo-a", Path: "untracked.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diffB, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: "repo-b", Path: "untracked.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diffA.SnapshotID == diffB.SnapshotID {
+		t.Fatal("diff snapshot IDs must be repository-specific")
+	}
+	_, err = service.DiscardChanges(context.Background(), engine.DiscardGitChangesRequest{
+		RepositoryPath: "repo-b", Path: "untracked.txt", ExpectedDiffSnapshotID: diffA.SnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("cross-repository discard error = %v, want failed_precondition", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspaceRoot, "repo-b", "untracked.txt")); err != nil {
+		t.Fatalf("cross-repository discard changed target file: %v", err)
+	}
+}
+
 func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
 	root := t.TempDir()
 	initTestRepository(t, root)
