@@ -660,6 +660,15 @@ func (s *engineService) SubmitOperation(
 	if recovery.RequiresReview {
 		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "review the workspace and external effects after checkpoint restoration before submitting a prompt", false, nil)
 	}
+	if request.RetryOfOperationID != "" {
+		transcript, transcriptErr := s.runtime.Sessions.LoadTranscript(request.SessionID)
+		if transcriptErr != nil {
+			return engine.Operation{}, mapSessionStoreError("could not load the previous prompt for retry", transcriptErr)
+		}
+		if retryErr := validateFailedOperationRetry(request, latest, transcript); retryErr != nil {
+			return engine.Operation{}, retryErr
+		}
+	}
 	if recovery.State != engine.RecoveryStateClean && recovery.State != engine.RecoveryStateRecovered {
 		return engine.Operation{}, engine.NewServiceError(engine.CodeFailedPrecondition, "session recovery must be completed before submitting a prompt", false, nil)
 	}
@@ -679,6 +688,30 @@ func (s *engineService) SubmitOperation(
 		})
 	}
 	return operation, err
+}
+
+func validateFailedOperationRetry(
+	request engine.SubmitOperationRequest,
+	latest *engine.Operation,
+	transcript session.Transcript,
+) error {
+	if latest == nil || latest.ID != request.RetryOfOperationID {
+		return engine.NewServiceError(engine.CodeFailedPrecondition, "only the latest failed chat turn can be retried", false, nil)
+	}
+	if latest.State != engine.OperationStateFailed || latest.Failure == nil || !latest.Failure.Retryable {
+		return engine.NewServiceError(engine.CodeFailedPrecondition, "this failed chat turn is not marked retryable", false, nil)
+	}
+	for index := len(transcript.Records) - 1; index >= 0; index-- {
+		record := transcript.Records[index]
+		if record.Type != "user" {
+			continue
+		}
+		if record.Content != request.Prompt {
+			return engine.NewServiceError(engine.CodeFailedPrecondition, "the retry prompt does not match the original chat turn", false, nil)
+		}
+		return nil
+	}
+	return engine.NewServiceError(engine.CodeFailedPrecondition, "the original chat prompt is not available for retry", false, nil)
 }
 
 func (s *engineService) GetOperation(ctx context.Context, request engine.GetOperationRequest) (engine.Operation, error) {
