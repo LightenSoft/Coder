@@ -76,3 +76,13 @@ func (s *engineService) CommitGitChanges(ctx context.Context, request engine.Com
 	}
 	return s.runtime.GitService.CommitChanges(ctx, request)
 }
+
+func (s *engineService) ResetSoftGitCommit(ctx context.Context, request engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if s.runtime == nil || s.runtime.GitService == nil {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeUnavailable, "Git service is unavailable", true, nil)
+	}
+	return s.runtime.GitService.ResetLastCommitSoft(ctx, request)
+}
