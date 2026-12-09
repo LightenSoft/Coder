@@ -294,8 +294,9 @@ type Operation struct {
 	RetryOfOperationID string
 }
 
-// TextChannel differentiates visible assistant text from transient thinking
-// previews. Thinking is presentation-only and is not durable transcript data.
+// TextChannel distinguishes the final assistant response, transient provider
+// thinking previews, and user-visible progress narration. Only assistant text
+// is durable transcript data.
 type TextChannel string
 
 const (
