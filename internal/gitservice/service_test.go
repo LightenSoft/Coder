@@ -290,7 +290,7 @@ func TestStageAndUnstagePathsUseFreshStatusAndLiteralPathspecs(t *testing.T) {
 	}
 
 	staged, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: before.StatusSnapshotID,
+		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: before.StatusSnapshotID, ExpectedIndexSnapshotID: before.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -301,14 +301,14 @@ func TestStageAndUnstagePathsUseFreshStatusAndLiteralPathspecs(t *testing.T) {
 	}
 
 	_, err = service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: before.StatusSnapshotID,
+		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: before.StatusSnapshotID, ExpectedIndexSnapshotID: before.IndexSnapshotID,
 	})
 	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
 		t.Fatalf("stale stage request error = %v, want failed_precondition", err)
 	}
 
 	unstaged, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: staged.Status.StatusSnapshotID,
+		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: staged.Status.StatusSnapshotID, ExpectedIndexSnapshotID: staged.Status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -337,7 +337,7 @@ func TestUnstageSupportsAnUnbornRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: status.StatusSnapshotID,
+		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID: status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -370,7 +370,7 @@ func TestDiscardRestoresOnlyWorkingTreeAndRejectsStalePreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	staged, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: initialStatus.StatusSnapshotID,
+		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: initialStatus.StatusSnapshotID, ExpectedIndexSnapshotID: initialStatus.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -463,13 +463,13 @@ func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstStage, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{"one.txt"}, ExpectedStatusSnapshotID: status.StatusSnapshotID,
+		RepositoryPath: ".", Paths: []string{"one.txt"}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID: status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	secondStage, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{"two.txt"}, ExpectedStatusSnapshotID: firstStage.Status.StatusSnapshotID,
+		RepositoryPath: ".", Paths: []string{"two.txt"}, ExpectedStatusSnapshotID: firstStage.Status.StatusSnapshotID, ExpectedIndexSnapshotID: firstStage.Status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
