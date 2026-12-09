@@ -228,7 +228,7 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"sessions.checkpoints.restore", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\",\"expected_last_operation_id\":\"" + operationID + "\"}"},
 		{"sessions.checkpoints.review.acknowledge", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\"}"},
 		{"sessions.create", "{\"model\":\"provider/model\"}"},
-		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\"}"},
+		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\",\"retry_of_operation_id\":\"op_previous\"}"},
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
 		{"models.get", "{}"},
 		{"models.select", "{\"provider\":\"lm_studio\",\"base_url\":\"http://localhost:1234/v1\",\"model\":\"qwen-local\"}"},
@@ -290,7 +290,8 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 			}
 		}
 	}
-	if submitted.SessionID != sessionID || submitted.IdempotencyKey != "desktop-1" || submitted.Prompt != "hello" {
+	if submitted.SessionID != sessionID || submitted.IdempotencyKey != "desktop-1" ||
+		submitted.Prompt != "hello" || submitted.RetryOfOperationID != "op_previous" {
 		t.Fatalf("submit request = %#v", submitted)
 	}
 	if approval.ApprovalID != "approval-1" || approval.OperationID != operationID || approval.Decision != engine.ApprovalDecisionApprove {

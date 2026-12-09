@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -699,5 +701,113 @@ func TestResolveInterruptedOperationFromCheckpointRejectsActiveOperation(t *test
 	}
 	if _, err := manager.CancelOperation(context.Background(), CancelOperationRequest{OperationID: active.ID}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSubmitOperationRetriesOnlyRetryableFailedOperation(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	var calls atomic.Int32
+	executor := OperationExecutorFunc(func(_ context.Context, operation Operation, _ string, _ func(Event)) (OperationResult, error) {
+		if calls.Add(1) == 1 {
+			return OperationResult{}, NewServiceError(CodeUnavailable, "temporary provider failure", true, nil)
+		}
+		if operation.RetryOfOperationID == "" {
+			t.Error("retry execution did not receive its source operation ID")
+		}
+		return OperationResult{FinalMessage: "recovered"}, nil
+	})
+	manager := testManager(t, journal, executor, OperationManagerOptions{})
+
+	first, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "first-attempt", Prompt: "Inspect the API contract",
+	})
+	if err != nil {
+		t.Fatalf("first SubmitOperation() error = %v", err)
+	}
+	failed := waitForOperationState(t, manager, first.ID, OperationStateFailed)
+	if failed.Failure == nil || !failed.Failure.Retryable {
+		t.Fatalf("first failure = %#v, want retryable", failed.Failure)
+	}
+
+	retried, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID:          testSessionID,
+		IdempotencyKey:     "second-attempt",
+		Prompt:             "Inspect the API contract",
+		RetryOfOperationID: first.ID,
+	})
+	if err != nil {
+		t.Fatalf("retry SubmitOperation() error = %v", err)
+	}
+	if retried.ID == first.ID || retried.RetryOfOperationID != first.ID {
+		t.Fatalf("retry operation = %#v, want a new operation linked to %q", retried, first.ID)
+	}
+	succeeded := waitForOperationState(t, manager, retried.ID, OperationStateSucceeded)
+	if succeeded.Result == nil || succeeded.Result.FinalMessage != "recovered" {
+		t.Fatalf("retry result = %#v", succeeded.Result)
+	}
+
+	restoredManager, err := NewOperationManager(context.Background(), journal, executor, OperationManagerOptions{})
+	if err != nil {
+		t.Fatalf("restore operation manager: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := restoredManager.Close(ctx); err != nil {
+			t.Errorf("close restored operation manager: %v", err)
+		}
+	}()
+	restored, err := restoredManager.GetOperation(context.Background(), GetOperationRequest{OperationID: retried.ID})
+	if err != nil {
+		t.Fatalf("GetOperation() after journal restore: %v", err)
+	}
+	if restored.RetryOfOperationID != first.ID {
+		t.Fatalf("restored retry source = %q, want %q", restored.RetryOfOperationID, first.ID)
+	}
+}
+
+func TestSubmitOperationRejectsRetryOfNonRetryableFailure(t *testing.T) {
+	executor := OperationExecutorFunc(func(context.Context, Operation, string, func(Event)) (OperationResult, error) {
+		return OperationResult{}, NewServiceError(CodeFailedPrecondition, "unsafe to retry", false, nil)
+	})
+	manager := testManager(t, &memoryOperationJournal{}, executor, OperationManagerOptions{})
+	first, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID: testSessionID, IdempotencyKey: "non-retryable", Prompt: "Change infrastructure",
+	})
+	if err != nil {
+		t.Fatalf("first SubmitOperation() error = %v", err)
+	}
+	waitForOperationState(t, manager, first.ID, OperationStateFailed)
+
+	_, err = manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+		SessionID:          testSessionID,
+		IdempotencyKey:     "unsafe-retry",
+		Prompt:             "Change infrastructure",
+		RetryOfOperationID: first.ID,
+	})
+	if !IsCode(err, CodeFailedPrecondition) {
+		t.Fatalf("retry error = %v, want failed_precondition", err)
+	}
+}
+
+func TestRequestFingerprintPreservesLegacySubmissionsAndScopesRetries(t *testing.T) {
+	normal := SubmitOperationRequest{
+		SessionID: testSessionID,
+		Prompt:    "continue after restart",
+	}
+	legacy := sha256.Sum256([]byte(normal.SessionID + "\x00" + normal.Prompt))
+	if got, want := requestFingerprint(normal), hex.EncodeToString(legacy[:]); got != want {
+		t.Fatalf("normal request fingerprint = %q, want legacy fingerprint %q", got, want)
+	}
+
+	retry := normal
+	retry.RetryOfOperationID = "op_original"
+	if requestFingerprint(retry) == requestFingerprint(normal) {
+		t.Fatal("retry fingerprint must be distinct from a normal prompt submission")
+	}
+	otherRetry := retry
+	otherRetry.RetryOfOperationID = "op_other"
+	if requestFingerprint(otherRetry) == requestFingerprint(retry) {
+		t.Fatal("retry fingerprint must include its source operation ID")
 	}
 }

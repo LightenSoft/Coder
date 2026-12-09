@@ -273,6 +273,11 @@ func validateJournalRecord(record operationJournalRecord) error {
 	if record.Operation.Kind != OperationKindPrompt || !validOperationState(record.Operation.State) {
 		return errors.New("operation kind or state is invalid")
 	}
+	if record.Operation.RetryOfOperationID != "" {
+		if err := validateOperationID(record.Operation.RetryOfOperationID); err != nil {
+			return fmt.Errorf("retry source operation ID: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -292,6 +297,11 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 	}
 	if strings.TrimSpace(request.Prompt) == "" || !utf8.ValidString(request.Prompt) || len(request.Prompt) > maxOperationPromptBytes {
 		return Operation{}, invalidArgument("prompt must be non-empty valid UTF-8 and no larger than 1 MiB")
+	}
+	if request.RetryOfOperationID != "" {
+		if err := validateOperationID(request.RetryOfOperationID); err != nil {
+			return Operation{}, invalidArgument(err.Error())
+		}
 	}
 
 	fingerprint := requestFingerprint(request)
@@ -316,6 +326,20 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 		m.mu.Unlock()
 		return snapshot, nil
 	}
+	if request.RetryOfOperationID != "" {
+		previous := m.operations[request.RetryOfOperationID]
+		if previous == nil || previous.operation.SessionID != request.SessionID {
+			m.mu.Unlock()
+			return Operation{}, NewServiceError(CodeNotFound, "retry source operation was not found for this session", false, nil)
+		}
+		if previous.operation.State != OperationStateFailed ||
+			previous.operation.Failure == nil ||
+			!previous.operation.Failure.Retryable {
+			m.mu.Unlock()
+			return Operation{}, NewServiceError(CodeFailedPrecondition, "only the latest failed operation marked retryable can be retried", false, nil)
+		}
+	}
+
 	if activeID := m.activeBySession[request.SessionID]; activeID != "" {
 		active := m.operations[activeID]
 		if active != nil && blocksSession(active.operation) {
@@ -342,12 +366,13 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 	now := m.clock()
 	entry := &operationEntry{
 		operation: Operation{
-			ID:          id,
-			SessionID:   request.SessionID,
-			Kind:        OperationKindPrompt,
-			State:       OperationStateQueued,
-			SubmittedAt: now,
-			UpdatedAt:   now,
+			ID:                 id,
+			SessionID:          request.SessionID,
+			Kind:               OperationKindPrompt,
+			State:              OperationStateQueued,
+			SubmittedAt:        now,
+			UpdatedAt:          now,
+			RetryOfOperationID: request.RetryOfOperationID,
 		},
 		idempotencyHash: hashIdempotencyKey(request.IdempotencyKey),
 		fingerprint:     fingerprint,
@@ -1098,7 +1123,15 @@ func (m *OperationManager) clock() time.Time {
 }
 
 func requestFingerprint(request SubmitOperationRequest) string {
-	sum := sha256.Sum256([]byte(request.SessionID + "\x00" + request.Prompt))
+	// Preserve the original prompt fingerprint for ordinary submissions so
+	// durable idempotency records written by older engine versions still match.
+	value := request.SessionID + "\x00" + request.Prompt
+	if request.RetryOfOperationID != "" {
+		// Retry fingerprints use a distinct namespace and include the source
+		// operation, so a retry can never alias a normal prompt submission.
+		value = "coder-operation-retry-v1\x00" + value + "\x00" + request.RetryOfOperationID
+	}
+	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
 

@@ -205,7 +205,7 @@ capability name is also the method name used in the request envelope.
 | `sessions.checkpoints.review.acknowledge` | `{"session_id": string, "checkpoint_id": string}` | Persisted post-restore workspace-review acknowledgement and updated recovery actions |
 | `sessions.close` | `{"session_id": string}` | `null` |
 | `sessions.recovery.get` | `{"session_id": string}` | Metadata-only session and recovery snapshot |
-| `operations.submit` | `{"session_id": string, "idempotency_key": string, "prompt": string}` | Accepted operation snapshot |
+| `operations.submit` | `{"session_id": string, "idempotency_key": string, "prompt": string, "retry_of_operation_id"?: string}` | Accepted operation snapshot |
 | `operations.get` | `{"operation_id": string}` | Authoritative operation snapshot |
 | `operations.cancel` | `{"operation_id": string}` | Current operation snapshot (may be `cancelling`) |
 | `operations.reconcile` | `{"operation_id": string}` | Reconciled operation snapshot |
@@ -428,6 +428,29 @@ The host should request the capabilities it implements and treat only the
 capabilities returned by initialization as available. An older peer may omit
 new optional capabilities; a capability marked required by the host causes
 initialization to fail if it is unavailable.
+
+### Retrying a failed chat turn
+
+A host may include `retry_of_operation_id` in `operations.submit` only when
+retrying the most recent failed operation for the same session. The referenced
+operation must have state `failed` and its safe failure snapshot must set
+`retryable: true`. The submitted prompt must exactly match the visible user
+prompt recorded for that failed turn. The engine revalidates the source
+operation, session, prompt and current session state before accepting the retry.
+
+A retry uses a new idempotency key and creates a new operation ID linked to the
+failed attempt. It does not append another visible user transcript entry; the
+existing user message is retained and the successful retry may append its
+assistant response. This keeps the conversation to one user turn instead of
+duplicating the prompt. If the original operation is not the latest failure,
+was not marked retryable, or the prompt does not match, the request fails with
+`failed_precondition`. A retry must never be used to replay interrupted or
+needs-reconciliation operations; those continue through the explicit recovery
+and reconciliation flow.
+
+The host should preserve the original failed turn in the UI, clear partial
+assistant output from that failed attempt, and attach the new operation stream
+to the same visible turn. It must not add a second optimistic user message.
 
 ### Operation response shape
 

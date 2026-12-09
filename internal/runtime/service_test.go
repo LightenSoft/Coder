@@ -1490,3 +1490,44 @@ func containsRecoveryAction(actions []engine.RecoveryAction, wanted engine.Recov
 	}
 	return false
 }
+
+func TestValidateFailedOperationRetryRequiresLatestRetryableMatchingPrompt(t *testing.T) {
+	request := engine.SubmitOperationRequest{
+		SessionID:          "0123456789abcdef01234567",
+		IdempotencyKey:     "retry-attempt",
+		Prompt:             "Read dashboard API contract",
+		RetryOfOperationID: "op-failed",
+	}
+	latest := &engine.Operation{
+		ID:        "op-failed",
+		SessionID: request.SessionID,
+		State:     engine.OperationStateFailed,
+		Failure:   engine.NewServiceError(engine.CodeUnavailable, "temporary provider failure", true, nil),
+	}
+	transcript := session.Transcript{
+		Records: []session.Record{
+			{Type: "user", Content: request.Prompt},
+		},
+	}
+	if err := validateFailedOperationRetry(request, latest, transcript); err != nil {
+		t.Fatalf("valid retry rejected: %v", err)
+	}
+
+	wrongPrompt := transcript
+	wrongPrompt.Records = []session.Record{{Type: "user", Content: "different prompt"}}
+	if err := validateFailedOperationRetry(request, latest, wrongPrompt); !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("mismatched prompt error = %v, want failed_precondition", err)
+	}
+
+	notLatest := *latest
+	notLatest.ID = "op-newer"
+	if err := validateFailedOperationRetry(request, &notLatest, transcript); !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("stale retry source error = %v, want failed_precondition", err)
+	}
+
+	notRetryable := *latest
+	notRetryable.Failure = engine.NewServiceError(engine.CodeFailedPrecondition, "unsafe", false, nil)
+	if err := validateFailedOperationRetry(request, &notRetryable, transcript); !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("non-retryable source error = %v, want failed_precondition", err)
+	}
+}
