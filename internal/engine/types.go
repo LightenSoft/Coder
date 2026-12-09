@@ -232,9 +232,10 @@ func (s OperationState) IsTerminal() bool {
 // SubmitOperationRequest accepts a user prompt for an active session.
 // IdempotencyKey is mandatory and scoped to the service workspace.
 type SubmitOperationRequest struct {
-	SessionID      string
-	IdempotencyKey string
-	Prompt         string
+	SessionID          string
+	IdempotencyKey     string
+	Prompt             string
+	RetryOfOperationID string
 }
 
 // GetOperationRequest identifies an operation whose latest snapshot is wanted.
@@ -278,18 +279,19 @@ type OperationReconciliation struct {
 // is the latest safe resume cursor; it may jump forward after a process restart
 // because sequence ranges are reserved durably before they are used.
 type Operation struct {
-	EventCursor    uint64
-	ID             string
-	SessionID      string
-	Kind           OperationKind
-	State          OperationState
-	SubmittedAt    time.Time
-	StartedAt      time.Time
-	UpdatedAt      time.Time
-	FinishedAt     time.Time
-	Result         *OperationResult
-	Failure        *ServiceError
-	Reconciliation *OperationReconciliation
+	EventCursor        uint64
+	ID                 string
+	SessionID          string
+	Kind               OperationKind
+	State              OperationState
+	SubmittedAt        time.Time
+	StartedAt          time.Time
+	UpdatedAt          time.Time
+	FinishedAt         time.Time
+	Result             *OperationResult
+	Failure            *ServiceError
+	Reconciliation     *OperationReconciliation
+	RetryOfOperationID string
 }
 
 // TextChannel differentiates visible assistant text from transient thinking
