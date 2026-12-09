@@ -293,6 +293,11 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 	if strings.TrimSpace(request.Prompt) == "" || !utf8.ValidString(request.Prompt) || len(request.Prompt) > maxOperationPromptBytes {
 		return Operation{}, invalidArgument("prompt must be non-empty valid UTF-8 and no larger than 1 MiB")
 	}
+	if request.RetryOfOperationID != "" {
+		if err := validateOperationID(request.RetryOfOperationID); err != nil {
+			return Operation{}, invalidArgument(err.Error())
+		}
+	}
 
 	fingerprint := requestFingerprint(request)
 	m.mu.Lock()
@@ -316,6 +321,20 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 		m.mu.Unlock()
 		return snapshot, nil
 	}
+	if request.RetryOfOperationID != "" {
+		previous := m.operations[request.RetryOfOperationID]
+		if previous == nil || previous.operation.SessionID != request.SessionID {
+			m.mu.Unlock()
+			return Operation{}, NewServiceError(CodeNotFound, "retry source operation was not found for this session", false, nil)
+		}
+		if previous.operation.State != OperationStateFailed ||
+			previous.operation.Failure == nil ||
+			!previous.operation.Failure.Retryable {
+			m.mu.Unlock()
+			return Operation{}, NewServiceError(CodeFailedPrecondition, "only the latest failed operation marked retryable can be retried", false, nil)
+		}
+	}
+
 	if activeID := m.activeBySession[request.SessionID]; activeID != "" {
 		active := m.operations[activeID]
 		if active != nil && blocksSession(active.operation) {
@@ -345,9 +364,10 @@ func (m *OperationManager) SubmitOperation(ctx context.Context, request SubmitOp
 			ID:          id,
 			SessionID:   request.SessionID,
 			Kind:        OperationKindPrompt,
-			State:       OperationStateQueued,
-			SubmittedAt: now,
-			UpdatedAt:   now,
+			State:              OperationStateQueued,
+			SubmittedAt:        now,
+			UpdatedAt:          now,
+			RetryOfOperationID: request.RetryOfOperationID,
 		},
 		idempotencyHash: hashIdempotencyKey(request.IdempotencyKey),
 		fingerprint:     fingerprint,
@@ -1098,7 +1118,7 @@ func (m *OperationManager) clock() time.Time {
 }
 
 func requestFingerprint(request SubmitOperationRequest) string {
-	sum := sha256.Sum256([]byte(request.SessionID + "\x00" + request.Prompt))
+	sum := sha256.Sum256([]byte(request.SessionID + "\x00" + request.Prompt + "\x00" + request.RetryOfOperationID))
 	return hex.EncodeToString(sum[:])
 }
 
