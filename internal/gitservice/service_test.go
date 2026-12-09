@@ -194,8 +194,11 @@ func TestDiffSupportsTrackedAndUntrackedFilesAndBoundsOutput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "large.txt"), []byte(large), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Force-stage the fixture so host-specific ignore templates cannot hide it.
+	// Untracked-file diff rendering is covered separately above.
+	runGitSetup(t, root, "add", "-f", "large.txt")
 	largeDiff, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
-		RepositoryPath: ".", Path: "large.txt",
+		RepositoryPath: ".", Path: "large.txt", Staged: true,
 	})
 	if err != nil {
 		t.Fatal(err)
