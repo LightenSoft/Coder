@@ -566,6 +566,14 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		value, err := d.service.CommitGitChanges(ctx, params)
 		return engineDispatchResult(value, err)
 
+	case "git.reset.soft":
+		var params engine.ResetSoftGitCommitRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.reset.soft parameters are invalid", false)
+		}
+		value, err := d.service.ResetSoftGitCommit(ctx, params)
+		return engineDispatchResult(value, err)
+
 	case "operations.events.subscribe":
 		var params struct {
 			OperationID   string  `json:"operation_id"`
