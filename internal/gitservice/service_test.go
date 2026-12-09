@@ -245,10 +245,10 @@ func TestDiffPathCannotEscapeRepositoryThroughSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(root, "outside-file.txt")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks are unavailable on this host: %v", err)
 	}
 	if err := os.Symlink(outside, filepath.Join(root, "outside-directory")); err != nil {
-		t.Fatal(err)
+		t.Skipf("directory symlinks are unavailable on this host: %v", err)
 	}
 	service := newTestService(t, root)
 
@@ -319,7 +319,7 @@ func TestRepositoryPathCannotResolveThroughWorkspaceSymlinkEscape(t *testing.T) 
 	outside := t.TempDir()
 	initTestRepository(t, outside)
 	if err := os.Symlink(outside, filepath.Join(root, "outside-link")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks are unavailable on this host: %v", err)
 	}
 	w, err := workspace.New(root)
 	if err != nil {
