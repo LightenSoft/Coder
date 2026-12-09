@@ -19,6 +19,7 @@ import (
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/cost"
 	enginecontract "github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/gitservice"
 	"github.com/ubpat16/coder/internal/observability"
 	"github.com/ubpat16/coder/internal/session"
 	"github.com/ubpat16/coder/internal/storage"
@@ -44,6 +45,7 @@ type Runtime struct {
 	ConfigPath                string
 	Version                   string
 	Workspace                 *workspace.Workspace
+	GitService                *gitservice.Service
 	Sessions                  *session.Store
 	SessionID                 string
 	HasActiveSession          bool
@@ -112,6 +114,7 @@ func New(ctx context.Context, opts Options) (_ *Runtime, err error) {
 		return nil, err
 	}
 	r.Workspace = w
+	r.GitService = gitservice.New(w)
 
 	// Resolve project profiles into runtime state after the user configuration
 	// has been saved. A later workspace must run its own detection.
@@ -204,9 +207,9 @@ func (r *Runtime) buildAgent(cfg config.Config) (*agent.Engine, error) {
 	if r == nil || r.Workspace == nil || r.Sessions == nil || r.Approval == nil || r.Activity == nil {
 		return nil, fmt.Errorf("application runtime is not fully initialized")
 	}
-	return agent.New(
+	return agent.NewWithGitService(
 		cfg, r.Workspace, r.Approval, r.Activity,
-		r.Sessions.HarnessDirectory(), r.Sessions, r.telemetry, r.usageCapture,
+		r.Sessions.HarnessDirectory(), r.Sessions, r.telemetry, r.GitService, r.usageCapture,
 	)
 }
 
