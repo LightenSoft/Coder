@@ -301,6 +301,7 @@ type TextChannel string
 const (
 	TextChannelAssistant TextChannel = "assistant"
 	TextChannelThinking  TextChannel = "thinking"
+	TextChannelNarration TextChannel = "narration"
 )
 
 // TextDelta carries an incremental text fragment for a running operation.
@@ -453,6 +454,7 @@ type EventType string
 const (
 	EventAssistantDelta       EventType = "assistant.delta"
 	EventThinkingDelta        EventType = "thinking.delta"
+	EventNarrationDelta       EventType = "narration.delta"
 	EventToolActivity         EventType = "tool.activity"
 	EventToolResultCommitted  EventType = "tool.result_committed"
 	EventExecutionProgress    EventType = "execution.progress"
