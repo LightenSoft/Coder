@@ -2,6 +2,7 @@ package gitservice
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,6 +153,29 @@ func TestStatusReportsStagedUnstagedUntrackedAndRenamedFiles(t *testing.T) {
 	}
 }
 
+func TestBoundedBufferEnforcesLimitThroughReaderFrom(t *testing.T) {
+	const limit = 8
+	payload := "0123456789abcdef"
+	buffer := &boundedBuffer{limit: limit}
+
+	copied, err := io.Copy(buffer, strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copied != int64(len(payload)) {
+		t.Fatalf("copied bytes = %d, want %d", copied, len(payload))
+	}
+	if buffer.total != int64(len(payload)) {
+		t.Fatalf("total bytes = %d, want %d", buffer.total, len(payload))
+	}
+	if buffer.Len() != limit {
+		t.Fatalf("stored bytes = %d, want limit %d", buffer.Len(), limit)
+	}
+	if !buffer.truncated {
+		t.Fatal("buffer should report truncation")
+	}
+}
+
 func TestDiffSupportsTrackedAndUntrackedFilesAndBoundsOutput(t *testing.T) {
 	root := t.TempDir()
 	initTestRepository(t, root)
@@ -205,29 +229,6 @@ func TestDiffSupportsTrackedAndUntrackedFilesAndBoundsOutput(t *testing.T) {
 	if stagedStat == "" {
 		t.Fatal("large diff fixture was not staged: git diff --cached --numstat returned no output")
 	}
-	serviceRoot, _, err := service.repositoryRoot(context.Background(), ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	relativeLargePath, err := service.repositoryRelativePath(serviceRoot, "large.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	serviceArguments := []string{
-		"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3",
-		"--cached", "--", ":(literal)" + relativeLargePath,
-	}
-	serviceOutput, serviceBytes, serviceTruncated, serviceErr := service.runGitAllowExitStats(
-		context.Background(), serviceRoot, maxDiffOutputBytes, []int{1}, serviceArguments...,
-	)
-	directOutput := runGitSetup(t, root,
-		"--no-pager", "-C", serviceRoot,
-		"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-		"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3",
-		"--cached", "--", ":(literal)"+relativeLargePath,
-	)
-	t.Logf("diff diagnostics: stagedNumstat=%q directBytes=%d runnerBytes=%d runnerStored=%d runnerTruncated=%v runnerErr=%v root=%q relativePath=%q",
-		stagedStat, len(directOutput), serviceBytes, len(serviceOutput), serviceTruncated, serviceErr, serviceRoot, relativeLargePath)
 	largeDiff, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
 		RepositoryPath: ".", Path: "large.txt", Staged: true,
 	})
