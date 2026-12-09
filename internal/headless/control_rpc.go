@@ -357,15 +357,17 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 
 	case "operations.submit":
 		var params struct {
-			SessionID      string `json:"session_id"`
-			IdempotencyKey string `json:"idempotency_key"`
-			Prompt         string `json:"prompt"`
+			SessionID          string `json:"session_id"`
+			IdempotencyKey     string `json:"idempotency_key"`
+			Prompt             string `json:"prompt"`
+			RetryOfOperationID string `json:"retry_of_operation_id"`
 		}
 		if err := decodeControlParams(request.Params, &params); err != nil {
 			return fail("invalid_argument", "operations.submit parameters are invalid", false)
 		}
 		value, err := d.service.SubmitOperation(ctx, engine.SubmitOperationRequest{
 			SessionID: params.SessionID, IdempotencyKey: params.IdempotencyKey, Prompt: params.Prompt,
+			RetryOfOperationID: params.RetryOfOperationID,
 		})
 		if err != nil {
 			return engineDispatchResult(nil, err)
