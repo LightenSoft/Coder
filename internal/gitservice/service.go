@@ -196,13 +196,13 @@ func (s *Service) getStatusLocked(ctx context.Context, root, repositoryPath stri
 	status := parseStatus(output, truncated)
 	status.RepositoryPath = repositoryPath
 	if !truncated {
-		status.StatusSnapshotID = snapshotBytes(output)
+		status.StatusSnapshotID = hashSnapshotParts(root, string(output))
 	}
 	indexOutput, indexTruncated, indexErr := s.runGit(ctx, root, maxStatusOutputBytes,
 		"ls-files", "--stage", "-z",
 	)
 	if indexErr == nil && !indexTruncated {
-		status.IndexSnapshotID = snapshotBytes(indexOutput)
+		status.IndexSnapshotID = hashSnapshotParts(root, string(indexOutput))
 	}
 	status.CommitIdentityConfigured = s.hasCommitIdentity(ctx, root)
 	status.Operation = s.operationState(ctx, root)
@@ -277,6 +277,9 @@ func (s *Service) getDiffLocked(ctx context.Context, root, repositoryPath string
 	if err != nil {
 		return engine.GitDiff{}, err
 	}
+	// Bind every preview token to the canonical repository and exact path so
+	// a snapshot from another repository cannot authorize this operation.
+	snapshotID = hashSnapshotParts(root, relativePath, strconv.FormatBool(request.Staged), snapshotID)
 	if !request.Staged && relativePath != "" {
 		fileSnapshotID, snapshotErr := workingTreePathSnapshot(ctx, filepath.Join(root, filepath.FromSlash(relativePath)))
 		if snapshotErr != nil {
