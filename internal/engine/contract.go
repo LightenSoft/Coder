@@ -166,6 +166,10 @@ type EngineService interface {
 	// CommitGitChanges commits the staged index only, guarded by its snapshot.
 	CommitGitChanges(ctx context.Context, request CommitGitChangesRequest) (GitCommitResult, error)
 
+	// ResetSoftGitCommit moves the branch back one commit while preserving the
+	// index and working tree, guarded by HEAD, status and index snapshots.
+	ResetSoftGitCommit(ctx context.Context, request ResetSoftGitCommitRequest) (GitMutationResult, error)
+
 	// Close stops accepting requests, cancels active operations, waits for
 	// owned work to settle subject to ctx, and releases process resources.
 	// It is safe to call more than once.
