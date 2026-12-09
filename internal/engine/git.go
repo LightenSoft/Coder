@@ -16,6 +16,7 @@ type GitRepository struct {
 type ListGitRepositoriesResult struct {
 	Repositories []GitRepository `json:"repositories"`
 	Truncated    bool            `json:"truncated,omitempty"`
+	Warnings     []string        `json:"warnings,omitempty"`
 }
 
 // GetGitStatusRequest identifies a workspace-relative repository root.
