@@ -1,0 +1,272 @@
+package gitservice
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/workspace"
+)
+
+func initTestRepository(t *testing.T, root string) {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "init", "-q")
+	runGitSetup(t, root, "config", "user.name", "Coder Test")
+	runGitSetup(t, root, "config", "user.email", "coder-test@example.invalid")
+}
+
+func runGitSetup(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	command := exec.Command("git", args...)
+	command.Dir = root
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, output)
+	}
+	return strings.TrimSpace(string(output))
+}
+
+func newTestService(t *testing.T, root string) *Service {
+	t.Helper()
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := New(w)
+	if service.gitBinary == "" {
+		t.Skip("Git executable is unavailable")
+	}
+	return service
+}
+
+func TestListRepositoriesFindsNestedReposAndLinkedWorktrees(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	if err := os.WriteFile(filepath.Join(root, "root.txt"), []byte("root\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "root.txt")
+	runGitSetup(t, root, "commit", "-qm", "root commit")
+
+	nested := filepath.Join(root, "packages", "nested")
+	initTestRepository(t, nested)
+
+	worktree := filepath.Join(root, ".worktrees", "linked")
+	if err := os.MkdirAll(filepath.Dir(worktree), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "worktree", "add", "-qb", "linked-worktree", worktree, "HEAD")
+
+	service := newTestService(t, root)
+	result, err := service.ListRepositories(context.Background(), engine.ListGitRepositoriesRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]engine.GitRepository{}
+	for _, repository := range result.Repositories {
+		found[repository.Path] = repository
+	}
+	if _, ok := found["."]; !ok {
+		t.Fatalf("workspace-root repository missing from %#v", result.Repositories)
+	}
+	if _, ok := found["packages/nested"]; !ok {
+		t.Fatalf("nested repository missing from %#v", result.Repositories)
+	}
+	if repository, ok := found[".worktrees/linked"]; !ok || !repository.IsWorktree {
+		t.Fatalf("linked worktree missing or not identified: %#v", repository)
+	}
+}
+
+func TestStatusReportsStagedUnstagedUntrackedAndRenamedFiles(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	for name, value := range map[string]string{
+		"modified.txt": "original\n",
+		"rename.txt":   "rename me\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGitSetup(t, root, "add", ".")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+
+	if err := os.WriteFile(filepath.Join(root, "modified.txt"), []byte("working tree change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "staged.txt"), []byte("staged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "staged.txt")
+	runGitSetup(t, root, "mv", "rename.txt", "renamed.txt")
+	if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestService(t, root)
+	status, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Clean || status.Branch == "" {
+		t.Fatalf("unexpected repository summary: %#v", status)
+	}
+	files := map[string]engine.GitFileStatus{}
+	for _, file := range status.Files {
+		files[file.Path] = file
+	}
+	if !files["modified.txt"].Unstaged {
+		t.Fatalf("unstaged file missing: %#v", files)
+	}
+	if !files["staged.txt"].Staged {
+		t.Fatalf("staged file missing: %#v", files)
+	}
+	if !files["untracked.txt"].Untracked {
+		t.Fatalf("untracked file missing: %#v", files)
+	}
+	if renamed, ok := files["renamed.txt"]; !ok || !renamed.Renamed || renamed.OriginalPath != "rename.txt" {
+		t.Fatalf("rename metadata missing: %#v", files)
+	}
+}
+
+func TestDiffSupportsTrackedAndUntrackedFilesAndBoundsOutput(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	tracked := filepath.Join(root, "tracked.txt")
+	if err := os.WriteFile(tracked, []byte("before\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitSetup(t, root, "add", "tracked.txt")
+	runGitSetup(t, root, "commit", "-qm", "initial")
+	if err := os.WriteFile(tracked, []byte("after\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("new file content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestService(t, root)
+	trackedDiff, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: ".", Path: "tracked.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(trackedDiff.Content, "+after") {
+		t.Fatalf("tracked diff did not contain the changed line: %q", trackedDiff.Content)
+	}
+	untrackedDiff, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: ".", Path: "untracked.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(untrackedDiff.Content, "+new file content") {
+		t.Fatalf("untracked diff did not contain the new line: %q", untrackedDiff.Content)
+	}
+
+	large := strings.Repeat(strings.Repeat("x", 1024)+"\n", 1400)
+	if err := os.WriteFile(filepath.Join(root, "large.txt"), []byte(large), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	largeDiff, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: ".", Path: "large.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !largeDiff.Truncated {
+		t.Fatalf("large diff should be truncated, got %d bytes", largeDiff.Bytes)
+	}
+	if len(largeDiff.Content) > maxDiffOutputBytes {
+		t.Fatalf("diff exceeded limit: %d", len(largeDiff.Content))
+	}
+}
+
+func TestStatusParserHandlesDetachedUpstreamConflictsAndRenames(t *testing.T) {
+	output := []byte(strings.Join([]string{
+		"# branch.head (detached)",
+		"# branch.upstream origin/main",
+		"# branch.ab +2 -1",
+		"? untracked file.txt",
+		"1 .M N... 100644 100644 100644 abc abc modified.txt",
+		"2 R. N... 100644 100644 100644 abc abc R100 renamed.txt",
+		"original.txt",
+		"u UU N... 100644 100644 100644 100644 abc abc abc conflicted.txt",
+		"",
+	}, "\x00"))
+	status := parseStatus(output, false)
+	if !status.Detached || status.Branch != "" || status.Upstream != "origin/main" ||
+		status.Ahead != 2 || status.Behind != 1 || !status.AheadBehindKnown {
+		t.Fatalf("branch metadata was not parsed: %#v", status)
+	}
+	files := map[string]engine.GitFileStatus{}
+	for _, file := range status.Files {
+		files[file.Path] = file
+	}
+	if !files["untracked file.txt"].Untracked ||
+		!files["modified.txt"].Unstaged ||
+		!files["renamed.txt"].Renamed ||
+		files["renamed.txt"].OriginalPath != "original.txt" ||
+		!files["conflicted.txt"].Conflicted {
+		t.Fatalf("porcelain-v2 entries were not parsed: %#v", files)
+	}
+}
+
+func TestRepositoryAndDiffPathsCannotEscapeWorkspaceOrRepository(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	service := newTestService(t, root)
+
+	_, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "../"})
+	if code, ok := engine.ErrorCodeOf(err); !ok || code != engine.CodeInvalidArgument {
+		t.Fatalf("workspace escape error = %v (%v)", err, code)
+	}
+	_, err = service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: ".", Path: "../outside.txt",
+	})
+	if code, ok := engine.ErrorCodeOf(err); !ok || code != engine.CodePermissionDenied {
+		t.Fatalf("repository escape error = %v (%v)", err, code)
+	}
+}
+
+func TestStatusDetectsInProgressMerge(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	service := newTestService(t, root)
+	gitDirectory := filepath.Join(root, ".git")
+	if err := os.WriteFile(filepath.Join(gitDirectory, "MERGE_HEAD"), []byte(strings.Repeat("a", 40)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.GetStatus(context.Background(), engine.GetGitStatusRequest{RepositoryPath: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Operation != "merge" {
+		t.Fatalf("operation state = %q, want merge", status.Operation)
+	}
+}
+
+func TestGitUnavailableIsReportedWithoutFailingConstruction(t *testing.T) {
+	root := t.TempDir()
+	w, err := workspace.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := New(w)
+	service.gitBinary = ""
+	_, err = service.ListRepositories(context.Background(), engine.ListGitRepositoriesRequest{})
+	if !errors.Is(err, nil) {
+		if code, ok := engine.ErrorCodeOf(err); !ok || code != engine.CodeUnavailable {
+			t.Fatalf("Git unavailable error = %v (%v)", err, code)
+		}
+	}
+}
