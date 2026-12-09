@@ -158,7 +158,9 @@ func TestBoundedBufferEnforcesLimitThroughReaderFrom(t *testing.T) {
 	payload := "0123456789abcdef"
 	buffer := &boundedBuffer{limit: limit}
 
-	copied, err := io.Copy(buffer, strings.NewReader(payload))
+	// LimitedReader does not implement io.WriterTo, so io.Copy must use
+	// boundedBuffer.ReadFrom just as os/exec does for its pipe reader.
+	copied, err := io.Copy(buffer, io.LimitReader(strings.NewReader(payload), int64(len(payload))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +175,28 @@ func TestBoundedBufferEnforcesLimitThroughReaderFrom(t *testing.T) {
 	}
 	if !buffer.truncated {
 		t.Fatal("buffer should report truncation")
+	}
+}
+
+
+func TestBoundedBufferWriteStringUsesBoundedWrite(t *testing.T) {
+	const limit = 5
+	buffer := &boundedBuffer{limit: limit}
+	payload := "abcdefgh"
+
+	written, err := io.WriteString(buffer, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written != len(payload) {
+		t.Fatalf("written bytes = %d, want %d", written, len(payload))
+	}
+	if buffer.total != int64(len(payload)) {
+		t.Fatalf("total bytes = %d, want %d", buffer.total, len(payload))
+	}
+	if buffer.Len() != limit || !buffer.truncated {
+		t.Fatalf("buffer state = len %d, truncated %v; want len %d and truncated",
+			buffer.Len(), buffer.truncated, limit)
 	}
 }
 
