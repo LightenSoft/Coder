@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -791,7 +793,7 @@ func TestSubmitOperationRejectsRetryOfNonRetryableFailure(t *testing.T) {
 func TestRequestFingerprintPreservesLegacySubmissionsAndScopesRetries(t *testing.T) {
 	normal := SubmitOperationRequest{
 		SessionID: testSessionID,
-		Prompt: "continue after restart",
+		Prompt:    "continue after restart",
 	}
 	legacy := sha256.Sum256([]byte(normal.SessionID + "\x00" + normal.Prompt))
 	if got, want := requestFingerprint(normal), hex.EncodeToString(legacy[:]); got != want {
