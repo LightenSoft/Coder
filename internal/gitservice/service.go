@@ -1,5 +1,5 @@
-// Package gitservice provides one workspace-scoped, read-only Git boundary
-// shared by Coder Agent and host RPC adapters.
+// Package gitservice provides one workspace-scoped Git boundary shared by
+// Coder Agent and host RPC adapters.
 package gitservice
 
 import (
@@ -34,6 +34,7 @@ const (
 	maxGitErrorBytes       = 8 << 10
 	maxGitMutationPaths    = 100
 	maxGitCommitMessageBytes = 64 << 10
+	maxDiscardSnapshotBytes  = 32 << 20
 )
 
 var skippedDirectories = map[string]struct{}{
@@ -281,7 +282,14 @@ func (s *Service) getDiffLocked(ctx context.Context, root, repositoryPath string
 		if snapshotErr != nil {
 			return engine.GitDiff{}, engine.NewServiceError(engine.CodeFailedPrecondition, "working-tree file changed or could not be fingerprinted safely", true, snapshotErr)
 		}
-		snapshotID = combineSnapshotIDs(snapshotID, fileSnapshotID)
+		// Large or special files remain previewable, but they do not receive a
+		// discard token because a complete content fingerprint would be costly
+		// or ambiguous. The UI must keep discard disabled without this token.
+		if fileSnapshotID == "" {
+			snapshotID = ""
+		} else {
+			snapshotID = combineSnapshotIDs(snapshotID, fileSnapshotID)
+		}
 	}
 	content := string(output)
 	binary := strings.Contains(content, "Binary files ") || strings.Contains(content, "GIT binary patch")
@@ -587,8 +595,8 @@ func workingTreePathSnapshot(ctx context.Context, path string) (string, error) {
 		}
 		return hashSnapshotParts("symlink", target), nil
 	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("discard preview is unsupported for non-regular file %q", path)
+	if !info.Mode().IsRegular() || info.Size() > maxDiscardSnapshotBytes {
+		return "", nil
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -889,7 +897,7 @@ func (s *Service) runGitAllowExitStatsWithInput(
 		return nil, 0, false, "", engine.NewServiceError(engine.CodeUnavailable, "Git is not installed or is not available on PATH", false, err)
 	default:
 		detail := strings.TrimSpace(stderr.String())
-		errorMessage := "Git could not complete the read-only repository request"
+		errorMessage := "Git could not complete the repository request"
 		if detail != "" {
 			errorMessage = "Git could not complete the repository request: " + detail
 		}
