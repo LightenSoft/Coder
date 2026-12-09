@@ -45,6 +45,9 @@ var controlCapabilities = []string{
 	"models.select",
 	"usage.report.get",
 	"usage.export.csv",
+	"git.repositories.list",
+	"git.status.get",
+	"git.diff.get",
 }
 
 // serveControlProtocol owns process stdin/stdout after the bootstrap readiness
