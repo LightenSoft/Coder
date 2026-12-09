@@ -35,3 +35,44 @@ func (s *engineService) GetGitDiff(ctx context.Context, request engine.GetGitDif
 	}
 	return s.runtime.GitService.GetDiff(ctx, request)
 }
+
+
+func (s *engineService) StageGitPaths(ctx context.Context, request engine.MutateGitPathsRequest) (engine.GitMutationResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if s.runtime == nil || s.runtime.GitService == nil {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeUnavailable, "Git service is unavailable", true, nil)
+	}
+	return s.runtime.GitService.StagePaths(ctx, request)
+}
+
+func (s *engineService) UnstageGitPaths(ctx context.Context, request engine.MutateGitPathsRequest) (engine.GitMutationResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if s.runtime == nil || s.runtime.GitService == nil {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeUnavailable, "Git service is unavailable", true, nil)
+	}
+	return s.runtime.GitService.UnstagePaths(ctx, request)
+}
+
+func (s *engineService) DiscardGitChanges(ctx context.Context, request engine.DiscardGitChangesRequest) (engine.GitMutationResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.GitMutationResult{}, err
+	}
+	if s.runtime == nil || s.runtime.GitService == nil {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeUnavailable, "Git service is unavailable", true, nil)
+	}
+	return s.runtime.GitService.DiscardChanges(ctx, request)
+}
+
+func (s *engineService) CommitGitChanges(ctx context.Context, request engine.CommitGitChangesRequest) (engine.GitCommitResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.GitCommitResult{}, err
+	}
+	if s.runtime == nil || s.runtime.GitService == nil {
+		return engine.GitCommitResult{}, engine.NewServiceError(engine.CodeUnavailable, "Git service is unavailable", true, nil)
+	}
+	return s.runtime.GitService.CommitChanges(ctx, request)
+}
