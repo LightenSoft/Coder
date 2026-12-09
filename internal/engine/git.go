@@ -84,9 +84,10 @@ type GitDiff struct {
 // paths. ExpectedStatusSnapshotID prevents stale UI selections from being
 // applied after the working-tree status has changed.
 type MutateGitPathsRequest struct {
-	RepositoryPath             string   `json:"repository_path"`
-	Paths                      []string `json:"paths"`
-	ExpectedStatusSnapshotID   string   `json:"expected_status_snapshot_id"`
+	RepositoryPath            string   `json:"repository_path"`
+	Paths                     []string `json:"paths"`
+	ExpectedStatusSnapshotID  string   `json:"expected_status_snapshot_id"`
+	ExpectedIndexSnapshotID   string   `json:"expected_index_snapshot_id"`
 }
 
 // GitMutationResult returns the authoritative status after a Git mutation.
