@@ -289,6 +289,14 @@ func TestStageAndUnstagePathsUseFreshStatusAndLiteralPathspecs(t *testing.T) {
 		t.Fatal("status snapshot ID is required for safe mutations")
 	}
 
+	_, err = service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+		RepositoryPath: ".", Paths: []string{"../outside.txt"},
+		ExpectedStatusSnapshotID: before.StatusSnapshotID, ExpectedIndexSnapshotID: before.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodePermissionDenied) {
+		t.Fatalf("traversal stage error = %v, want permission_denied", err)
+	}
+
 	staged, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
 		RepositoryPath: ".", Paths: []string{selectedPath}, ExpectedStatusSnapshotID: before.StatusSnapshotID, ExpectedIndexSnapshotID: before.IndexSnapshotID,
 	})
@@ -517,14 +525,22 @@ func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, untrackedPath), []byte("must not be committed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	commitMessage := "release; $(touch should-not-exist)"
 	committed, err := service.CommitChanges(context.Background(), engine.CommitGitChangesRequest{
-		RepositoryPath: ".", Message: "commit only staged content", ExpectedIndexSnapshotID: secondStage.Status.IndexSnapshotID,
+		RepositoryPath: ".", Message: commitMessage, ExpectedIndexSnapshotID: secondStage.Status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(committed.CommitSHA) != 40 && len(committed.CommitSHA) != 64 {
 		t.Fatalf("commit SHA = %q", committed.CommitSHA)
+	}
+	commitSubject := runGitSetup(t, root, "log", "-1", "--format=%s")
+	if commitSubject != commitMessage {
+		t.Fatalf("commit subject = %q, want literal message %q", commitSubject, commitMessage)
+	}
+	if _, err := os.Stat(filepath.Join(root, "should-not-exist")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("commit message was treated as a shell expression: %v", err)
 	}
 	committedFile := runGitSetup(t, root, "show", "HEAD:one.txt")
 	if committedFile != "one.txt content" {
@@ -536,6 +552,12 @@ func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
 	file := findGitFileStatus(t, committed.Status, untrackedPath)
 	if !file.Untracked {
 		t.Fatalf("uncommitted file status = %#v", file)
+	}
+	_, err = service.CommitChanges(context.Background(), engine.CommitGitChangesRequest{
+		RepositoryPath: ".", Message: "nothing staged", ExpectedIndexSnapshotID: committed.Status.IndexSnapshotID,
+	})
+	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
+		t.Fatalf("empty-index commit error = %v, want failed_precondition", err)
 	}
 }
 
