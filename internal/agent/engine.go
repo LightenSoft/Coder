@@ -14,6 +14,7 @@ import (
 	"github.com/ubpat16/coder/internal/config"
 	"github.com/ubpat16/coder/internal/instructions"
 	"github.com/ubpat16/coder/internal/model"
+	"github.com/ubpat16/coder/internal/gitservice"
 	"github.com/ubpat16/coder/internal/observability"
 	"github.com/ubpat16/coder/internal/session"
 	"github.com/ubpat16/coder/internal/tools"
@@ -32,6 +33,13 @@ type Engine struct {
 }
 
 func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, activityBroker *activity.Broker, harnessDirectory string, sessions *session.Store, telemetry *observability.Provider, captures ...usage.Capture) (*Engine, error) {
+	return NewWithGitService(cfg, w, broker, activityBroker, harnessDirectory, sessions, telemetry, nil, captures...)
+}
+
+// NewWithGitService prepares an Agent using the Runtime-owned Git service. New
+// remains as a compatibility wrapper for callers that construct an Agent
+// outside the shared application Runtime.
+func NewWithGitService(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, activityBroker *activity.Broker, harnessDirectory string, sessions *session.Store, telemetry *observability.Provider, git *gitservice.Service, captures ...usage.Capture) (*Engine, error) {
 	if cfg.Workspace.AutoDetectCommandProfiles {
 		cfg.Workspace.AutoApproveCommandProfiles = commandsafety.ResolveProfiles(
 			w.Root, cfg.Workspace.AutoApproveCommandProfiles, true,
@@ -74,7 +82,7 @@ func New(cfg config.Config, w *workspace.Workspace, broker *approval.Broker, act
 		}))
 	}
 	runner := agentic.NewAgent(systemPrompt, planAware, options...)
-	registry := tools.NewRegistry(w, cfg, broker, sessions, activityBroker)
+	registry := tools.NewRegistryWithGitService(w, cfg, broker, sessions, git, activityBroker)
 	if err := registry.Register(runner, cfg.SSH.Enabled); err != nil {
 		return nil, fmt.Errorf("register tools: %w", err)
 	}
