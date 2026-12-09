@@ -29,6 +29,10 @@ type dispatcherStub struct {
 	gitRepositoriesFn     func(context.Context, engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error)
 	gitStatusFn           func(context.Context, engine.GetGitStatusRequest) (engine.GitStatus, error)
 	gitDiffFn             func(context.Context, engine.GetGitDiffRequest) (engine.GitDiff, error)
+	gitStageFn            func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
+	gitUnstageFn          func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
+	gitDiscardFn          func(context.Context, engine.DiscardGitChangesRequest) (engine.GitMutationResult, error)
+	gitCommitFn           func(context.Context, engine.CommitGitChangesRequest) (engine.GitCommitResult, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
@@ -128,6 +132,34 @@ func (s *dispatcherStub) GetGitDiff(ctx context.Context, request engine.GetGitDi
 	return engine.GitDiff{}, nil
 }
 
+func (s *dispatcherStub) StageGitPaths(ctx context.Context, request engine.MutateGitPathsRequest) (engine.GitMutationResult, error) {
+	if s.gitStageFn != nil {
+		return s.gitStageFn(ctx, request)
+	}
+	return engine.GitMutationResult{}, nil
+}
+
+func (s *dispatcherStub) UnstageGitPaths(ctx context.Context, request engine.MutateGitPathsRequest) (engine.GitMutationResult, error) {
+	if s.gitUnstageFn != nil {
+		return s.gitUnstageFn(ctx, request)
+	}
+	return engine.GitMutationResult{}, nil
+}
+
+func (s *dispatcherStub) DiscardGitChanges(ctx context.Context, request engine.DiscardGitChangesRequest) (engine.GitMutationResult, error) {
+	if s.gitDiscardFn != nil {
+		return s.gitDiscardFn(ctx, request)
+	}
+	return engine.GitMutationResult{}, nil
+}
+
+func (s *dispatcherStub) CommitGitChanges(ctx context.Context, request engine.CommitGitChangesRequest) (engine.GitCommitResult, error) {
+	if s.gitCommitFn != nil {
+		return s.gitCommitFn(ctx, request)
+	}
+	return engine.GitCommitResult{}, nil
+}
+
 func (s *dispatcherStub) SubscribeOperationEvents(ctx context.Context, r engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error) {
 	if s.subscribeFn != nil {
 		return s.subscribeFn(ctx, r)
@@ -170,6 +202,10 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	var acknowledgedCheckpoint engine.AcknowledgeSessionCheckpointReviewRequest
 	var gitStatusRequest engine.GetGitStatusRequest
 	var gitDiffRequest engine.GetGitDiffRequest
+	var gitStageRequest engine.MutateGitPathsRequest
+	var gitUnstageRequest engine.MutateGitPathsRequest
+	var gitDiscardRequest engine.DiscardGitChangesRequest
+	var gitCommitRequest engine.CommitGitChangesRequest
 	usageReport := engine.UsageReport{
 		Requests:               4,
 		UnknownPricingRequests: 1,
@@ -216,6 +252,22 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		gitDiffFn: func(_ context.Context, request engine.GetGitDiffRequest) (engine.GitDiff, error) {
 			gitDiffRequest = request
 			return engine.GitDiff{RepositoryPath: request.RepositoryPath, Path: request.Path, Content: "diff --git a/file b/file", Bytes: 24}, nil
+		},
+		gitStageFn: func(_ context.Context, request engine.MutateGitPathsRequest) (engine.GitMutationResult, error) {
+			gitStageRequest = request
+			return engine.GitMutationResult{RepositoryPath: request.RepositoryPath}, nil
+		},
+		gitUnstageFn: func(_ context.Context, request engine.MutateGitPathsRequest) (engine.GitMutationResult, error) {
+			gitUnstageRequest = request
+			return engine.GitMutationResult{RepositoryPath: request.RepositoryPath}, nil
+		},
+		gitDiscardFn: func(_ context.Context, request engine.DiscardGitChangesRequest) (engine.GitMutationResult, error) {
+			gitDiscardRequest = request
+			return engine.GitMutationResult{RepositoryPath: request.RepositoryPath}, nil
+		},
+		gitCommitFn: func(_ context.Context, request engine.CommitGitChangesRequest) (engine.GitCommitResult, error) {
+			gitCommitRequest = request
+			return engine.GitCommitResult{RepositoryPath: request.RepositoryPath, CommitSHA: "abc123"}, nil
 		},
 		listFn: func(context.Context) ([]engine.Session, error) {
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
@@ -274,6 +326,10 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"git.repositories.list", "{}"},
 		{"git.status.get", "{\"repository_path\":\"packages/api\"}"},
 		{"git.diff.get", "{\"repository_path\":\"packages/api\",\"path\":\"src/main.go\",\"staged\":true,\"context_lines\":5}"},
+		{"git.stage", "{\"repository_path\":\"packages/api\",\"paths\":[\"src/main.go\"],\"expected_status_snapshot_id\":\"status-snapshot\"}"},
+		{"git.unstage", "{\"repository_path\":\"packages/api\",\"paths\":[\"src/main.go\"],\"expected_status_snapshot_id\":\"status-snapshot\"}"},
+		{"git.discard", "{\"repository_path\":\"packages/api\",\"path\":\"src/main.go\",\"expected_diff_snapshot_id\":\"diff-snapshot\"}"},
+		{"git.commit", "{\"repository_path\":\"packages/api\",\"message\":\"fix: update api\",\"expected_index_snapshot_id\":\"index-snapshot\"}"},
 	} {
 		result, failure := d.dispatch(dispatcherRequest(tc.method, tc.params))
 		if failure != nil {
@@ -350,6 +406,22 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		!gitDiffRequest.Staged || gitDiffRequest.ContextLines != 5 {
 		t.Fatalf("Git diff request = %#v", gitDiffRequest)
 	}
+	if gitStageRequest.RepositoryPath != "packages/api" || len(gitStageRequest.Paths) != 1 ||
+		gitStageRequest.Paths[0] != "src/main.go" || gitStageRequest.ExpectedStatusSnapshotID != "status-snapshot" {
+		t.Fatalf("Git stage request = %#v", gitStageRequest)
+	}
+	if gitUnstageRequest.RepositoryPath != "packages/api" || len(gitUnstageRequest.Paths) != 1 ||
+		gitUnstageRequest.Paths[0] != "src/main.go" || gitUnstageRequest.ExpectedStatusSnapshotID != "status-snapshot" {
+		t.Fatalf("Git unstage request = %#v", gitUnstageRequest)
+	}
+	if gitDiscardRequest.RepositoryPath != "packages/api" || gitDiscardRequest.Path != "src/main.go" ||
+		gitDiscardRequest.ExpectedDiffSnapshotID != "diff-snapshot" {
+		t.Fatalf("Git discard request = %#v", gitDiscardRequest)
+	}
+	if gitCommitRequest.RepositoryPath != "packages/api" || gitCommitRequest.Message != "fix: update api" ||
+		gitCommitRequest.ExpectedIndexSnapshotID != "index-snapshot" {
+		t.Fatalf("Git commit request = %#v", gitCommitRequest)
+	}
 
 	if listedCheckpoints.SessionID != sessionID {
 		t.Fatalf("checkpoint list request = %#v", listedCheckpoints)
@@ -379,6 +451,10 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	_, failure = d.dispatch(dispatcherRequest("git.status.get", "{\"repository_path\":\".\",\"unexpected\":true}"))
 	if failure == nil || failure.code != "invalid_argument" {
 		t.Fatalf("unknown Git status field failure = %#v", failure)
+	}
+	_, failure = d.dispatch(dispatcherRequest("git.stage", "{\"repository_path\":\".\",\"paths\":[\"file.txt\"],\"expected_status_snapshot_id\":\"s\",\"unexpected\":true}"))
+	if failure == nil || failure.code != "invalid_argument" {
+		t.Fatalf("unknown Git stage field failure = %#v", failure)
 	}
 	_, failure = d.dispatch(dispatcherRequest("git.diff.get", "{\"repository_path\":\".\",\"context_lines\":99}"))
 	if failure != nil {
