@@ -2,6 +2,7 @@ package gitservice
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
