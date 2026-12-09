@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	agentic "github.com/regularkevvv/agentic"
 
@@ -244,6 +245,33 @@ func TestAgentOperationExecutorEmitsEachNarrationRoundSeparately(t *testing.T) {
 	}
 	if result.FinalMessage != "The issue is fixed." {
 		t.Fatalf("FinalMessage = %q", result.FinalMessage)
+	}
+}
+
+func TestEmitAssistantTextKeepsChunksBoundedAndUTF8Safe(t *testing.T) {
+	want := strings.Repeat("界", maxAssistantTextEventBytes/3+7) + " end"
+	var chunks []string
+	emitAssistantText(want, func(event engine.Event) {
+		if event.Type != engine.EventAssistantDelta || event.Text == nil ||
+			event.Text.Channel != engine.TextChannelAssistant {
+			t.Fatalf("assistant chunk event = %#v", event)
+		}
+		chunks = append(chunks, event.Text.Text)
+	})
+
+	if len(chunks) < 2 {
+		t.Fatalf("chunk count = %d, want multiple chunks", len(chunks))
+	}
+	for index, chunk := range chunks {
+		if len(chunk) > maxAssistantTextEventBytes {
+			t.Errorf("chunk[%d] has %d bytes, limit %d", index, len(chunk), maxAssistantTextEventBytes)
+		}
+		if !utf8.ValidString(chunk) {
+			t.Errorf("chunk[%d] is not valid UTF-8", index)
+		}
+	}
+	if got := strings.Join(chunks, ""); got != want {
+		t.Fatalf("joined chunks differ from original text")
 	}
 }
 
