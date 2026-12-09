@@ -356,9 +356,17 @@ func (s *Service) mutatePaths(ctx context.Context, request engine.MutateGitPaths
 	for _, file := range status.Files {
 		filesByPath[file.Path] = file
 	}
-	pathspecs := make([]string, 0, len(request.Paths))
+	pathspecs := make([]string, 0, len(request.Paths)*2)
 	selected := make([]engine.GitFileStatus, 0, len(request.Paths))
-	seen := make(map[string]struct{}, len(request.Paths))
+	seenRequests := make(map[string]struct{}, len(request.Paths))
+	seenPathspecs := make(map[string]struct{}, len(request.Paths)*2)
+	appendPathspec := func(relative string) {
+		if _, exists := seenPathspecs[relative]; exists {
+			return
+		}
+		seenPathspecs[relative] = struct{}{}
+		pathspecs = append(pathspecs, ":(literal)"+relative)
+	}
 	for _, requestedPath := range request.Paths {
 		relative, pathErr := s.repositoryRelativePath(root, requestedPath)
 		if pathErr != nil {
@@ -367,10 +375,10 @@ func (s *Service) mutatePaths(ctx context.Context, request engine.MutateGitPaths
 		if relative != filepath.ToSlash(filepath.Clean(filepath.FromSlash(requestedPath))) {
 			return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "each path must be a normalized repository-relative path", false, nil)
 		}
-		if _, duplicate := seen[relative]; duplicate {
+		if _, duplicate := seenRequests[relative]; duplicate {
 			return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "paths must not contain duplicates", false, nil)
 		}
-		seen[relative] = struct{}{}
+		seenRequests[relative] = struct{}{}
 		file, exists := filesByPath[relative]
 		if !exists {
 			return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "a selected path is no longer changed; refresh repository status", true, nil)
@@ -388,9 +396,21 @@ func (s *Service) mutatePaths(ctx context.Context, request engine.MutateGitPaths
 			}
 		}
 		selected = append(selected, file)
-		pathspecs = append(pathspecs, ":(literal)"+relative)
+		// Porcelain-v2 represents a rename as one destination path plus its
+		// original path. Mutating only the destination can leave half of a
+		// rename staged, so include both exact paths in the Git pathspec.
+		if file.OriginalPath != "" {
+			original, originalErr := s.repositoryRelativePath(root, file.OriginalPath)
+			if originalErr != nil {
+				return engine.GitMutationResult{}, originalErr
+			}
+			if original != filepath.ToSlash(filepath.Clean(filepath.FromSlash(file.OriginalPath))) {
+				return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "Git reported a non-normalized rename source path", false, nil)
+			}
+			appendPathspec(original)
+		}
+		appendPathspec(relative)
 	}
-
 	arguments := []string{"add", "--"}
 	if !stage {
 		hasHead, headErr := s.hasHead(ctx, root)
