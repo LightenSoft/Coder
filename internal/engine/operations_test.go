@@ -743,6 +743,25 @@ func TestSubmitOperationRetriesOnlyRetryableFailedOperation(t *testing.T) {
 	if succeeded.Result == nil || succeeded.Result.FinalMessage != "recovered" {
 		t.Fatalf("retry result = %#v", succeeded.Result)
 	}
+
+	restoredManager, err := NewOperationManager(context.Background(), journal, executor, OperationManagerOptions{})
+	if err != nil {
+		t.Fatalf("restore operation manager: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := restoredManager.Close(ctx); err != nil {
+			t.Errorf("close restored operation manager: %v", err)
+		}
+	}()
+	restored, err := restoredManager.GetOperation(context.Background(), GetOperationRequest{OperationID: retried.ID})
+	if err != nil {
+		t.Fatalf("GetOperation() after journal restore: %v", err)
+	}
+	if restored.RetryOfOperationID != first.ID {
+		t.Fatalf("restored retry source = %q, want %q", restored.RetryOfOperationID, first.ID)
+	}
 }
 
 func TestSubmitOperationRejectsRetryOfNonRetryableFailure(t *testing.T) {
