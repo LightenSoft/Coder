@@ -294,13 +294,15 @@ type Operation struct {
 	RetryOfOperationID string
 }
 
-// TextChannel differentiates visible assistant text from transient thinking
-// previews. Thinking is presentation-only and is not durable transcript data.
+// TextChannel distinguishes the final assistant response, transient provider
+// thinking previews, and user-visible progress narration. Only assistant text
+// is durable transcript data.
 type TextChannel string
 
 const (
 	TextChannelAssistant TextChannel = "assistant"
 	TextChannelThinking  TextChannel = "thinking"
+	TextChannelNarration TextChannel = "narration"
 )
 
 // TextDelta carries an incremental text fragment for a running operation.
@@ -453,6 +455,7 @@ type EventType string
 const (
 	EventAssistantDelta       EventType = "assistant.delta"
 	EventThinkingDelta        EventType = "thinking.delta"
+	EventNarrationDelta       EventType = "narration.delta"
 	EventToolActivity         EventType = "tool.activity"
 	EventToolResultCommitted  EventType = "tool.result_committed"
 	EventExecutionProgress    EventType = "execution.progress"

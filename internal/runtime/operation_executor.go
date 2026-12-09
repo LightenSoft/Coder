@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	agentic "github.com/regularkevvv/agentic"
 
@@ -140,6 +141,7 @@ func conversationForSession(store *session.Store, sessionID string) (string, []a
 const (
 	operationActivityBufferSize = 256
 	maxToolOutputPreviewBytes   = 16 * 1024
+	maxAssistantTextEventBytes  = 16 * 1024
 )
 
 type agentOperationExecutor struct {
@@ -198,9 +200,21 @@ func (x agentOperationExecutor) ExecuteOperation(
 	}
 
 	var assistantText strings.Builder
+	var pendingText strings.Builder
 	toolNames := make(map[string]string)
 	var streamErr error
 	var terminalProgress *engine.Event
+	flushNarration := func() {
+		content := strings.TrimSpace(pendingText.String())
+		pendingText.Reset()
+		if content == "" {
+			return
+		}
+		emit(engine.Event{
+			Type: engine.EventNarrationDelta,
+			Text: &engine.TextDelta{Channel: engine.TextChannelNarration, Text: content},
+		})
+	}
 	streamEvents := stream.Events
 	ctxDone := ctx.Done()
 
@@ -210,6 +224,17 @@ func (x agentOperationExecutor) ExecuteOperation(
 			if !ok {
 				streamEvents = nil
 				continue
+			}
+			// Assistant text is held until the next tool boundary or stream
+			// completion. Text preceding a tool call is visible narration;
+			// text left when a successful run finishes is the final answer.
+			if value.Type == agentic.StreamEventTextDelta {
+				pendingText.WriteString(value.Delta)
+				continue
+			}
+			if value.Type == agentic.StreamEventToolCallStart &&
+				value.ToolUse != nil && value.ToolUse.ID != "" {
+				flushNarration()
 			}
 			event, mapped, eventErr := mapAgentStreamEvent(value, toolNames)
 			if mapped {
@@ -223,9 +248,6 @@ func (x agentOperationExecutor) ExecuteOperation(
 			}
 			if eventErr != nil {
 				streamErr = eventErr
-			}
-			if value.Type == agentic.StreamEventTextDelta {
-				assistantText.WriteString(value.Delta)
 			}
 
 		case value, ok := <-activityEvents:
@@ -255,11 +277,30 @@ func (x agentOperationExecutor) ExecuteOperation(
 		}
 	}
 
+	// Classify the last assistant text only after the run outcome is known.
+	// A failed or cancelled partial response remains a working update and must
+	// never be persisted as a completed assistant answer.
+	snapshot, hasSnapshot := stream.Snapshot()
+	completedSuccessfully := streamErr == nil && ctx.Err() == nil &&
+		(!hasSnapshot || snapshot.Status == agentic.ExecutionCompleted)
+	var finalAssistantText string
+	if completedSuccessfully {
+		finalAssistantText = pendingText.String()
+		if strings.TrimSpace(finalAssistantText) != "" {
+			assistantText.WriteString(finalAssistantText)
+		}
+	} else {
+		flushNarration()
+	}
+
 	// The Agentic stream closes only after its prompt and durable snapshot have
 	// settled. Drain already-published side-channel notifications before
 	// unsubscribing so the last tool result and plan revision are not lost.
 	drainActivityEvents(activityEvents, emit)
 	drainPlanEvents(planEvents, operation.SessionID, x.sessions, emit)
+	if strings.TrimSpace(finalAssistantText) != "" {
+		emitAssistantText(finalAssistantText, emit)
+	}
 	if terminalProgress != nil {
 		emit(*terminalProgress)
 	}
@@ -271,7 +312,7 @@ func (x agentOperationExecutor) ExecuteOperation(
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if snapshot, ok := stream.Snapshot(); ok && snapshot.Status != agentic.ExecutionCompleted {
+	if hasSnapshot && snapshot.Status != agentic.ExecutionCompleted {
 		return result, fmt.Errorf("agent execution ended with status %d", snapshot.Status)
 	}
 	if x.sessions != nil {
@@ -302,6 +343,31 @@ func (x agentOperationExecutor) ExecuteOperation(
 		}
 	}
 	return result, nil
+}
+
+// emitAssistantText preserves the final response while keeping each wire
+// event comfortably below the protocol frame limit. UTF-8 runes are never split.
+func emitAssistantText(content string, emit func(engine.Event)) {
+	for len(content) > maxAssistantTextEventBytes {
+		end := maxAssistantTextEventBytes
+		for end > 0 && !utf8.RuneStart(content[end]) {
+			end--
+		}
+		if end == 0 {
+			end = maxAssistantTextEventBytes
+		}
+		emit(engine.Event{
+			Type: engine.EventAssistantDelta,
+			Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: content[:end]},
+		})
+		content = content[end:]
+	}
+	if content != "" {
+		emit(engine.Event{
+			Type: engine.EventAssistantDelta,
+			Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: content},
+		})
+	}
 }
 
 func drainActivityEvents(events <-chan activityevents.Event, emit func(engine.Event)) {
@@ -387,13 +453,9 @@ func mapAgentStreamEvent(
 ) (engine.Event, bool, error) {
 	switch value.Type {
 	case agentic.StreamEventTextDelta:
-		if value.Delta == "" {
-			return engine.Event{}, false, nil
-		}
-		return engine.Event{
-			Type: engine.EventAssistantDelta,
-			Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: value.Delta},
-		}, true, nil
+		// The executor buffers these fragments and classifies them only when
+		// it reaches a tool boundary or knows the run completed successfully.
+		return engine.Event{}, false, nil
 
 	case agentic.StreamEventThinkingDelta:
 		if value.Delta == "" {

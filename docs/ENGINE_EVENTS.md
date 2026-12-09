@@ -18,8 +18,9 @@ The JSON envelope for an engine event and its operation snapshot payload use sna
 
 | Source / current TUI behavior | Engine event / DTO | Notes |
 | --- | --- | --- |
-| Agentic text delta | `assistant.delta` / `TextDelta` | User-visible assistant content; ordered as received |
-| Agentic thinking delta | `thinking.delta` / `TextDelta` | Transient thinking preview; not durable transcript data |
+| Agentic assistant text before a tool call | `narration.delta` / `TextDelta` | User-visible working update; one event per narration round, not durable transcript data |
+| Agentic assistant text remaining after a successful run | `assistant.delta` / `TextDelta` | Final user-facing assistant response; persisted in the visible transcript |
+| Agentic thinking delta | `thinking.delta` / `TextDelta` | Provider thinking metadata/preview; transient and not part of the visible transcript |
 | Agentic tool-call preview | `tool.activity` / `ToolActivity(planned)` | Includes call ID and name only; raw arguments are not forwarded |
 | Activity instrumentation tool start | `tool.activity` / `ToolActivity(started)` | Includes attempt and redacted argument preview |
 | Activity command output chunks | Coalesced into final `tool.activity(execution_finished)` | Raw chunks are not forwarded to the sidecar because secret values can span chunk boundaries. The existing TUI continues receiving its live local chunk stream |
@@ -30,6 +31,8 @@ The JSON envelope for an engine event and its operation snapshot payload use sna
 | Agentic stream done/error | `execution.progress` | Milestone only; operation state remains authoritative |
 | Activity observer overflow | `observation.gap` | Activity telemetry for that operation is incomplete; this telemetry is not durably retained |
 | Operation event subscriber overflow | `stream.overflow` | Subscriber channel closes; refresh operation state and resume from its current cursor |
+
+Assistant text deltas are buffered until a boundary is known. Text accumulated before a tool-call start is emitted as one `narration.delta`; the buffer resets so a later narration round is a separate event. Text remaining when a stream completes successfully is emitted as `assistant.delta` and is the only streamed text persisted as the completed assistant transcript. Partial text from a failed or cancelled run is emitted as narration, never as a completed assistant answer.
 
 Unknown Agentic stream event types are ignored. Raw streamed tool-argument fragments are intentionally not exposed; the admitted tool-start event provides a redacted argument preview instead.
 
@@ -42,7 +45,7 @@ There is no durable output-artifact retrieval endpoint in this phase. A truncate
 ## Explicit non-goals
 
 - Approval request/response state remains on the existing approval broker and is implemented in P3-07 (#42); the current TUI approval pane is not driven by Agentic text or tool activity events.
-- Terminal-only state such as scroll positions, viewport batching, command-pane dismissal, progress narration formatting, local elapsed-time ticks and key handling is not an engine event.
+- Terminal-only state such as scroll positions, viewport batching, command-pane dismissal, local elapsed-time ticks and key handling is not an engine event.
 - Provider-specific thinking signatures and opaque tool argument deltas are not forwarded as renderer-facing DTOs.
 - This phase does not add a durable tool-output archive or output retrieval API.
 - The existing TUI continues consuming its current StreamResult, activity broker and plan-event subscriptions; no React or terminal presentation type is imported by the engine contract.

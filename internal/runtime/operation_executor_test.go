@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	agentic "github.com/regularkevvv/agentic"
 
@@ -144,8 +145,8 @@ func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteOperation() error = %v", err)
 	}
-	if result.FinalMessage != "Hello world" {
-		t.Fatalf("FinalMessage = %q, want %q", result.FinalMessage, "Hello world")
+	if result.FinalMessage != "world" {
+		t.Fatalf("FinalMessage = %q, want %q", result.FinalMessage, "world")
 	}
 	if len(result.Warnings) != 1 || result.Warnings[0] != "run_command" {
 		t.Fatalf("Warnings = %#v", result.Warnings)
@@ -154,8 +155,8 @@ func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 		t.Fatalf("RunStream calls = %d, want 1", agent.runCalls)
 	}
 	wantTypes := []engine.EventType{
-		engine.EventAssistantDelta,
 		engine.EventThinkingDelta,
+		engine.EventNarrationDelta,
 		engine.EventToolActivity,
 		engine.EventToolResultCommitted,
 		engine.EventAssistantDelta,
@@ -169,11 +170,12 @@ func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 			t.Errorf("event[%d].Type = %q, want %q", i, events[i].Type, want)
 		}
 	}
-	if events[0].Text == nil || events[0].Text.Channel != engine.TextChannelAssistant {
-		t.Fatal("assistant text delta was not mapped to assistant channel")
+	if events[0].Text == nil || events[0].Text.Channel != engine.TextChannelThinking {
+		t.Fatal("provider thinking delta was not mapped to thinking channel")
 	}
-	if events[1].Text == nil || events[1].Text.Channel != engine.TextChannelThinking {
-		t.Fatal("thinking delta was not mapped to thinking channel")
+	if events[1].Text == nil || events[1].Text.Channel != engine.TextChannelNarration ||
+		events[1].Text.Text != "Hello" {
+		t.Fatalf("narration event = %#v, want the pre-tool text as a separate narration block", events[1].Text)
 	}
 	if events[2].Tool == nil || events[2].Tool.State != engine.ToolActivityPlanned ||
 		events[2].Tool.CallID != "call-1" || events[2].Tool.Name != "read_file" {
@@ -186,12 +188,90 @@ func TestAgentOperationExecutorMapsStreamEvents(t *testing.T) {
 		!strings.Contains(events[3].Tool.ResultPreview, "[REDACTED]") {
 		t.Fatalf("tool result event = %#v", events[3].Tool)
 	}
-	if events[4].Type != engine.EventAssistantDelta {
-		t.Fatalf("event[4].Type = %q, want assistant delta", events[4].Type)
+	if events[4].Text == nil || events[4].Text.Channel != engine.TextChannelAssistant ||
+		events[4].Text.Text != "world" {
+		t.Fatalf("final assistant event = %#v", events[4].Text)
 	}
 	if events[5].Progress == nil || events[5].Progress.Phase != engine.ProgressRunCompleted ||
 		events[5].Progress.FinishReason != string(agentic.FinishReasonStop) {
 		t.Fatalf("completion progress = %#v", events[5].Progress)
+	}
+}
+
+func TestAgentOperationExecutorEmitsEachNarrationRoundSeparately(t *testing.T) {
+	stream := makeAgentStream(
+		agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "Inspecting the workspace. "},
+		agentic.StreamEvent{Type: agentic.StreamEventToolCallStart, ToolUse: &agentic.ToolUse{ID: "call-1", Name: "list_files"}},
+		agentic.StreamEvent{Type: agentic.StreamEventToolResult, ToolCallID: "call-1", Delta: "file list"},
+		agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "Now checking the implementation. "},
+		agentic.StreamEvent{Type: agentic.StreamEventToolCallStart, ToolUse: &agentic.ToolUse{ID: "call-2", Name: "read_file"}},
+		agentic.StreamEvent{Type: agentic.StreamEventToolResult, ToolCallID: "call-2", Delta: "source"},
+		agentic.StreamEvent{Type: agentic.StreamEventTextDelta, Delta: "The issue is fixed."},
+		agentic.StreamEvent{Type: agentic.StreamEventDone, FinishReason: agentic.FinishReasonStop},
+	)
+	executor := agentOperationExecutor{agent: &fakeAgentRuntime{stream: stream}}
+	var events []engine.Event
+	result, err := executor.ExecuteOperation(context.Background(), engine.Operation{
+		ID: "op_narration", SessionID: "0123456789abcdef01234567",
+	}, "debug the issue", func(event engine.Event) {
+			events = append(events, event)
+	})
+	if err != nil {
+		t.Fatalf("ExecuteOperation() error = %v", err)
+	}
+
+	var narrations []string
+	var finalMessages []string
+	for _, event := range events {
+		switch event.Type {
+		case engine.EventNarrationDelta:
+			if event.Text == nil || event.Text.Channel != engine.TextChannelNarration {
+				t.Fatalf("narration event has invalid text channel: %#v", event.Text)
+			}
+			narrations = append(narrations, event.Text.Text)
+		case engine.EventAssistantDelta:
+			if event.Text == nil || event.Text.Channel != engine.TextChannelAssistant {
+				t.Fatalf("assistant event has invalid text channel: %#v", event.Text)
+			}
+			finalMessages = append(finalMessages, event.Text.Text)
+		}
+	}
+	if len(narrations) != 2 || narrations[0] != "Inspecting the workspace." ||
+		narrations[1] != "Now checking the implementation." {
+		t.Fatalf("narration rounds = %#v", narrations)
+	}
+	if len(finalMessages) != 1 || finalMessages[0] != "The issue is fixed." {
+		t.Fatalf("final assistant messages = %#v", finalMessages)
+	}
+	if result.FinalMessage != "The issue is fixed." {
+		t.Fatalf("FinalMessage = %q", result.FinalMessage)
+	}
+}
+
+func TestEmitAssistantTextKeepsChunksBoundedAndUTF8Safe(t *testing.T) {
+	want := strings.Repeat("界", maxAssistantTextEventBytes/3+7) + " end"
+	var chunks []string
+	emitAssistantText(want, func(event engine.Event) {
+		if event.Type != engine.EventAssistantDelta || event.Text == nil ||
+			event.Text.Channel != engine.TextChannelAssistant {
+			t.Fatalf("assistant chunk event = %#v", event)
+		}
+		chunks = append(chunks, event.Text.Text)
+	})
+
+	if len(chunks) < 2 {
+		t.Fatalf("chunk count = %d, want multiple chunks", len(chunks))
+	}
+	for index, chunk := range chunks {
+		if len(chunk) > maxAssistantTextEventBytes {
+			t.Errorf("chunk[%d] has %d bytes, limit %d", index, len(chunk), maxAssistantTextEventBytes)
+		}
+		if !utf8.ValidString(chunk) {
+			t.Errorf("chunk[%d] is not valid UTF-8", index)
+		}
+	}
+	if got := strings.Join(chunks, ""); got != want {
+		t.Fatalf("joined chunks differ from original text")
 	}
 }
 
@@ -202,9 +282,28 @@ func TestAgentOperationExecutorPropagatesStreamAndRunErrors(t *testing.T) {
 		agentic.StreamEvent{Type: agentic.StreamEventError, Error: streamErr},
 	)}
 	executor := agentOperationExecutor{agent: agent}
-	_, err := executor.ExecuteOperation(context.Background(), engine.Operation{SessionID: "0123456789abcdef01234567"}, "prompt", func(engine.Event) {})
+	var failedEvents []engine.Event
+	_, err := executor.ExecuteOperation(context.Background(), engine.Operation{SessionID: "0123456789abcdef01234567"}, "prompt", func(event engine.Event) {
+		failedEvents = append(failedEvents, event)
+	})
 	if !errors.Is(err, streamErr) {
 		t.Fatalf("stream error = %v, want wrapped %v", err, streamErr)
+	}
+	narrationCount, assistantCount := 0, 0
+	for _, event := range failedEvents {
+		switch event.Type {
+		case engine.EventNarrationDelta:
+			narrationCount++
+			if event.Text == nil || event.Text.Channel != engine.TextChannelNarration ||
+				event.Text.Text != "partial" {
+				t.Fatalf("failed narration event = %#v", event.Text)
+			}
+		case engine.EventAssistantDelta:
+			assistantCount++
+		}
+	}
+	if narrationCount != 1 || assistantCount != 0 {
+		t.Fatalf("failed partial output must remain narration, events = %#v", failedEvents)
 	}
 
 	runErr := errors.New("preflight failed")
