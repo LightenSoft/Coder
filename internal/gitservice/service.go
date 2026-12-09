@@ -319,8 +319,8 @@ func (s *Service) mutatePaths(ctx context.Context, request engine.MutateGitPaths
 		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument,
 			fmt.Sprintf("paths must contain between 1 and %d entries", maxGitMutationPaths), false, nil)
 	}
-	if request.ExpectedStatusSnapshotID == "" {
-		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "expected_status_snapshot_id is required", false, nil)
+	if request.ExpectedStatusSnapshotID == "" || request.ExpectedIndexSnapshotID == "" {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "expected_status_snapshot_id and expected_index_snapshot_id are required", false, nil)
 	}
 	root, repositoryPath, err := s.repositoryRoot(ctx, request.RepositoryPath)
 	if err != nil {
@@ -337,8 +337,8 @@ func (s *Service) mutatePaths(ctx context.Context, request engine.MutateGitPaths
 	if status.FilesTruncated || status.StatusSnapshotID == "" {
 		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "repository status is incomplete; refresh before changing files", true, nil)
 	}
-	if status.StatusSnapshotID != request.ExpectedStatusSnapshotID {
-		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "repository status changed; refresh and retry the selected action", true, nil)
+	if status.StatusSnapshotID != request.ExpectedStatusSnapshotID || status.IndexSnapshotID != request.ExpectedIndexSnapshotID {
+		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "repository status or index changed; refresh and retry the selected action", true, nil)
 	}
 
 	filesByPath := make(map[string]engine.GitFileStatus, len(status.Files))
