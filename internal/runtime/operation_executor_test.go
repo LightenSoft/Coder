@@ -624,3 +624,53 @@ func TestAgentOperationExecutorDoesNotCheckpointFailedTurns(t *testing.T) {
 		t.Fatalf("failed turn created %d checkpoints", len(checkpoints))
 	}
 }
+
+func TestAgentOperationExecutorRetryDoesNotDuplicateUserTranscript(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &fakeAgentRuntime{
+		stream: makeAgentStream(agentic.StreamEvent{
+			Type: agentic.StreamEventTextDelta,
+			Delta: "partial output",
+		}),
+		snapshotHistory: []byte(`{"messages":[]}`),
+		snapshotDetails: coderagent.RecoveryDetails{SnapshotAvailable: true, SessionState: "idle"},
+	}
+	agent.stream.SetSnapshot(agentic.ExecutionSnapshot{Status: agentic.ExecutionFailed})
+	executor := agentOperationExecutor{agent: agent, sessions: store}
+	_, err = executor.ExecuteOperation(context.Background(), engine.Operation{
+		ID: "op-first", SessionID: sessionID,
+	}, "Read dashboard API contract", func(engine.Event) {})
+	if err == nil {
+		t.Fatal("first execution should fail")
+	}
+
+	agent.stream = makeAgentStream(agentic.StreamEvent{
+		Type: agentic.StreamEventTextDelta,
+		Delta: "The contract defines the dashboard endpoints.",
+	})
+	_, err = executor.ExecuteOperation(context.Background(), engine.Operation{
+		ID: "op-retry", SessionID: sessionID, RetryOfOperationID: "op-first",
+	}, "Read dashboard API contract", func(engine.Event) {})
+	if err != nil {
+		t.Fatalf("retry execution error = %v", err)
+	}
+
+	transcript, err := store.LoadTranscript(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcript.Records) != 2 ||
+		transcript.Records[0].Type != "user" ||
+		transcript.Records[0].Content != "Read dashboard API contract" ||
+		transcript.Records[1].Type != "assistant" ||
+		transcript.Records[1].Content != "The contract defines the dashboard endpoints." {
+		t.Fatalf("retry transcript = %#v, want one original user message and one successful assistant response", transcript.Records)
+	}
+}
