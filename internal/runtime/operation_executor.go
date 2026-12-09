@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	agentic "github.com/regularkevvv/agentic"
 
@@ -140,6 +141,7 @@ func conversationForSession(store *session.Store, sessionID string) (string, []a
 const (
 	operationActivityBufferSize = 256
 	maxToolOutputPreviewBytes   = 16 * 1024
+	maxAssistantTextEventBytes  = 16 * 1024
 )
 
 type agentOperationExecutor struct {
@@ -297,10 +299,7 @@ func (x agentOperationExecutor) ExecuteOperation(
 	drainActivityEvents(activityEvents, emit)
 	drainPlanEvents(planEvents, operation.SessionID, x.sessions, emit)
 	if strings.TrimSpace(finalAssistantText) != "" {
-		emit(engine.Event{
-			Type: engine.EventAssistantDelta,
-			Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: finalAssistantText},
-		})
+		emitAssistantText(finalAssistantText, emit)
 	}
 	if terminalProgress != nil {
 		emit(*terminalProgress)
@@ -344,6 +343,31 @@ func (x agentOperationExecutor) ExecuteOperation(
 		}
 	}
 	return result, nil
+}
+
+// emitAssistantText preserves the final response while keeping each wire
+// event comfortably below the protocol frame limit. UTF-8 runes are never split.
+func emitAssistantText(content string, emit func(engine.Event)) {
+	for len(content) > maxAssistantTextEventBytes {
+		end := maxAssistantTextEventBytes
+		for end > 0 && !utf8.RuneStart(content[end]) {
+			end--
+		}
+		if end == 0 {
+			end = maxAssistantTextEventBytes
+		}
+		emit(engine.Event{
+			Type: engine.EventAssistantDelta,
+			Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: content[:end]},
+		})
+		content = content[end:]
+	}
+	if content != "" {
+		emit(engine.Event{
+			Type: engine.EventAssistantDelta,
+			Text: &engine.TextDelta{Channel: engine.TextChannelAssistant, Text: content},
+		})
+	}
 }
 
 func drainActivityEvents(events <-chan activityevents.Event, emit func(engine.Event)) {
