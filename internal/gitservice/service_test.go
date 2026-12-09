@@ -275,7 +275,7 @@ func TestUntrackedBinaryDiffIsMarkedAsBinary(t *testing.T) {
 
 func TestMissingCommitIdentityIsReportedInStatus(t *testing.T) {
 	root := t.TempDir()
-	initTestRepository(t, root)
+	runGitSetup(t, root, "init", "-q")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
