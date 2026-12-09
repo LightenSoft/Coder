@@ -568,6 +568,10 @@ func snapshotBytes(value []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
+func combineSnapshotIDs(values ...string) string {
+	return hashSnapshotParts(values...)
+}
+
 func workingTreePathSnapshot(ctx context.Context, path string) (string, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
