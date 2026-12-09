@@ -54,6 +54,9 @@ type GitStatus struct {
 	FilesTruncated           bool            `json:"files_truncated,omitempty"`
 	Operation                string          `json:"operation,omitempty"`
 	CommitIdentityConfigured bool            `json:"commit_identity_configured"`
+	HeadCommitSHA            string          `json:"head_commit_sha,omitempty"`
+	HeadCommitSubject        string          `json:"head_commit_subject,omitempty"`
+	HeadHasParent            bool            `json:"head_has_parent,omitempty"`
 	StatusSnapshotID         string          `json:"status_snapshot_id,omitempty"`
 	IndexSnapshotID          string          `json:"index_snapshot_id,omitempty"`
 }
@@ -111,6 +114,16 @@ type DiscardGitChangesRequest struct {
 type CommitGitChangesRequest struct {
 	RepositoryPath            string `json:"repository_path"`
 	Message                   string `json:"message"`
+	ExpectedIndexSnapshotID   string `json:"expected_index_snapshot_id"`
+}
+
+// ResetSoftGitCommitRequest moves the current branch back one commit with
+// --soft, preserving the index and working tree. Snapshot values guard against
+// applying the operation to a repository state different from the one reviewed.
+type ResetSoftGitCommitRequest struct {
+	RepositoryPath            string `json:"repository_path"`
+	ExpectedHeadCommitSHA     string `json:"expected_head_commit_sha"`
+	ExpectedStatusSnapshotID  string `json:"expected_status_snapshot_id"`
 	ExpectedIndexSnapshotID   string `json:"expected_index_snapshot_id"`
 }
 
