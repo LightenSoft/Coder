@@ -326,8 +326,8 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"git.repositories.list", "{}"},
 		{"git.status.get", "{\"repository_path\":\"packages/api\"}"},
 		{"git.diff.get", "{\"repository_path\":\"packages/api\",\"path\":\"src/main.go\",\"staged\":true,\"context_lines\":5}"},
-		{"git.stage", "{\"repository_path\":\"packages/api\",\"paths\":[\"src/main.go\"],\"expected_status_snapshot_id\":\"status-snapshot\"}"},
-		{"git.unstage", "{\"repository_path\":\"packages/api\",\"paths\":[\"src/main.go\"],\"expected_status_snapshot_id\":\"status-snapshot\"}"},
+		{"git.stage", "{\"repository_path\":\"packages/api\",\"paths\":[\"src/main.go\"],\"expected_status_snapshot_id\":\"status-snapshot\",\"expected_index_snapshot_id\":\"index-snapshot\"}"},
+		{"git.unstage", "{\"repository_path\":\"packages/api\",\"paths\":[\"src/main.go\"],\"expected_status_snapshot_id\":\"status-snapshot\",\"expected_index_snapshot_id\":\"index-snapshot\"}"},
 		{"git.discard", "{\"repository_path\":\"packages/api\",\"path\":\"src/main.go\",\"expected_diff_snapshot_id\":\"diff-snapshot\"}"},
 		{"git.commit", "{\"repository_path\":\"packages/api\",\"message\":\"fix: update api\",\"expected_index_snapshot_id\":\"index-snapshot\"}"},
 	} {
