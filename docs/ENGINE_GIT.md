@@ -16,6 +16,7 @@ Git or receives general shell/process access.
 | git.unstage | repository_path, paths, expected status and index snapshot IDs | Removes selected paths from the index and returns fresh status |
 | git.discard | repository_path, path, expected diff snapshot ID | Discards working-tree changes for one path and returns fresh status |
 | git.commit | repository_path, message, expected index snapshot ID | Commits the staged index and returns commit SHA plus fresh status |
+| git.reset.soft | repository_path, expected HEAD, status and index snapshot IDs | Moves HEAD back one commit with --soft and returns fresh status |
 
 All repository paths are relative to the canonical workspace root. A repository
 at the workspace root is represented as ".". Diff and mutation paths are
@@ -46,6 +47,15 @@ that resolve outside the selected repository or workspace.
   is sent through stdin to git commit --file -; it is never interpolated
   into a command. Git hooks and signing remain enabled. Only the staged index
   is committed; unstaged and untracked content is not added automatically.
+- Undo latest commit runs git reset --soft HEAD~1. It requires the current HEAD
+  SHA plus status and index snapshots, refuses stale state, the initial commit,
+  conflicts and in-progress Git operations. The branch/ref moves back one
+  commit; the index and working tree are preserved, so the undone commit's
+  changes become staged. The UI requires explicit confirmation and warns that
+  a remote branch is not changed; undoing a commit that was already pushed can
+  make a later push non-fast-forward. No force push is attempted.
+- The status response includes the current HEAD SHA, subject and whether it has
+  a parent so the UI can identify and guard the undo action.
 - The engine serializes requests per canonical repository/worktree. Stale
   snapshots are rejected; mutations are not silently retried.
 - Large or special working-tree files remain diff-previewable, but do not
