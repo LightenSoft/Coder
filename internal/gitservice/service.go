@@ -143,7 +143,7 @@ func (s *Service) ListRepositories(ctx context.Context, _ engine.ListGitReposito
 		result.Repositories = append(result.Repositories, engine.GitRepository{
 			Path:       repositoryPath,
 			Name:       name,
-			IsWorktree: markerInfo.Mode().IsRegular(),
+			IsWorktree: s.isLinkedWorktree(ctx, path, markerInfo),
 		})
 		return nil
 	})
@@ -388,6 +388,16 @@ func within(root, candidate string) bool {
 	relative, err := filepath.Rel(root, candidate)
 	return err == nil && relative != ".." && !filepath.IsAbs(relative) &&
 		!strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+func (s *Service) isLinkedWorktree(ctx context.Context, root string, markerInfo fs.FileInfo) bool {
+	if markerInfo == nil || !markerInfo.Mode().IsRegular() {
+		return false
+	}
+	// Submodules also use a .git file, but Git reports their containing
+	// superproject. A linked worktree has a separate gitdir and no superproject.
+	output, _, err := s.runGit(ctx, root, maxGitErrorBytes, "rev-parse", "--show-superproject-working-tree")
+	return err == nil && len(bytes.TrimSpace(output)) == 0
 }
 
 func (s *Service) repositoryLock(root string) *sync.Mutex {
