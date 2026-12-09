@@ -151,6 +151,21 @@ type EngineService interface {
 	// GetGitDiff returns a bounded staged or unstaged diff for one repository.
 	GetGitDiff(ctx context.Context, request GetGitDiffRequest) (GitDiff, error)
 
+	// StageGitPaths stages exact repository-relative paths after validating the
+	// caller's status snapshot.
+	StageGitPaths(ctx context.Context, request MutateGitPathsRequest) (GitMutationResult, error)
+
+	// UnstageGitPaths removes selected paths from the index without discarding
+	// their working-tree contents.
+	UnstageGitPaths(ctx context.Context, request MutateGitPathsRequest) (GitMutationResult, error)
+
+	// DiscardGitChanges restores one path's working-tree state only, guarded by
+	// the exact diff snapshot the caller reviewed.
+	DiscardGitChanges(ctx context.Context, request DiscardGitChangesRequest) (GitMutationResult, error)
+
+	// CommitGitChanges commits the staged index only, guarded by its snapshot.
+	CommitGitChanges(ctx context.Context, request CommitGitChangesRequest) (GitCommitResult, error)
+
 	// Close stops accepting requests, cancels active operations, waits for
 	// owned work to settle subject to ctx, and releases process resources.
 	// It is safe to call more than once.
