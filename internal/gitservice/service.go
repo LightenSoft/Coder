@@ -42,7 +42,7 @@ type Service struct {
 	gitBinary string
 
 	lockMu sync.Mutex
-	locks  map[string]*sync.RWMutex
+	locks  map[string]*sync.Mutex
 }
 
 // New creates a Git service without making Git availability a startup
@@ -174,8 +174,8 @@ func (s *Service) GetStatus(ctx context.Context, request engine.GetGitStatusRequ
 		return engine.GitStatus{}, err
 	}
 	lock := s.repositoryLock(root)
-	lock.RLock()
-	defer lock.RUnlock()
+	lock.Lock()
+	defer lock.Unlock()
 
 	output, truncated, err := s.runGit(ctx, root, maxStatusOutputBytes,
 		"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all",
@@ -222,8 +222,8 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 	}
 
 	lock := s.repositoryLock(root)
-	lock.RLock()
-	defer lock.RUnlock()
+	lock.Lock()
+	defer lock.Unlock()
 
 	arguments := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", fmt.Sprintf("--unified=%d", contextLines)}
 	if request.Staged {
@@ -233,7 +233,7 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 		untracked := false
 		if !request.Staged {
 			statusOutput, _, statusErr := s.runGit(ctx, root, maxGitErrorBytes,
-				"status", "--porcelain=v2", "-z", "--untracked-files=all", "--", relativePath,
+				"status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ":(literal)"+relativePath,
 			)
 			if statusErr != nil {
 				return engine.GitDiff{}, statusErr
@@ -246,7 +246,7 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 				fmt.Sprintf("--unified=%d", contextLines), "--", "/dev/null", relativePath,
 			}
 		} else {
-			arguments = append(arguments, "--", relativePath)
+			arguments = append(arguments, "--", ":(literal)"+relativePath)
 		}
 	}
 
@@ -295,7 +295,7 @@ func contextServiceError(ctx context.Context) error {
 }
 
 func (s *Service) repositoryRoot(ctx context.Context, repositoryPath string) (string, string, error) {
-	requestPath := strings.TrimSpace(repositoryPath)
+	requestPath := repositoryPath
 	if requestPath == "" {
 		requestPath = "."
 	}
@@ -338,7 +338,7 @@ func (s *Service) discoverRepository(ctx context.Context, candidate string) (str
 }
 
 func (s *Service) repositoryRelativePath(repositoryRoot, requested string) (string, error) {
-	value := strings.TrimSpace(requested)
+	value := requested
 	if value == "" || filepath.IsAbs(value) || filepath.VolumeName(value) != "" {
 		return "", engine.NewServiceError(engine.CodeInvalidArgument, "diff path must be relative to the selected repository", false, nil)
 	}
@@ -364,7 +364,7 @@ func within(root, candidate string) bool {
 		!strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
-func (s *Service) repositoryLock(root string) *sync.RWMutex {
+func (s *Service) repositoryLock(root string) *sync.Mutex {
 	s.lockMu.Lock()
 	defer s.lockMu.Unlock()
 	lock := s.locks[root]
