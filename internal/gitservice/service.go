@@ -214,7 +214,7 @@ func (s *Service) GetDiff(ctx context.Context, request engine.GetGitDiffRequest)
 		contextLines = 3
 	}
 	relativePath := ""
-	if strings.TrimSpace(request.Path) != "" {
+	if request.Path != "" {
 		relativePath, err = s.repositoryRelativePath(root, request.Path)
 		if err != nil {
 			return engine.GitDiff{}, err
