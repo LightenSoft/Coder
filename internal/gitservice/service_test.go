@@ -369,7 +369,7 @@ func TestDiscardRestoresOnlyWorkingTreeAndRejectsStalePreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	staged, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
+	_, err = service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
 		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: initialStatus.StatusSnapshotID, ExpectedIndexSnapshotID: initialStatus.IndexSnapshotID,
 	})
 	if err != nil {
@@ -443,7 +443,6 @@ func TestDiscardRestoresOnlyWorkingTreeAndRejectsStalePreview(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, untrackedPath)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("untracked file still exists after discard: %v", err)
 	}
-	_ = staged
 }
 
 func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
