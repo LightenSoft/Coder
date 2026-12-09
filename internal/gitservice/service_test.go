@@ -274,6 +274,18 @@ func TestDiffPathCannotEscapeRepositoryThroughSymlinks(t *testing.T) {
 	}
 }
 
+func TestDiffRejectsExcessiveContextLines(t *testing.T) {
+	root := t.TempDir()
+	initTestRepository(t, root)
+	service := newTestService(t, root)
+	_, err := service.GetDiff(context.Background(), engine.GetGitDiffRequest{
+		RepositoryPath: ".", ContextLines: 21,
+	})
+	if code, ok := engine.ErrorCodeOf(err); !ok || code != engine.CodeInvalidArgument {
+		t.Fatalf("excessive context error = %v (%v)", err, code)
+	}
+}
+
 func TestStatusDetectsInProgressMerge(t *testing.T) {
 	root := t.TempDir()
 	initTestRepository(t, root)
