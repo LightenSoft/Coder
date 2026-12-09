@@ -636,7 +636,7 @@ func TestAgentOperationExecutorRetryDoesNotDuplicateUserTranscript(t *testing.T)
 	}
 	agent := &fakeAgentRuntime{
 		stream: makeAgentStream(agentic.StreamEvent{
-			Type: agentic.StreamEventTextDelta,
+			Type:  agentic.StreamEventTextDelta,
 			Delta: "partial output",
 		}),
 		snapshotHistory: []byte(`{"messages":[]}`),
@@ -652,7 +652,7 @@ func TestAgentOperationExecutorRetryDoesNotDuplicateUserTranscript(t *testing.T)
 	}
 
 	agent.stream = makeAgentStream(agentic.StreamEvent{
-		Type: agentic.StreamEventTextDelta,
+		Type:  agentic.StreamEventTextDelta,
 		Delta: "The contract defines the dashboard endpoints.",
 	})
 	_, err = executor.ExecuteOperation(context.Background(), engine.Operation{
