@@ -42,6 +42,12 @@ func (*contractFake) SubmitOperation(context.Context, SubmitOperationRequest) (O
 func (*contractFake) GetOperation(context.Context, GetOperationRequest) (Operation, error) {
 	return Operation{}, nil
 }
+func (*contractFake) ListOperations(context.Context, ListOperationsRequest) (ListOperationsResult, error) {
+	return ListOperationsResult{Operations: []Operation{}}, nil
+}
+func (*contractFake) PreviewTerminalOutput(_ context.Context, request PreviewTerminalOutputRequest) (PreviewTerminalOutputResult, error) {
+	return PreviewTerminalOutputResult{Preview: request.Text, OriginalBytes: len(request.Text)}, nil
+}
 func (*contractFake) ListPendingApprovals(context.Context, ListPendingApprovalsRequest) ([]Approval, error) {
 	return nil, nil
 }
