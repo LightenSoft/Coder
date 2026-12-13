@@ -374,6 +374,16 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		}
 		return controlDispatchResult{value: toWireOperation(value)}, nil
 
+	case "terminal.output.preview":
+		var params struct {
+			Text string `json:"text"`
+		}
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "terminal output preview parameters are invalid", false)
+		}
+		value, err := d.service.PreviewTerminalOutput(ctx, engine.PreviewTerminalOutputRequest{Text: params.Text})
+		return engineDispatchResult(value, err)
+
 	case "operations.list":
 		var params struct {
 			SessionID string `json:"session_id,omitempty"`

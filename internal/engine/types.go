@@ -308,6 +308,18 @@ type ListOperationsResult struct {
 	Truncated  bool        `json:"truncated"`
 }
 
+// PreviewTerminalOutputRequest contains only text explicitly selected by the user.
+type PreviewTerminalOutputRequest struct {
+	Text string
+}
+
+// PreviewTerminalOutputResult is the redacted, bounded text shown for user review.
+type PreviewTerminalOutputResult struct {
+	Preview       string `json:"preview"`
+	OriginalBytes int    `json:"original_bytes"`
+	Truncated     bool   `json:"truncated"`
+}
+
 // TextChannel distinguishes the final assistant response, transient provider
 // thinking previews, and user-visible progress narration. Only assistant text
 // is durable transcript data.

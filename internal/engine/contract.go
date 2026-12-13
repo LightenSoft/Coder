@@ -75,6 +75,10 @@ type EngineService interface {
 	// A SessionID filter limits the result to one durable conversation.
 	ListOperations(ctx context.Context, request ListOperationsRequest) (ListOperationsResult, error)
 
+	// PreviewTerminalOutput redacts and bounds text explicitly provided by the user.
+	// The engine never reads terminal buffers or PTY output itself.
+	PreviewTerminalOutput(ctx context.Context, request PreviewTerminalOutputRequest) (PreviewTerminalOutputResult, error)
+
 	// ListPendingApprovals returns the currently unresolved approvals for an
 	// operation. Hosts use it to recover after an event cursor expires.
 	ListPendingApprovals(ctx context.Context, request ListPendingApprovalsRequest) ([]Approval, error)

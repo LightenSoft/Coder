@@ -721,6 +721,26 @@ func (s *engineService) GetOperation(ctx context.Context, request engine.GetOper
 	return s.runtime.Operations.GetOperation(ctx, request)
 }
 
+const maxSharedTerminalSelectionBytes = 128 * 1024
+const maxSharedTerminalPreviewBytes = 24 * 1024
+
+func (s *engineService) PreviewTerminalOutput(ctx context.Context, request engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.PreviewTerminalOutputResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return engine.PreviewTerminalOutputResult{}, engine.NewServiceError(engine.CodeCancelled, "terminal output preview was cancelled", false, err)
+	}
+	if len(request.Text) == 0 {
+		return engine.PreviewTerminalOutputResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "selected terminal output is empty", false, nil)
+	}
+	if len(request.Text) > maxSharedTerminalSelectionBytes {
+		return engine.PreviewTerminalOutputResult{}, engine.NewServiceError(engine.CodeInvalidArgument, "selected terminal output exceeds the 128 KiB limit; select a smaller range", false, nil)
+	}
+	preview, originalBytes, truncated := activityevents.FormatOutputPreview(request.Text, maxSharedTerminalPreviewBytes)
+	return engine.PreviewTerminalOutputResult{Preview: preview, OriginalBytes: originalBytes, Truncated: truncated}, nil
+}
+
 func (s *engineService) ListOperations(ctx context.Context, request engine.ListOperationsRequest) (engine.ListOperationsResult, error) {
 	if err := s.requireReady(ctx); err != nil {
 		return engine.ListOperationsResult{}, err

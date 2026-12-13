@@ -149,6 +149,23 @@ func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 	}
 }
 
+func TestEngineServicePreviewsOnlyBoundedRedactedTerminalOutput(t *testing.T) {
+	service, _, _ := newEngineServiceFixture(t, false, nil)
+	got, err := service.PreviewTerminalOutput(context.Background(), engine.PreviewTerminalOutputRequest{
+		Text: "{\"password\":\"sensitive value\",\"status\":\"failed\"}",
+	})
+	if err != nil { t.Fatalf("PreviewTerminalOutput() error = %v", err) }
+	if strings.Contains(got.Preview, "sensitive value") || !strings.Contains(got.Preview, "[REDACTED]") {
+		t.Fatalf("preview leaked sensitive text: %#v", got)
+	}
+	if _, err := service.PreviewTerminalOutput(context.Background(), engine.PreviewTerminalOutputRequest{}); err == nil {
+		t.Fatal("PreviewTerminalOutput() accepted empty output")
+	}
+	if _, err := service.PreviewTerminalOutput(context.Background(), engine.PreviewTerminalOutputRequest{Text: strings.Repeat("x", maxSharedTerminalSelectionBytes+1)}); err == nil {
+		t.Fatal("PreviewTerminalOutput() accepted oversized output")
+	}
+}
+
 func TestEngineServiceListsWorkspaceAgentTasks(t *testing.T) {
 	service, runtime, _ := newEngineServiceFixture(t, false, nil)
 	service.setRecovery(runtime.SessionID, engine.SessionRecovery{State: engine.RecoveryStateClean})
