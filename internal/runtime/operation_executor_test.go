@@ -214,7 +214,7 @@ func TestAgentOperationExecutorEmitsEachNarrationRoundSeparately(t *testing.T) {
 	result, err := executor.ExecuteOperation(context.Background(), engine.Operation{
 		ID: "op_narration", SessionID: "0123456789abcdef01234567",
 	}, "debug the issue", func(event engine.Event) {
-			events = append(events, event)
+		events = append(events, event)
 	})
 	if err != nil {
 		t.Fatalf("ExecuteOperation() error = %v", err)
