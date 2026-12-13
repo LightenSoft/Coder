@@ -44,7 +44,9 @@ func TestControlCapabilitiesIncludeUsageReportingMethods(t *testing.T) {
 
 func TestControlCapabilitiesIncludeTerminalOutputPreview(t *testing.T) {
 	available := make(map[string]struct{}, len(controlCapabilities))
-	for _, capability := range controlCapabilities { available[capability] = struct{}{} }
+	for _, capability := range controlCapabilities {
+		available[capability] = struct{}{}
+	}
 	if _, ok := available["terminal.output.preview"]; !ok {
 		t.Fatal("control capabilities do not include terminal.output.preview")
 	}

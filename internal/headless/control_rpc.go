@@ -608,7 +608,6 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		value, err := d.service.ResetSoftGitCommit(ctx, params)
 		return engineDispatchResult(value, err)
 
-
 	case "git.branches.list":
 		var params engine.ListGitBranchesRequest
 		if err := decodeControlParams(request.Params, &params); err != nil {

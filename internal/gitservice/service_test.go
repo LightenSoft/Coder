@@ -179,7 +179,6 @@ func TestBoundedBufferEnforcesLimitThroughReaderFrom(t *testing.T) {
 	}
 }
 
-
 func TestBoundedBufferWriteStringUsesBoundedWrite(t *testing.T) {
 	const limit = 5
 	buffer := &boundedBuffer{limit: limit}
@@ -342,7 +341,7 @@ func TestStageAndUnstagePathsUseFreshStatusAndLiteralPathspecs(t *testing.T) {
 	unstaged, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
 		RepositoryPath: ".", Paths: []string{selectedPath},
 		ExpectedStatusSnapshotID: updatedIndexStatus.StatusSnapshotID,
-		ExpectedIndexSnapshotID: updatedIndexStatus.IndexSnapshotID,
+		ExpectedIndexSnapshotID:  updatedIndexStatus.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -438,7 +437,7 @@ func TestUnstageStagedRenameRestoresBothPaths(t *testing.T) {
 	result, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
 		RepositoryPath: ".", Paths: []string{"renamed.txt"},
 		ExpectedStatusSnapshotID: status.StatusSnapshotID,
-		ExpectedIndexSnapshotID: status.IndexSnapshotID,
+		ExpectedIndexSnapshotID:  status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -475,7 +474,7 @@ func TestUnstageSupportsAnUnbornRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID: status.IndexSnapshotID,
+		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID:  status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -609,7 +608,7 @@ func TestMutationSnapshotsAreBoundToCanonicalRepository(t *testing.T) {
 	_, err = service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
 		RepositoryPath: "repo-b", Paths: []string{"untracked.txt"},
 		ExpectedStatusSnapshotID: statusA.StatusSnapshotID,
-		ExpectedIndexSnapshotID: statusA.IndexSnapshotID,
+		ExpectedIndexSnapshotID:  statusA.IndexSnapshotID,
 	})
 	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
 		t.Fatalf("cross-repository stage error = %v, want failed_precondition", err)
@@ -661,7 +660,7 @@ func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstStage, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{"one.txt"}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID: status.IndexSnapshotID,
+		RepositoryPath: ".", Paths: []string{"one.txt"}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID:  status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)

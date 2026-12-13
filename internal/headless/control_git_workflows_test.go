@@ -42,7 +42,7 @@ func TestControlDispatcherDispatchesGitBranchAndHistoryRPCs(t *testing.T) {
 			listed = request
 			return engine.ListGitBranchesResult{
 				RepositoryPath: request.RepositoryPath,
-				LocalBranches: []engine.GitBranch{{Name: "main", Current: true}},
+				LocalBranches:  []engine.GitBranch{{Name: "main", Current: true}},
 				RemoteBranches: []engine.GitBranch{{Name: "origin/main", Remote: true}},
 			}, nil
 		},
@@ -58,7 +58,7 @@ func TestControlDispatcherDispatchesGitBranchAndHistoryRPCs(t *testing.T) {
 			history = request
 			return engine.ListGitHistoryResult{
 				RepositoryPath: request.RepositoryPath,
-				Commits: []engine.GitCommitSummary{{SHA: "0123456789012345678901234567890123456789", ShortSHA: "0123456", Subject: "history"}},
+				Commits:        []engine.GitCommitSummary{{SHA: "0123456789012345678901234567890123456789", ShortSHA: "0123456", Subject: "history"}},
 			}, nil
 		},
 	}

@@ -13,29 +13,29 @@ import (
 
 type dispatcherStub struct {
 	engine.EngineService
-	listFn                func(context.Context) ([]engine.Session, error)
-	listOperationsFn      func(context.Context, engine.ListOperationsRequest) (engine.ListOperationsResult, error)
+	listFn                  func(context.Context) ([]engine.Session, error)
+	listOperationsFn        func(context.Context, engine.ListOperationsRequest) (engine.ListOperationsResult, error)
 	previewTerminalOutputFn func(context.Context, engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error)
-	checkpointsFn         func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
-	restoreCheckpointFn   func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
-	ackCheckpointReviewFn func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
-	submitFn              func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
-	respondFn             func(context.Context, engine.ApprovalResponse) error
-	subscribeFn           func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
-	createFn              func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
-	healthFn              func(context.Context) (engine.HealthSnapshot, error)
-	modelSnapshotFn       func(context.Context) (engine.ModelSnapshot, error)
-	selectModelFn         func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
-	usageReportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
-	usageExportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
-	gitRepositoriesFn     func(context.Context, engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error)
-	gitStatusFn           func(context.Context, engine.GetGitStatusRequest) (engine.GitStatus, error)
-	gitDiffFn             func(context.Context, engine.GetGitDiffRequest) (engine.GitDiff, error)
+	checkpointsFn           func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
+	restoreCheckpointFn     func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
+	ackCheckpointReviewFn   func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
+	submitFn                func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
+	respondFn               func(context.Context, engine.ApprovalResponse) error
+	subscribeFn             func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
+	createFn                func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
+	healthFn                 func(context.Context) (engine.HealthSnapshot, error)
+	modelSnapshotFn         func(context.Context) (engine.ModelSnapshot, error)
+	selectModelFn           func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
+	usageReportFn           func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
+	usageExportFn           func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
+	gitRepositoriesFn       func(context.Context, engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error)
+	gitStatusFn             func(context.Context, engine.GetGitStatusRequest) (engine.GitStatus, error)
+	gitDiffFn               func(context.Context, engine.GetGitDiffRequest) (engine.GitDiff, error)
 	gitStageFn            func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
 	gitUnstageFn          func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
 	gitDiscardFn          func(context.Context, engine.DiscardGitChangesRequest) (engine.GitMutationResult, error)
 	gitCommitFn           func(context.Context, engine.CommitGitChangesRequest) (engine.GitCommitResult, error)
-	gitResetSoftFn         func(context.Context, engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error)
+	gitResetSoftFn          func(context.Context, engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
@@ -382,9 +382,13 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 				t.Fatalf("preview request = %#v", previewRequest)
 			}
 			raw, err := json.Marshal(result.value)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			var payload map[string]any
-			if err := json.Unmarshal(raw, &payload); err != nil { t.Fatal(err) }
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
 			if payload["preview"] != "[REDACTED]" {
 				t.Fatalf("preview result = %#v", payload)
 			}
@@ -421,9 +425,13 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		}
 		if tc.method == "operations.list" {
 			raw, err := json.Marshal(result.value)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			var payload map[string]any
-			if err := json.Unmarshal(raw, &payload); err != nil { t.Fatal(err) }
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
 			operations, ok := payload["operations"].([]any)
 			if !ok || len(operations) != 1 || payload["truncated"] != true {
 				t.Fatalf("operations list DTO = %#v", payload)
