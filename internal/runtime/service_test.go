@@ -151,6 +151,7 @@ func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 
 func TestEngineServiceListsWorkspaceAgentTasks(t *testing.T) {
 	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	service.setRecovery(runtime.SessionID, engine.SessionRecovery{State: engine.RecoveryStateClean})
 	operation, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
 		SessionID: runtime.SessionID, IdempotencyKey: "task-list-service", Prompt: "inspect tests",
 	})
