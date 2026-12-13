@@ -42,6 +42,21 @@ Tool output previews crossing the engine event boundary are redacted and capped 
 
 There is no durable output-artifact retrieval endpoint in this phase. A truncated event is a preview, not an implicit promise that the original output can be fetched later. Activity notifications are transient telemetry and are not written to the durable session journal. If the observer queue emits `observation.gap`, consumers must treat that operation's activity history as incomplete.
 
+## Agent Tasks and Agent Runs
+
+A durable operation is the Go-owned Agent Task record: its accepted prompt is
+not exposed by task-list snapshots, and its persisted lifecycle remains
+authoritative across desktop reconnects. The host lists recent tasks through
+`operations.list`, scoped to the active workspace and optionally a session;
+it inspects/cancels them through the existing operation APIs.
+
+An Agent Run is a `run_command` tool invocation inside an operation. Its
+`call_id`, attempt, lifecycle and bounded output preview are correlated to the
+owning `operation_id` and `session_id`. Runs do not create a second process
+execution path: command policy and approvals remain in the Go tool registry.
+Interactive user shells remain Rust-owned PTYs and are not an Agent execution
+channel.
+
 ## Explicit non-goals
 
 - Approval request/response state remains on the existing approval broker and is implemented in P3-07 (#42); the current TUI approval pane is not driven by Agentic text or tool activity events.

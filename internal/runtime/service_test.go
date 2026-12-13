@@ -149,6 +149,27 @@ func TestEngineServiceCreatesListsAndClosesSessions(t *testing.T) {
 	}
 }
 
+func TestEngineServiceListsWorkspaceAgentTasks(t *testing.T) {
+	service, runtime, _ := newEngineServiceFixture(t, false, nil)
+	operation, err := service.SubmitOperation(context.Background(), engine.SubmitOperationRequest{
+		SessionID: runtime.SessionID, IdempotencyKey: "task-list-service", Prompt: "inspect tests",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+
+	listed, err := service.ListOperations(context.Background(), engine.ListOperationsRequest{SessionID: runtime.SessionID})
+	if err != nil {
+		t.Fatalf("ListOperations() error = %v", err)
+	}
+	if len(listed.Operations) != 1 || listed.Operations[0].ID != operation.ID || listed.Truncated {
+		t.Fatalf("ListOperations() = %#v, want the accepted operation", listed)
+	}
+	if _, err := service.ListOperations(context.Background(), engine.ListOperationsRequest{SessionID: "ffffffffffffffffffffffff"}); err == nil {
+		t.Fatal("ListOperations() accepted a session outside this workspace")
+	}
+}
+
 func TestSubmitOperationPersistsSessionTitleBeforeReturning(t *testing.T) {
 	service, runtime, store := newEngineServiceFixture(t, true, nil)
 	service.setRecovery(runtime.SessionID, engine.SessionRecovery{State: engine.RecoveryStateClean})

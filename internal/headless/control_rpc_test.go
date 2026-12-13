@@ -14,6 +14,7 @@ import (
 type dispatcherStub struct {
 	engine.EngineService
 	listFn                func(context.Context) ([]engine.Session, error)
+	listOperationsFn      func(context.Context, engine.ListOperationsRequest) (engine.ListOperationsResult, error)
 	checkpointsFn         func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
 	restoreCheckpointFn   func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
 	ackCheckpointReviewFn func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
@@ -74,6 +75,13 @@ func (s *dispatcherStub) CreateSession(ctx context.Context, r engine.CreateSessi
 	}
 	return engine.Session{}, nil
 }
+func (s *dispatcherStub) ListOperations(ctx context.Context, r engine.ListOperationsRequest) (engine.ListOperationsResult, error) {
+	if s.listOperationsFn != nil {
+		return s.listOperationsFn(ctx, r)
+	}
+	return engine.ListOperationsResult{Operations: []engine.Operation{}}, nil
+}
+
 func (s *dispatcherStub) SubmitOperation(ctx context.Context, r engine.SubmitOperationRequest) (engine.Operation, error) {
 	if s.submitFn != nil {
 		return s.submitFn(ctx, r)

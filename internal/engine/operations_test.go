@@ -84,6 +84,57 @@ func waitForOperationState(t *testing.T, manager *OperationManager, id string, w
 	return Operation{}
 }
 
+func TestListOperationsFiltersSortsAndBoundsResults(t *testing.T) {
+	journal := &memoryOperationJournal{}
+	var clock atomic.Int64
+	manager := testManager(t, journal, OperationExecutorFunc(func(context.Context, Operation, string, func(Event)) (OperationResult, error) {
+		return OperationResult{FinalMessage: "done"}, nil
+	}), OperationManagerOptions{
+		Now: func() time.Time { return time.Unix(0, clock.Add(1)) },
+	})
+
+	sessionIDs := []string{
+		testSessionID,
+		"1123456789abcdef01234567",
+		"2123456789abcdef01234567",
+	}
+	for index, sessionID := range sessionIDs {
+		if _, err := manager.SubmitOperation(context.Background(), SubmitOperationRequest{
+			SessionID: sessionID, IdempotencyKey: fmt.Sprintf("list-%d", index), Prompt: "task",
+		}); err != nil {
+			t.Fatalf("SubmitOperation(%d) error = %v", index, err)
+		}
+	}
+
+	listed, err := manager.ListOperations(context.Background(), ListOperationsRequest{Limit: 2})
+	if err != nil {
+		t.Fatalf("ListOperations() error = %v", err)
+	}
+	if len(listed.Operations) != 2 || !listed.Truncated {
+		t.Fatalf("ListOperations() = %#v, want two newest results and truncated=true", listed)
+	}
+	if !listed.Operations[0].SubmittedAt.After(listed.Operations[1].SubmittedAt) {
+		t.Fatalf("operations are not newest first: %#v", listed.Operations)
+	}
+	if listed.Operations[0].SessionID != sessionIDs[2] || listed.Operations[1].SessionID != sessionIDs[1] {
+		t.Fatalf("newest operation order = %#v", listed.Operations)
+	}
+
+	filtered, err := manager.ListOperations(context.Background(), ListOperationsRequest{SessionID: sessionIDs[0]})
+	if err != nil {
+		t.Fatalf("ListOperations(session filter) error = %v", err)
+	}
+	if len(filtered.Operations) != 1 || filtered.Operations[0].SessionID != sessionIDs[0] || filtered.Truncated {
+		t.Fatalf("filtered operations = %#v", filtered)
+	}
+	if _, err := manager.ListOperations(context.Background(), ListOperationsRequest{Limit: 201}); err == nil {
+		t.Fatal("ListOperations() accepted a limit above the maximum")
+	}
+	if _, err := manager.ListOperations(context.Background(), ListOperationsRequest{Limit: -1}); err == nil {
+		t.Fatal("ListOperations() accepted a negative limit")
+	}
+}
+
 func TestSubmitOperationDeduplicatesConcurrentRetries(t *testing.T) {
 	journal := &memoryOperationJournal{}
 	started := make(chan struct{}, 1)

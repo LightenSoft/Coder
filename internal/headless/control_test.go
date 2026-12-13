@@ -42,6 +42,16 @@ func TestControlCapabilitiesIncludeUsageReportingMethods(t *testing.T) {
 	}
 }
 
+func TestControlCapabilitiesIncludeOperationTaskListing(t *testing.T) {
+	available := make(map[string]struct{}, len(controlCapabilities))
+	for _, capability := range controlCapabilities {
+		available[capability] = struct{}{}
+	}
+	if _, ok := available["operations.list"]; !ok {
+		t.Fatal("control capabilities do not include operations.list")
+	}
+}
+
 func TestControlCapabilitiesIncludeGitBranchAndHistoryMethods(t *testing.T) {
 	available := make(map[string]struct{}, len(controlCapabilities))
 	for _, capability := range controlCapabilities {
