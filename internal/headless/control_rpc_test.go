@@ -16,7 +16,6 @@ type dispatcherStub struct {
 	listFn                func(context.Context) ([]engine.Session, error)
 	listOperationsFn      func(context.Context, engine.ListOperationsRequest) (engine.ListOperationsResult, error)
 	previewTerminalOutputFn func(context.Context, engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error)
-	previewTerminalOutputFn func(context.Context, engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error)
 	checkpointsFn         func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
 	restoreCheckpointFn   func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
 	ackCheckpointReviewFn func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
@@ -77,11 +76,6 @@ func (s *dispatcherStub) CreateSession(ctx context.Context, r engine.CreateSessi
 	}
 	return engine.Session{}, nil
 }
-func (s *dispatcherStub) PreviewTerminalOutput(ctx context.Context, r engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error) {
-	if s.previewTerminalOutputFn != nil { return s.previewTerminalOutputFn(ctx, r) }
-	return engine.PreviewTerminalOutputResult{Preview: r.Text, OriginalBytes: len(r.Text)}, nil
-}
-
 func (s *dispatcherStub) PreviewTerminalOutput(ctx context.Context, r engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error) {
 	if s.previewTerminalOutputFn != nil {
 		return s.previewTerminalOutputFn(ctx, r)
