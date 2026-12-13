@@ -15,7 +15,7 @@ const (
 
 const (
 	omittedToolOutputLine = "[line omitted: exceeded safe output line limit]\n"
-	truncatedToolOutput  = "\n[output stream truncated by Coder]\n"
+	truncatedToolOutput   = "\n[output stream truncated by Coder]\n"
 )
 
 // safeToolOutputStream never emits an incomplete line. This keeps credential
