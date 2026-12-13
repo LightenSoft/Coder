@@ -474,7 +474,7 @@ func TestUnstageSupportsAnUnbornRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := service.UnstagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID:  status.IndexSnapshotID,
+		RepositoryPath: ".", Paths: []string{path}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID: status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -660,7 +660,7 @@ func TestCommitUsesOnlyTheExpectedStagedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstStage, err := service.StagePaths(context.Background(), engine.MutateGitPathsRequest{
-		RepositoryPath: ".", Paths: []string{"one.txt"}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID:  status.IndexSnapshotID,
+		RepositoryPath: ".", Paths: []string{"one.txt"}, ExpectedStatusSnapshotID: status.StatusSnapshotID, ExpectedIndexSnapshotID: status.IndexSnapshotID,
 	})
 	if err != nil {
 		t.Fatal(err)
