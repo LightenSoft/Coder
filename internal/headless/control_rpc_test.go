@@ -219,6 +219,7 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 	}
 	var submitted engine.SubmitOperationRequest
 	var listedOperations engine.ListOperationsRequest
+	var previewRequest engine.PreviewTerminalOutputRequest
 	var approval engine.ApprovalResponse
 	var selectedModel engine.SelectModelRequest
 	var requestedUsageFilter engine.UsageReportFilter
@@ -306,6 +307,10 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 			listedOperations = request
 			return engine.ListOperationsResult{Operations: []engine.Operation{operation}, Truncated: true}, nil
 		},
+		previewTerminalOutputFn: func(_ context.Context, request engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error) {
+			previewRequest = request
+			return engine.PreviewTerminalOutputResult{Preview: "[REDACTED]", OriginalBytes: len(request.Text)}, nil
+		},
 		checkpointsFn: func(_ context.Context, request engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error) {
 			listedCheckpoints = request
 			return engine.ListSessionCheckpointsResult{
@@ -353,6 +358,7 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"sessions.create", "{\"model\":\"provider/model\"}"},
 		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\",\"retry_of_operation_id\":\"op_previous\"}"},
 		{"operations.list", "{\"session_id\":\"" + sessionID + "\",\"limit\":10}"},
+		{"terminal.output.preview", "{\"text\":\"password=visible\"}"},
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
 		{"models.get", "{}"},
 		{"models.select", "{\"provider\":\"lm_studio\",\"base_url\":\"http://localhost:1234/v1\",\"model\":\"qwen-local\"}"},
@@ -370,6 +376,18 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		result, failure := d.dispatch(dispatcherRequest(tc.method, tc.params))
 		if failure != nil {
 			t.Fatalf("%s failure: %#v", tc.method, failure)
+		}
+		if tc.method == "terminal.output.preview" {
+			if previewRequest.Text != "password=visible" {
+				t.Fatalf("preview request = %#v", previewRequest)
+			}
+			raw, err := json.Marshal(result.value)
+			if err != nil { t.Fatal(err) }
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil { t.Fatal(err) }
+			if payload["preview"] != "[REDACTED]" {
+				t.Fatalf("preview result = %#v", payload)
+			}
 		}
 		if tc.method == "usage.report.get" {
 			raw, err := json.Marshal(result.value)
