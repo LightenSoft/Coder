@@ -204,6 +204,7 @@ func (x agentOperationExecutor) ExecuteOperation(
 	toolNames := make(map[string]string)
 	toolAttempts := make(map[string]int)
 	outputStreams := make(map[string]*safeToolOutputStream)
+	outputStreamGap := false
 	processActivity := func(value activityevents.Event) {
 		switch value.Type {
 		case activityevents.EventStarted:
@@ -214,7 +215,7 @@ func (x agentOperationExecutor) ExecuteOperation(
 				}
 			}
 		case activityevents.EventOutput:
-			if value.CallID == "" {
+			if outputStreamGap || value.CallID == "" {
 				return
 			}
 			stream := outputStreams[value.CallID]
@@ -248,7 +249,9 @@ func (x agentOperationExecutor) ExecuteOperation(
 				delete(outputStreams, value.CallID)
 			}
 		case activityevents.EventGap:
-			// Never flush incomplete lines after an observer gap.
+			// A gap may have hidden the beginning of a credential. Drop all
+			// remaining command output instead of restarting mid-stream.
+			outputStreamGap = true
 			clear(outputStreams)
 		}
 		if event, mapped := mapActivityEvent(value); mapped {
