@@ -1416,6 +1416,10 @@ func cloneEvent(event Event) Event {
 		value := *event.Tool
 		event.Tool = &value
 	}
+	if event.ToolOutput != nil {
+		value := *event.ToolOutput
+		event.ToolOutput = &value
+	}
 	if event.Approval != nil {
 		value := *event.Approval
 		event.Approval = &value

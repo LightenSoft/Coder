@@ -202,6 +202,69 @@ func (x agentOperationExecutor) ExecuteOperation(
 	var assistantText strings.Builder
 	var pendingText strings.Builder
 	toolNames := make(map[string]string)
+	toolAttempts := make(map[string]int)
+	outputStreams := make(map[string]*safeToolOutputStream)
+	processActivity := func(value activityevents.Event) {
+		switch value.Type {
+		case activityevents.EventStarted:
+			if value.CallID != "" {
+				toolAttempts[value.CallID] = value.Attempt
+				if value.Name != "" {
+					toolNames[value.CallID] = value.Name
+				}
+			}
+		case activityevents.EventOutput:
+			if value.CallID == "" {
+				return
+			}
+			stream := outputStreams[value.CallID]
+			if stream == nil {
+				stream = &safeToolOutputStream{}
+				outputStreams[value.CallID] = stream
+			}
+			name := value.Name
+			if name == "" {
+				name = toolNames[value.CallID]
+			}
+			for _, text := range stream.Push(value.Output) {
+				emit(engine.Event{Type: engine.EventToolOutputDelta, ToolOutput: &engine.ToolOutputDelta{
+					CallID: value.CallID, Name: name, Attempt: toolAttempts[value.CallID],
+					Text: text, OccurredAt: value.At,
+				}})
+			}
+			return
+		case activityevents.EventExecutionFinished:
+			if stream := outputStreams[value.CallID]; stream != nil {
+				name := value.Name
+				if name == "" {
+					name = toolNames[value.CallID]
+				}
+				for _, text := range stream.Flush() {
+					emit(engine.Event{Type: engine.EventToolOutputDelta, ToolOutput: &engine.ToolOutputDelta{
+						CallID: value.CallID, Name: name, Attempt: toolAttempts[value.CallID],
+						Text: text, OccurredAt: value.At,
+					}})
+				}
+				delete(outputStreams, value.CallID)
+			}
+		case activityevents.EventGap:
+			// Never flush incomplete lines after an observer gap.
+			clear(outputStreams)
+		}
+		if event, mapped := mapActivityEvent(value); mapped {
+			emit(event)
+		}
+	}
+	flushOutputStreams := func() {
+		for callID, stream := range outputStreams {
+			for _, text := range stream.Flush() {
+				emit(engine.Event{Type: engine.EventToolOutputDelta, ToolOutput: &engine.ToolOutputDelta{
+					CallID: callID, Name: toolNames[callID], Attempt: toolAttempts[callID], Text: text,
+				}})
+			}
+		}
+		clear(outputStreams)
+	}
 	var streamErr error
 	var terminalProgress *engine.Event
 	flushNarration := func() {
@@ -255,9 +318,7 @@ func (x agentOperationExecutor) ExecuteOperation(
 				activityEvents = nil
 				continue
 			}
-			if event, mapped := mapActivityEvent(value); mapped {
-				emit(event)
-			}
+			processActivity(value)
 
 		case value, ok := <-planEvents:
 			if !ok {
@@ -296,7 +357,8 @@ func (x agentOperationExecutor) ExecuteOperation(
 	// The Agentic stream closes only after its prompt and durable snapshot have
 	// settled. Drain already-published side-channel notifications before
 	// unsubscribing so the last tool result and plan revision are not lost.
-	drainActivityEvents(activityEvents, emit)
+	drainActivityEvents(activityEvents, processActivity)
+	flushOutputStreams()
 	drainPlanEvents(planEvents, operation.SessionID, x.sessions, emit)
 	if strings.TrimSpace(finalAssistantText) != "" {
 		emitAssistantText(finalAssistantText, emit)
@@ -370,16 +432,14 @@ func emitAssistantText(content string, emit func(engine.Event)) {
 	}
 }
 
-func drainActivityEvents(events <-chan activityevents.Event, emit func(engine.Event)) {
+func drainActivityEvents(events <-chan activityevents.Event, process func(activityevents.Event)) {
 	for events != nil {
 		select {
 		case value, ok := <-events:
 			if !ok {
 				return
 			}
-			if event, mapped := mapActivityEvent(value); mapped {
-				emit(event)
-			}
+			process(value)
 		default:
 			return
 		}

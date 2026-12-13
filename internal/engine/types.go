@@ -338,6 +338,15 @@ const (
 	ToolActivitySuspended         ToolActivityState = "suspended"
 )
 
+// ToolOutputDelta is a redacted, bounded incremental output segment for one tool call.
+type ToolOutputDelta struct {
+	CallID     string    `json:"call_id"`
+	Name       string    `json:"name"`
+	Attempt    int       `json:"attempt,omitempty"`
+	Text       string    `json:"text"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
 // ToolActivity is a bounded, presentation-safe view of a tool invocation.
 // Arguments are a redacted preview; raw tool inputs remain inside the engine.
 type ToolActivity struct {
@@ -472,6 +481,7 @@ const (
 	EventNarrationDelta       EventType = "narration.delta"
 	EventToolActivity         EventType = "tool.activity"
 	EventToolResultCommitted  EventType = "tool.result_committed"
+	EventToolOutputDelta      EventType = "tool.output.delta"
 	EventExecutionProgress    EventType = "execution.progress"
 	EventObservationGap       EventType = "observation.gap"
 	EventApprovalRequested    EventType = "approval.requested"
@@ -496,8 +506,9 @@ type Event struct {
 	Type        EventType `json:"type"`
 	OccurredAt  time.Time `json:"occurred_at"`
 
-	Text      *TextDelta              `json:"text,omitempty"`
-	Tool      *ToolActivity           `json:"tool,omitempty"`
+	Text       *TextDelta        `json:"text,omitempty"`
+	Tool       *ToolActivity     `json:"tool,omitempty"`
+	ToolOutput *ToolOutputDelta `json:"tool_output,omitempty"`
 	Approval  *Approval               `json:"approval,omitempty"`
 	Plan      *PlanUpdate             `json:"plan,omitempty"`
 	Progress  *ExecutionProgress      `json:"progress,omitempty"`

@@ -198,6 +198,7 @@ func (b *Broker) Publish(ctx context.Context, event Event) {
 
 var (
 	bearerPattern = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+`)
+	jsonSecretPattern = regexp.MustCompile(`(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization|credential|private[_-]?key)"\s*:\s*")((?:\\.|[^"\\])*)("`)
 	secretPattern = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization)\s*[:=]\s*)[^\s,;]+`)
 )
 
@@ -307,6 +308,7 @@ func FormatText(value string) string {
 }
 
 func redactText(value string) string {
+	value = jsonSecretPattern.ReplaceAllString(value, "$1[REDACTED]$3")
 	value = bearerPattern.ReplaceAllString(value, "$1[REDACTED]")
 	return secretPattern.ReplaceAllString(value, "$1[REDACTED]")
 }
