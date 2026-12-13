@@ -23,7 +23,7 @@ type dispatcherStub struct {
 	respondFn               func(context.Context, engine.ApprovalResponse) error
 	subscribeFn             func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
 	createFn                func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
-	healthFn                 func(context.Context) (engine.HealthSnapshot, error)
+	healthFn                func(context.Context) (engine.HealthSnapshot, error)
 	modelSnapshotFn         func(context.Context) (engine.ModelSnapshot, error)
 	selectModelFn           func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
 	usageReportFn           func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
@@ -31,10 +31,10 @@ type dispatcherStub struct {
 	gitRepositoriesFn       func(context.Context, engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error)
 	gitStatusFn             func(context.Context, engine.GetGitStatusRequest) (engine.GitStatus, error)
 	gitDiffFn               func(context.Context, engine.GetGitDiffRequest) (engine.GitDiff, error)
-	gitStageFn            func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
-	gitUnstageFn          func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
-	gitDiscardFn          func(context.Context, engine.DiscardGitChangesRequest) (engine.GitMutationResult, error)
-	gitCommitFn           func(context.Context, engine.CommitGitChangesRequest) (engine.GitCommitResult, error)
+	gitStageFn              func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
+	gitUnstageFn            func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
+	gitDiscardFn            func(context.Context, engine.DiscardGitChangesRequest) (engine.GitMutationResult, error)
+	gitCommitFn             func(context.Context, engine.CommitGitChangesRequest) (engine.GitCommitResult, error)
 	gitResetSoftFn          func(context.Context, engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error)
 }
 
