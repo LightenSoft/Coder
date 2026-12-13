@@ -39,6 +39,13 @@ func TestFormatPayloadRedactsSensitiveFields(t *testing.T) {
 	}
 }
 
+func TestFormatOutputRedactsQuotedAssignmentSecretValues(t *testing.T) {
+	got := FormatOutput("password=\"a secret with spaces\" safe=visible")
+	if strings.Contains(got, "a secret with spaces") || !strings.Contains(got, "[REDACTED]") || !strings.Contains(got, "safe=visible") {
+		t.Fatalf("formatted output = %q; expected quoted assignment secret to be redacted", got)
+	}
+}
+
 func TestFormatOutputRedactsQuotedJSONSecretValues(t *testing.T) {
 	input := "{\"password\": \"a secret with spaces\", \"safe\": \"visible\"}\n"
 	got := FormatOutput(input)

@@ -118,34 +118,25 @@ func replaceLineValue(line string) string {
 }
 
 func (s *safeToolOutputStream) appendBounded(value string) []string {
-	if value == "" {
+	if value == "" || s.truncated {
 		return nil
 	}
-	remaining := maxToolOutputStreamBytes - s.emittedBytes
+	contentLimit := maxToolOutputStreamBytes - len(truncatedToolOutput)
+	remaining := contentLimit - s.emittedBytes
 	if remaining <= 0 {
 		s.truncated = true
-		return nil
+		s.emittedBytes += len(truncatedToolOutput)
+		return splitSafeOutputEvents(truncatedToolOutput)
 	}
 	if len(value) > remaining {
-		marker := truncatedToolOutput
-		if len(marker) > remaining {
-			marker = marker[:remaining]
-			for len(marker) > 0 && !utf8.ValidString(marker) {
-				marker = marker[:len(marker)-1]
-			}
+		if remaining > len(value) {
+			remaining = len(value)
 		}
-		contentBytes := remaining - len(marker)
-		if contentBytes < 0 {
-			contentBytes = 0
-		}
-		if contentBytes > len(value) {
-			contentBytes = len(value)
-		}
-		value = value[:contentBytes]
+		value = value[:remaining]
 		for len(value) > 0 && !utf8.ValidString(value) {
 			value = value[:len(value)-1]
 		}
-		value += marker
+		value += truncatedToolOutput
 		s.truncated = true
 	}
 	s.emittedBytes += len(value)

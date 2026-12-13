@@ -210,6 +210,7 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		Failure:     engine.NewServiceError(engine.CodeUnavailable, "provider unavailable", true, io.ErrUnexpectedEOF),
 	}
 	var submitted engine.SubmitOperationRequest
+	var listedOperations engine.ListOperationsRequest
 	var approval engine.ApprovalResponse
 	var selectedModel engine.SelectModelRequest
 	var requestedUsageFilter engine.UsageReportFilter
@@ -293,6 +294,10 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		listFn: func(context.Context) ([]engine.Session, error) {
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
 		},
+		listOperationsFn: func(_ context.Context, request engine.ListOperationsRequest) (engine.ListOperationsResult, error) {
+			listedOperations = request
+			return engine.ListOperationsResult{Operations: []engine.Operation{operation}, Truncated: true}, nil
+		},
 		checkpointsFn: func(_ context.Context, request engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error) {
 			listedCheckpoints = request
 			return engine.ListSessionCheckpointsResult{
@@ -339,6 +344,7 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"sessions.checkpoints.review.acknowledge", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\"}"},
 		{"sessions.create", "{\"model\":\"provider/model\"}"},
 		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\",\"retry_of_operation_id\":\"op_previous\"}"},
+		{"operations.list", "{\"session_id\":\"" + sessionID + "\",\"limit\":10}"},
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
 		{"models.get", "{}"},
 		{"models.select", "{\"provider\":\"lm_studio\",\"base_url\":\"http://localhost:1234/v1\",\"model\":\"qwen-local\"}"},
@@ -387,6 +393,20 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 				t.Fatalf("CSV export DTO must not expose a path: %#v", payload)
 			}
 		}
+		if tc.method == "operations.list" {
+			raw, err := json.Marshal(result.value)
+			if err != nil { t.Fatal(err) }
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil { t.Fatal(err) }
+			operations, ok := payload["operations"].([]any)
+			if !ok || len(operations) != 1 || payload["truncated"] != true {
+				t.Fatalf("operations list DTO = %#v", payload)
+			}
+			listed, ok := operations[0].(map[string]any)
+			if !ok || listed["id"] != operationID || listed["session_id"] != sessionID {
+				t.Fatalf("listed operation DTO = %#v", operations[0])
+			}
+		}
 		if tc.method == "operations.submit" {
 			raw, err := json.Marshal(result.value)
 			if err != nil {
@@ -407,6 +427,9 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 				t.Fatalf("wire DTO leaked local error details: %s", raw)
 			}
 		}
+	}
+	if listedOperations.SessionID != sessionID || listedOperations.Limit != 10 {
+		t.Fatalf("list operations request = %#v", listedOperations)
 	}
 	if submitted.SessionID != sessionID || submitted.IdempotencyKey != "desktop-1" ||
 		submitted.Prompt != "hello" || submitted.RetryOfOperationID != "op_previous" {
