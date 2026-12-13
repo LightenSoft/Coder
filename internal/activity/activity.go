@@ -209,7 +209,7 @@ func (b *Broker) Publish(ctx context.Context, event Event) {
 
 var (
 	bearerPattern     = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+`)
-	jsonSecretPattern = regexp.MustCompile(`(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization|credential|private[_-]?key)"\s*:\s*")((?:\\.|[^"\\])*)("`)
+	jsonSecretPattern = regexp.MustCompile(`(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization|credential|private[_-]?key)"\s*:\s*")((?:\\.|[^"\\])*)(")`)
 	secretPattern     = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`)
 )
 
