@@ -721,6 +721,24 @@ func (s *engineService) GetOperation(ctx context.Context, request engine.GetOper
 	return s.runtime.Operations.GetOperation(ctx, request)
 }
 
+func (s *engineService) ListOperations(ctx context.Context, request engine.ListOperationsRequest) (engine.ListOperationsResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.ListOperationsResult{}, err
+	}
+	if request.SessionID != "" {
+		if err := validateLogicalSessionID(request.SessionID); err != nil {
+			return engine.ListOperationsResult{}, engine.NewServiceError(engine.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		if _, err := s.findSession(request.SessionID); err != nil {
+			return engine.ListOperationsResult{}, err
+		}
+	}
+	return s.runtime.Operations.ListOperations(ctx, engine.ListOperationsRequest{
+		SessionID: request.SessionID,
+		Limit:     request.Limit,
+	})
+}
+
 func (s *engineService) ListPendingApprovals(ctx context.Context, request engine.ListPendingApprovalsRequest) ([]engine.Approval, error) {
 	if err := s.requireReady(ctx); err != nil {
 		return nil, err

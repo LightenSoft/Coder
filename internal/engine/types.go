@@ -294,6 +294,20 @@ type Operation struct {
 	RetryOfOperationID string
 }
 
+// ListOperationsRequest returns recent operations for the workspace, optionally
+// scoped to one durable session. A zero limit uses the default bounded page.
+type ListOperationsRequest struct {
+	SessionID string
+	Limit     int
+}
+
+// ListOperationsResult contains safe operation snapshots; prompts and provider
+// history are never included. Truncated reports that older tasks were omitted.
+type ListOperationsResult struct {
+	Operations []Operation `json:"operations"`
+	Truncated  bool        `json:"truncated"`
+}
+
 // TextChannel distinguishes the final assistant response, transient provider
 // thinking previews, and user-visible progress narration. Only assistant text
 // is durable transcript data.

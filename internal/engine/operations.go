@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"sort"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -519,6 +520,57 @@ func (m *OperationManager) ActiveOperationCount() int {
 
 // GetOperation returns an authoritative operation snapshot. It is safe to call
 // repeatedly after reconnect; callers must not resubmit a prompt to infer state.
+
+// ListOperations returns the newest bounded operation snapshots. The manager
+// is workspace-scoped, so an empty SessionID lists tasks across its sessions.
+func (m *OperationManager) ListOperations(ctx context.Context, request ListOperationsRequest) (ListOperationsResult, error) {
+	ctx = nonNilContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return ListOperationsResult{}, contextServiceError(err)
+	}
+	if request.SessionID != "" {
+		if err := validateSessionID(request.SessionID); err != nil {
+			return ListOperationsResult{}, invalidArgument(err.Error())
+		}
+	}
+	limit := request.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	if limit < 1 || limit > 200 {
+		return ListOperationsResult{}, invalidArgument("operation list limit must be between 1 and 200")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ListOperationsResult{}, NewServiceError(CodeUnavailable, "operation manager is closed", true, nil)
+	}
+	operations := make([]Operation, 0, len(m.operations))
+	for _, entry := range m.operations {
+		if request.SessionID != "" && entry.operation.SessionID != request.SessionID {
+			continue
+		}
+		snapshot := cloneOperation(entry.operation)
+		snapshot.EventCursor = entry.sequence
+		operations = append(operations, snapshot)
+	}
+	sort.Slice(operations, func(i, j int) bool {
+		if operations[i].SubmittedAt.Equal(operations[j].SubmittedAt) {
+			return operations[i].ID > operations[j].ID
+		}
+		return operations[i].SubmittedAt.After(operations[j].SubmittedAt)
+	})
+	truncated := len(operations) > limit
+	if truncated {
+		operations = operations[:limit]
+	}
+	if operations == nil {
+		operations = []Operation{}
+	}
+	return ListOperationsResult{Operations: operations, Truncated: truncated}, nil
+}
+
 func (m *OperationManager) GetOperation(ctx context.Context, request GetOperationRequest) (Operation, error) {
 	ctx = nonNilContext(ctx)
 	if err := ctx.Err(); err != nil {
