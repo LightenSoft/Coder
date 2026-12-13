@@ -218,14 +218,17 @@ func (x agentOperationExecutor) ExecuteOperation(
 			if outputStreamGap || value.CallID == "" {
 				return
 			}
+			name := value.Name
+			if name == "" {
+				name = toolNames[value.CallID]
+			}
+			if name != "run_command" {
+				return
+			}
 			stream := outputStreams[value.CallID]
 			if stream == nil {
 				stream = &safeToolOutputStream{}
 				outputStreams[value.CallID] = stream
-			}
-			name := value.Name
-			if name == "" {
-				name = toolNames[value.CallID]
 			}
 			for _, text := range stream.Push(value.Output) {
 				emit(engine.Event{Type: engine.EventToolOutputDelta, ToolOutput: &engine.ToolOutputDelta{
