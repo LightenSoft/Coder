@@ -30,6 +30,8 @@ var controlCapabilities = []string{
 	"sessions.checkpoints.review.acknowledge",
 	"operations.submit",
 	"operations.get",
+	"operations.list",
+	"terminal.output.preview",
 	"operations.cancel",
 	"operations.reconcile",
 	"operations.events.subscribe",

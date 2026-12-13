@@ -294,6 +294,32 @@ type Operation struct {
 	RetryOfOperationID string
 }
 
+// ListOperationsRequest returns recent operations for the workspace, optionally
+// scoped to one durable session. A zero limit uses the default bounded page.
+type ListOperationsRequest struct {
+	SessionID string
+	Limit     int
+}
+
+// ListOperationsResult contains safe operation snapshots; prompts and provider
+// history are never included. Truncated reports that older tasks were omitted.
+type ListOperationsResult struct {
+	Operations []Operation `json:"operations"`
+	Truncated  bool        `json:"truncated"`
+}
+
+// PreviewTerminalOutputRequest contains only text explicitly selected by the user.
+type PreviewTerminalOutputRequest struct {
+	Text string
+}
+
+// PreviewTerminalOutputResult is the redacted, bounded text shown for user review.
+type PreviewTerminalOutputResult struct {
+	Preview       string `json:"preview"`
+	OriginalBytes int    `json:"original_bytes"`
+	Truncated     bool   `json:"truncated"`
+}
+
 // TextChannel distinguishes the final assistant response, transient provider
 // thinking previews, and user-visible progress narration. Only assistant text
 // is durable transcript data.
@@ -323,6 +349,25 @@ const (
 	ToolActivityFailed            ToolActivityState = "failed"
 	ToolActivitySuspended         ToolActivityState = "suspended"
 )
+
+// TerminalHandoffProposal is a validated command suggestion. It is never executable
+// until the user reviews it and explicitly places it in an interactive terminal.
+type TerminalHandoffProposal struct {
+	ID               string    `json:"id"`
+	CallID           string    `json:"call_id"`
+	Command          string    `json:"command"`
+	WorkingDirectory string    `json:"working_directory"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+// ToolOutputDelta is a redacted, bounded incremental output segment for one tool call.
+type ToolOutputDelta struct {
+	CallID     string    `json:"call_id"`
+	Name       string    `json:"name"`
+	Attempt    int       `json:"attempt,omitempty"`
+	Text       string    `json:"text"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
 
 // ToolActivity is a bounded, presentation-safe view of a tool invocation.
 // Arguments are a redacted preview; raw tool inputs remain inside the engine.
@@ -453,22 +498,24 @@ type OperationReconciliationSnapshot struct {
 type EventType string
 
 const (
-	EventAssistantDelta       EventType = "assistant.delta"
-	EventThinkingDelta        EventType = "thinking.delta"
-	EventNarrationDelta       EventType = "narration.delta"
-	EventToolActivity         EventType = "tool.activity"
-	EventToolResultCommitted  EventType = "tool.result_committed"
-	EventExecutionProgress    EventType = "execution.progress"
-	EventObservationGap       EventType = "observation.gap"
-	EventApprovalRequested    EventType = "approval.requested"
-	EventApprovalResolved     EventType = "approval.resolved"
-	EventPlanUpdated          EventType = "plan.updated"
-	EventOperationUpdated     EventType = "operation.updated"
-	EventOperationCompleted   EventType = "operation.completed"
-	EventOperationFailed      EventType = "operation.failed"
-	EventOperationCancelled   EventType = "operation.cancelled"
-	EventOperationInterrupted EventType = "operation.interrupted"
-	EventStreamOverflow       EventType = "stream.overflow" // Subscriber must refresh its operation snapshot.
+	EventAssistantDelta          EventType = "assistant.delta"
+	EventThinkingDelta           EventType = "thinking.delta"
+	EventNarrationDelta          EventType = "narration.delta"
+	EventToolActivity            EventType = "tool.activity"
+	EventToolResultCommitted     EventType = "tool.result_committed"
+	EventToolOutputDelta         EventType = "tool.output.delta"
+	EventTerminalHandoffProposed EventType = "terminal.handoff.proposed"
+	EventExecutionProgress       EventType = "execution.progress"
+	EventObservationGap          EventType = "observation.gap"
+	EventApprovalRequested       EventType = "approval.requested"
+	EventApprovalResolved        EventType = "approval.resolved"
+	EventPlanUpdated             EventType = "plan.updated"
+	EventOperationUpdated        EventType = "operation.updated"
+	EventOperationCompleted      EventType = "operation.completed"
+	EventOperationFailed         EventType = "operation.failed"
+	EventOperationCancelled      EventType = "operation.cancelled"
+	EventOperationInterrupted    EventType = "operation.interrupted"
+	EventStreamOverflow          EventType = "stream.overflow" // Subscriber must refresh its operation snapshot.
 )
 
 // Event is a typed notification associated with one operation. Sequence is
@@ -482,12 +529,14 @@ type Event struct {
 	Type        EventType `json:"type"`
 	OccurredAt  time.Time `json:"occurred_at"`
 
-	Text      *TextDelta              `json:"text,omitempty"`
-	Tool      *ToolActivity           `json:"tool,omitempty"`
-	Approval  *Approval               `json:"approval,omitempty"`
-	Plan      *PlanUpdate             `json:"plan,omitempty"`
-	Progress  *ExecutionProgress      `json:"progress,omitempty"`
-	Operation *OperationEventSnapshot `json:"operation,omitempty"`
+	Text       *TextDelta               `json:"text,omitempty"`
+	Tool       *ToolActivity            `json:"tool,omitempty"`
+	ToolOutput *ToolOutputDelta         `json:"tool_output,omitempty"`
+	Handoff    *TerminalHandoffProposal `json:"handoff,omitempty"`
+	Approval   *Approval                `json:"approval,omitempty"`
+	Plan       *PlanUpdate              `json:"plan,omitempty"`
+	Progress   *ExecutionProgress       `json:"progress,omitempty"`
+	Operation  *OperationEventSnapshot  `json:"operation,omitempty"`
 }
 
 // SubscribeOperationEventsRequest subscribes to one operation. Events with a

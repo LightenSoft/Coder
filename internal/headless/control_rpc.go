@@ -374,6 +374,40 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		}
 		return controlDispatchResult{value: toWireOperation(value)}, nil
 
+	case "terminal.output.preview":
+		var params struct {
+			Text string `json:"text"`
+		}
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "terminal output preview parameters are invalid", false)
+		}
+		value, err := d.service.PreviewTerminalOutput(ctx, engine.PreviewTerminalOutputRequest{Text: params.Text})
+		return engineDispatchResult(value, err)
+
+	case "operations.list":
+		var params struct {
+			SessionID string `json:"session_id,omitempty"`
+			Limit     int    `json:"limit,omitempty"`
+		}
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "operations.list parameters are invalid", false)
+		}
+		value, err := d.service.ListOperations(ctx, engine.ListOperationsRequest{
+			SessionID: params.SessionID,
+			Limit:     params.Limit,
+		})
+		if err != nil {
+			return engineDispatchResult(nil, err)
+		}
+		operations := make([]wireOperation, len(value.Operations))
+		for index, operation := range value.Operations {
+			operations[index] = toWireOperation(operation)
+		}
+		return controlDispatchResult{value: struct {
+			Operations []wireOperation `json:"operations"`
+			Truncated  bool            `json:"truncated"`
+		}{Operations: operations, Truncated: value.Truncated}}, nil
+
 	case "operations.get":
 		var params struct {
 			OperationID string `json:"operation_id"`
@@ -573,7 +607,6 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		}
 		value, err := d.service.ResetSoftGitCommit(ctx, params)
 		return engineDispatchResult(value, err)
-
 
 	case "git.branches.list":
 		var params engine.ListGitBranchesRequest

@@ -62,6 +62,17 @@ type runCommandInput struct {
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" description:"Optional execution timeout in seconds. Omit or set to 0 to allow the command to run until it finishes or is cancelled."`
 }
 
+type terminalHandoffInput struct {
+	Command          string `json:"command" description:"The exact single-line command proposed for user review; it will not be executed by this tool."`
+	WorkingDirectory string `json:"working_directory,omitempty" description:"Existing directory inside the workspace. Defaults to the workspace root."`
+}
+
+type terminalHandoffOutput struct {
+	ProposalID       string `json:"proposal_id"`
+	WorkingDirectory string `json:"working_directory"`
+	Message          string `json:"message"`
+}
+
 type writeFileInput struct {
 	Path    string `json:"path" description:"File path relative to the workspace root."`
 	Content string `json:"content" description:"Complete file content to write."`

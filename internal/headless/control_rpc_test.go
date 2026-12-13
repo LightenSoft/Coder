@@ -13,27 +13,29 @@ import (
 
 type dispatcherStub struct {
 	engine.EngineService
-	listFn                func(context.Context) ([]engine.Session, error)
-	checkpointsFn         func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
-	restoreCheckpointFn   func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
-	ackCheckpointReviewFn func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
-	submitFn              func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
-	respondFn             func(context.Context, engine.ApprovalResponse) error
-	subscribeFn           func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
-	createFn              func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
-	healthFn              func(context.Context) (engine.HealthSnapshot, error)
-	modelSnapshotFn       func(context.Context) (engine.ModelSnapshot, error)
-	selectModelFn         func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
-	usageReportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
-	usageExportFn         func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
-	gitRepositoriesFn     func(context.Context, engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error)
-	gitStatusFn           func(context.Context, engine.GetGitStatusRequest) (engine.GitStatus, error)
-	gitDiffFn             func(context.Context, engine.GetGitDiffRequest) (engine.GitDiff, error)
-	gitStageFn            func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
-	gitUnstageFn          func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
-	gitDiscardFn          func(context.Context, engine.DiscardGitChangesRequest) (engine.GitMutationResult, error)
-	gitCommitFn           func(context.Context, engine.CommitGitChangesRequest) (engine.GitCommitResult, error)
-	gitResetSoftFn         func(context.Context, engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error)
+	listFn                  func(context.Context) ([]engine.Session, error)
+	listOperationsFn        func(context.Context, engine.ListOperationsRequest) (engine.ListOperationsResult, error)
+	previewTerminalOutputFn func(context.Context, engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error)
+	checkpointsFn           func(context.Context, engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error)
+	restoreCheckpointFn     func(context.Context, engine.RestoreSessionCheckpointRequest) (engine.RestoreSessionCheckpointResult, error)
+	ackCheckpointReviewFn   func(context.Context, engine.AcknowledgeSessionCheckpointReviewRequest) (engine.SessionRecovery, error)
+	submitFn                func(context.Context, engine.SubmitOperationRequest) (engine.Operation, error)
+	respondFn               func(context.Context, engine.ApprovalResponse) error
+	subscribeFn             func(context.Context, engine.SubscribeOperationEventsRequest) (<-chan engine.Event, error)
+	createFn                func(context.Context, engine.CreateSessionRequest) (engine.Session, error)
+	healthFn                func(context.Context) (engine.HealthSnapshot, error)
+	modelSnapshotFn         func(context.Context) (engine.ModelSnapshot, error)
+	selectModelFn           func(context.Context, engine.SelectModelRequest) (engine.ModelSnapshot, error)
+	usageReportFn           func(context.Context, engine.UsageReportFilter) (engine.UsageReport, error)
+	usageExportFn           func(context.Context, engine.UsageReportFilter) (engine.UsageCSVExport, error)
+	gitRepositoriesFn       func(context.Context, engine.ListGitRepositoriesRequest) (engine.ListGitRepositoriesResult, error)
+	gitStatusFn             func(context.Context, engine.GetGitStatusRequest) (engine.GitStatus, error)
+	gitDiffFn               func(context.Context, engine.GetGitDiffRequest) (engine.GitDiff, error)
+	gitStageFn              func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
+	gitUnstageFn            func(context.Context, engine.MutateGitPathsRequest) (engine.GitMutationResult, error)
+	gitDiscardFn            func(context.Context, engine.DiscardGitChangesRequest) (engine.GitMutationResult, error)
+	gitCommitFn             func(context.Context, engine.CommitGitChangesRequest) (engine.GitCommitResult, error)
+	gitResetSoftFn          func(context.Context, engine.ResetSoftGitCommitRequest) (engine.GitMutationResult, error)
 }
 
 func (s *dispatcherStub) Health(ctx context.Context) (engine.HealthSnapshot, error) {
@@ -74,6 +76,20 @@ func (s *dispatcherStub) CreateSession(ctx context.Context, r engine.CreateSessi
 	}
 	return engine.Session{}, nil
 }
+func (s *dispatcherStub) PreviewTerminalOutput(ctx context.Context, r engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error) {
+	if s.previewTerminalOutputFn != nil {
+		return s.previewTerminalOutputFn(ctx, r)
+	}
+	return engine.PreviewTerminalOutputResult{Preview: r.Text, OriginalBytes: len(r.Text)}, nil
+}
+
+func (s *dispatcherStub) ListOperations(ctx context.Context, r engine.ListOperationsRequest) (engine.ListOperationsResult, error) {
+	if s.listOperationsFn != nil {
+		return s.listOperationsFn(ctx, r)
+	}
+	return engine.ListOperationsResult{Operations: []engine.Operation{}}, nil
+}
+
 func (s *dispatcherStub) SubmitOperation(ctx context.Context, r engine.SubmitOperationRequest) (engine.Operation, error) {
 	if s.submitFn != nil {
 		return s.submitFn(ctx, r)
@@ -202,6 +218,8 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		Failure:     engine.NewServiceError(engine.CodeUnavailable, "provider unavailable", true, io.ErrUnexpectedEOF),
 	}
 	var submitted engine.SubmitOperationRequest
+	var listedOperations engine.ListOperationsRequest
+	var previewRequest engine.PreviewTerminalOutputRequest
 	var approval engine.ApprovalResponse
 	var selectedModel engine.SelectModelRequest
 	var requestedUsageFilter engine.UsageReportFilter
@@ -285,6 +303,14 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		listFn: func(context.Context) ([]engine.Session, error) {
 			return []engine.Session{{ID: sessionID, Workspace: "/workspace"}}, nil
 		},
+		listOperationsFn: func(_ context.Context, request engine.ListOperationsRequest) (engine.ListOperationsResult, error) {
+			listedOperations = request
+			return engine.ListOperationsResult{Operations: []engine.Operation{operation}, Truncated: true}, nil
+		},
+		previewTerminalOutputFn: func(_ context.Context, request engine.PreviewTerminalOutputRequest) (engine.PreviewTerminalOutputResult, error) {
+			previewRequest = request
+			return engine.PreviewTerminalOutputResult{Preview: "[REDACTED]", OriginalBytes: len(request.Text)}, nil
+		},
 		checkpointsFn: func(_ context.Context, request engine.ListSessionCheckpointsRequest) (engine.ListSessionCheckpointsResult, error) {
 			listedCheckpoints = request
 			return engine.ListSessionCheckpointsResult{
@@ -331,6 +357,8 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		{"sessions.checkpoints.review.acknowledge", "{\"session_id\":\"" + sessionID + "\",\"checkpoint_id\":\"abcdef0123456789abcdef01\"}"},
 		{"sessions.create", "{\"model\":\"provider/model\"}"},
 		{"operations.submit", "{\"session_id\":\"" + sessionID + "\",\"idempotency_key\":\"desktop-1\",\"prompt\":\"hello\",\"retry_of_operation_id\":\"op_previous\"}"},
+		{"operations.list", "{\"session_id\":\"" + sessionID + "\",\"limit\":10}"},
+		{"terminal.output.preview", "{\"text\":\"password=visible\"}"},
 		{"approvals.respond", "{\"approval_id\":\"approval-1\",\"operation_id\":\"" + operationID + "\",\"decision\":\"approve\"}"},
 		{"models.get", "{}"},
 		{"models.select", "{\"provider\":\"lm_studio\",\"base_url\":\"http://localhost:1234/v1\",\"model\":\"qwen-local\"}"},
@@ -348,6 +376,22 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 		result, failure := d.dispatch(dispatcherRequest(tc.method, tc.params))
 		if failure != nil {
 			t.Fatalf("%s failure: %#v", tc.method, failure)
+		}
+		if tc.method == "terminal.output.preview" {
+			if previewRequest.Text != "password=visible" {
+				t.Fatalf("preview request = %#v", previewRequest)
+			}
+			raw, err := json.Marshal(result.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload["preview"] != "[REDACTED]" {
+				t.Fatalf("preview result = %#v", payload)
+			}
 		}
 		if tc.method == "usage.report.get" {
 			raw, err := json.Marshal(result.value)
@@ -379,6 +423,24 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 				t.Fatalf("CSV export DTO must not expose a path: %#v", payload)
 			}
 		}
+		if tc.method == "operations.list" {
+			raw, err := json.Marshal(result.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			operations, ok := payload["operations"].([]any)
+			if !ok || len(operations) != 1 || payload["truncated"] != true {
+				t.Fatalf("operations list DTO = %#v", payload)
+			}
+			listed, ok := operations[0].(map[string]any)
+			if !ok || listed["id"] != operationID || listed["session_id"] != sessionID {
+				t.Fatalf("listed operation DTO = %#v", operations[0])
+			}
+		}
 		if tc.method == "operations.submit" {
 			raw, err := json.Marshal(result.value)
 			if err != nil {
@@ -399,6 +461,9 @@ func TestControlDispatcherDispatchesTypedRPCsAndSanitizesOperations(t *testing.T
 				t.Fatalf("wire DTO leaked local error details: %s", raw)
 			}
 		}
+	}
+	if listedOperations.SessionID != sessionID || listedOperations.Limit != 10 {
+		t.Fatalf("list operations request = %#v", listedOperations)
 	}
 	if submitted.SessionID != sessionID || submitted.IdempotencyKey != "desktop-1" ||
 		submitted.Prompt != "hello" || submitted.RetryOfOperationID != "op_previous" {

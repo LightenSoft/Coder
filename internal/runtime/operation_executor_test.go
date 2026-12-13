@@ -214,7 +214,7 @@ func TestAgentOperationExecutorEmitsEachNarrationRoundSeparately(t *testing.T) {
 	result, err := executor.ExecuteOperation(context.Background(), engine.Operation{
 		ID: "op_narration", SessionID: "0123456789abcdef01234567",
 	}, "debug the issue", func(event engine.Event) {
-			events = append(events, event)
+		events = append(events, event)
 	})
 	if err != nil {
 		t.Fatalf("ExecuteOperation() error = %v", err)
@@ -550,6 +550,51 @@ func TestMapPlanEventReloadsCurrentDurableSnapshot(t *testing.T) {
 	if event.Plan.Revision != updated.Revision || event.Plan.Status != string(updated.Status) {
 		t.Fatalf("plan snapshot = %#v, want revision %d status %s",
 			event.Plan, updated.Revision, updated.Status)
+	}
+}
+
+func TestSafeToolOutputStreamEventsAreRedactedAndBounded(t *testing.T) {
+	store, err := session.NewStore(t.TempDir(), "/workspace/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := store.New("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := activityevents.NewBroker()
+	secret := "password=split-secret-value"
+	agent := &fakeAgentRuntime{
+		stream: makeAgentStream(agentic.StreamEvent{Type: agentic.StreamEventDone, FinishReason: agentic.FinishReasonStop}),
+		beforeRun: func() {
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventStarted, SessionID: sessionID, CallID: "call-other", Name: "read_file", Attempt: 1})
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventOutput, SessionID: sessionID, CallID: "call-other", Output: "This output must not be forwarded.\n"})
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventExecutionFinished, SessionID: sessionID, CallID: "call-other", Name: "read_file"})
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventStarted, SessionID: sessionID, CallID: "call-output", Name: "run_command", Attempt: 1})
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventOutput, SessionID: sessionID, CallID: "call-output", Output: secret[:len(secret)-5]})
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventOutput, SessionID: sessionID, CallID: "call-output", Output: secret[len(secret)-5:] + "\n"})
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventExecutionFinished, SessionID: sessionID, CallID: "call-output", Name: "run_command"})
+		},
+	}
+	var events []engine.Event
+	_, err = (agentOperationExecutor{agent: agent, activity: broker, sessions: store}).ExecuteOperation(
+		context.Background(), engine.Operation{ID: "op_output", SessionID: sessionID}, "prompt",
+		func(event engine.Event) { events = append(events, event) },
+	)
+	if err != nil {
+		t.Fatalf("ExecuteOperation() error = %v", err)
+	}
+	var output strings.Builder
+	for _, event := range events {
+		if event.Type == engine.EventToolOutputDelta && event.ToolOutput != nil {
+			output.WriteString(event.ToolOutput.Text)
+			if event.ToolOutput.Name != "run_command" || event.ToolOutput.CallID != "call-output" {
+				t.Fatalf("output correlation = %#v", event.ToolOutput)
+			}
+		}
+	}
+	if strings.Contains(output.String(), "split-secret-value") || !strings.Contains(output.String(), "[REDACTED]") {
+		t.Fatalf("streamed output = %q", output.String())
 	}
 }
 

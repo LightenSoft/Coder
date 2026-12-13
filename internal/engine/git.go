@@ -89,10 +89,10 @@ type GitDiff struct {
 // paths. Both expected snapshot IDs prevent stale selections from being applied
 // after either working-tree status or staged index contents have changed.
 type MutateGitPathsRequest struct {
-	RepositoryPath            string   `json:"repository_path"`
-	Paths                     []string `json:"paths"`
-	ExpectedStatusSnapshotID  string   `json:"expected_status_snapshot_id"`
-	ExpectedIndexSnapshotID   string   `json:"expected_index_snapshot_id"`
+	RepositoryPath           string   `json:"repository_path"`
+	Paths                    []string `json:"paths"`
+	ExpectedStatusSnapshotID string   `json:"expected_status_snapshot_id"`
+	ExpectedIndexSnapshotID  string   `json:"expected_index_snapshot_id"`
 }
 
 // GitMutationResult returns the authoritative status after a Git mutation.
@@ -105,26 +105,26 @@ type GitMutationResult struct {
 // selected path. The expected diff snapshot must match immediately before the
 // destructive operation.
 type DiscardGitChangesRequest struct {
-	RepositoryPath          string `json:"repository_path"`
-	Path                    string `json:"path"`
-	ExpectedDiffSnapshotID  string `json:"expected_diff_snapshot_id"`
+	RepositoryPath         string `json:"repository_path"`
+	Path                   string `json:"path"`
+	ExpectedDiffSnapshotID string `json:"expected_diff_snapshot_id"`
 }
 
 // CommitGitChangesRequest creates a commit from the current index only.
 type CommitGitChangesRequest struct {
-	RepositoryPath            string `json:"repository_path"`
-	Message                   string `json:"message"`
-	ExpectedIndexSnapshotID   string `json:"expected_index_snapshot_id"`
+	RepositoryPath          string `json:"repository_path"`
+	Message                 string `json:"message"`
+	ExpectedIndexSnapshotID string `json:"expected_index_snapshot_id"`
 }
 
 // ResetSoftGitCommitRequest moves the current branch back one commit with
 // --soft, preserving the index and working tree. Snapshot values guard against
 // applying the operation to a repository state different from the one reviewed.
 type ResetSoftGitCommitRequest struct {
-	RepositoryPath            string `json:"repository_path"`
-	ExpectedHeadCommitSHA     string `json:"expected_head_commit_sha"`
-	ExpectedStatusSnapshotID  string `json:"expected_status_snapshot_id"`
-	ExpectedIndexSnapshotID   string `json:"expected_index_snapshot_id"`
+	RepositoryPath           string `json:"repository_path"`
+	ExpectedHeadCommitSHA    string `json:"expected_head_commit_sha"`
+	ExpectedStatusSnapshotID string `json:"expected_status_snapshot_id"`
+	ExpectedIndexSnapshotID  string `json:"expected_index_snapshot_id"`
 }
 
 // GitCommitResult identifies the new commit and includes the refreshed status.
@@ -133,7 +133,7 @@ type GitCommitResult struct {
 	CommitSHA      string    `json:"commit_sha"`
 	Status         GitStatus `json:"status"`
 }
- 
+
 // ListGitBranchesRequest lists local and remote refs for one workspace repository.
 type ListGitBranchesRequest struct {
 	RepositoryPath string `json:"repository_path"`
@@ -150,25 +150,25 @@ type GitBranch struct {
 }
 
 type ListGitBranchesResult struct {
-	RepositoryPath string       `json:"repository_path"`
-	LocalBranches  []GitBranch  `json:"local_branches"`
-	RemoteBranches []GitBranch  `json:"remote_branches"`
-	Truncated      bool         `json:"truncated,omitempty"`
+	RepositoryPath string      `json:"repository_path"`
+	LocalBranches  []GitBranch `json:"local_branches"`
+	RemoteBranches []GitBranch `json:"remote_branches"`
+	Truncated      bool        `json:"truncated,omitempty"`
 }
 
 type CreateGitBranchRequest struct {
-	RepositoryPath       string `json:"repository_path"`
-	BranchName           string `json:"branch_name"`
+	RepositoryPath        string `json:"repository_path"`
+	BranchName            string `json:"branch_name"`
 	ExpectedHeadCommitSHA string `json:"expected_head_commit_sha"`
 }
 
 type SwitchGitBranchRequest struct {
-	RepositoryPath          string `json:"repository_path"`
-	BranchName              string `json:"branch_name"`
-	ExpectedHeadCommitSHA   string `json:"expected_head_commit_sha"`
+	RepositoryPath           string `json:"repository_path"`
+	BranchName               string `json:"branch_name"`
+	ExpectedHeadCommitSHA    string `json:"expected_head_commit_sha"`
 	ExpectedStatusSnapshotID string `json:"expected_status_snapshot_id"`
 	ExpectedIndexSnapshotID  string `json:"expected_index_snapshot_id"`
-	ConfirmDirty            bool   `json:"confirm_dirty,omitempty"`
+	ConfirmDirty             bool   `json:"confirm_dirty,omitempty"`
 }
 
 type GitBranchMutationResult struct {
@@ -199,4 +199,3 @@ type ListGitHistoryResult struct {
 	NextCursor     string             `json:"next_cursor,omitempty"`
 	HasMore        bool               `json:"has_more,omitempty"`
 }
-

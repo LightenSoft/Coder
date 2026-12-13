@@ -137,9 +137,9 @@ func TestSwitchBranchRequiresDirtyConfirmationAndNeverOverwritesChanges(t *testi
 	}
 	request := engine.SwitchGitBranchRequest{
 		RepositoryPath: ".", BranchName: "target",
-		ExpectedHeadCommitSHA: before.HeadCommitSHA,
+		ExpectedHeadCommitSHA:    before.HeadCommitSHA,
 		ExpectedStatusSnapshotID: before.StatusSnapshotID,
-		ExpectedIndexSnapshotID: before.IndexSnapshotID,
+		ExpectedIndexSnapshotID:  before.IndexSnapshotID,
 	}
 	_, err = service.SwitchBranch(context.Background(), request)
 	if !engine.IsCode(err, engine.CodeFailedPrecondition) {
@@ -171,9 +171,9 @@ func TestSwitchBranchRejectsStaleSnapshotsAndSwitchesCleanWorktree(t *testing.T)
 	}
 	request := engine.SwitchGitBranchRequest{
 		RepositoryPath: ".", BranchName: "feature/clean",
-		ExpectedHeadCommitSHA: before.HeadCommitSHA,
+		ExpectedHeadCommitSHA:    before.HeadCommitSHA,
 		ExpectedStatusSnapshotID: before.StatusSnapshotID,
-		ExpectedIndexSnapshotID: before.IndexSnapshotID,
+		ExpectedIndexSnapshotID:  before.IndexSnapshotID,
 	}
 	switched, err := service.SwitchBranch(context.Background(), request)
 	if err != nil {

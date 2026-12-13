@@ -14,8 +14,8 @@ import (
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/commandsafety"
 	"github.com/ubpat16/coder/internal/config"
-	"github.com/ubpat16/coder/internal/executil"
 	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/executil"
 	"github.com/ubpat16/coder/internal/gitservice"
 	"github.com/ubpat16/coder/internal/session"
 	sshclient "github.com/ubpat16/coder/internal/ssh"
@@ -154,9 +154,18 @@ func (r *Registry) addReadTools(agent *agentic.Agent) error {
 		defer r.release()
 		return r.gitService.GetDiff(ctx, engine.GetGitDiffRequest{
 			RepositoryPath: in.RepositoryPath,
-			Path: in.Path,
-			Staged: in.Staged,
+			Path:           in.Path,
+			Staged:         in.Staged,
 		})
+	}); err != nil {
+		return err
+	}
+	if err := addAuto(agent, "suggest_terminal_handoff", "Propose one command for the user to review and optionally place into an interactive terminal. This tool never executes commands or accesses a PTY. command must be a single line. working_directory must be an existing directory inside the active workspace.", func(ctx context.Context, in terminalHandoffInput) (terminalHandoffOutput, error) {
+		if err := r.acquire(ctx); err != nil {
+			return terminalHandoffOutput{}, err
+		}
+		defer r.release()
+		return r.suggestTerminalHandoff(ctx, in)
 	}); err != nil {
 		return err
 	}

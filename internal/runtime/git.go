@@ -36,7 +36,6 @@ func (s *engineService) GetGitDiff(ctx context.Context, request engine.GetGitDif
 	return s.runtime.GitService.GetDiff(ctx, request)
 }
 
-
 func (s *engineService) StageGitPaths(ctx context.Context, request engine.MutateGitPathsRequest) (engine.GitMutationResult, error) {
 	if err := s.requireReady(ctx); err != nil {
 		return engine.GitMutationResult{}, err
@@ -86,7 +85,6 @@ func (s *engineService) ResetSoftGitCommit(ctx context.Context, request engine.R
 	}
 	return s.runtime.GitService.ResetLastCommitSoft(ctx, request)
 }
-
 
 func (s *engineService) ListGitBranches(ctx context.Context, request engine.ListGitBranchesRequest) (engine.ListGitBranchesResult, error) {
 	if err := s.requireReady(ctx); err != nil {

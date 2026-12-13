@@ -25,14 +25,14 @@ import (
 )
 
 const (
-	maxRepositoryCount     = 128
-	maxRepositoryWalkDirs  = 20000
-	maxRepositoryWalkDepth = 16
-	maxStatusOutputBytes   = 2 << 20
-	maxStatusFileEntries   = 2000
-	maxDiffOutputBytes     = 1 << 20
-	maxGitErrorBytes       = 8 << 10
-	maxGitMutationPaths    = 100
+	maxRepositoryCount       = 128
+	maxRepositoryWalkDirs    = 20000
+	maxRepositoryWalkDepth   = 16
+	maxStatusOutputBytes     = 2 << 20
+	maxStatusFileEntries     = 2000
+	maxDiffOutputBytes       = 1 << 20
+	maxGitErrorBytes         = 8 << 10
+	maxGitMutationPaths      = 100
 	maxGitCommitMessageBytes = 64 << 10
 	maxDiscardSnapshotBytes  = 32 << 20
 )
@@ -534,9 +534,9 @@ func (s *Service) DiscardChanges(ctx context.Context, request engine.DiscardGitC
 		return engine.GitMutationResult{}, engine.NewServiceError(engine.CodeFailedPrecondition, "the file changed after the discard preview; refresh and review the diff again", true, nil)
 	}
 
-	arguments := []string{"restore", "--worktree", "--", ":(literal)"+relativePath}
+	arguments := []string{"restore", "--worktree", "--", ":(literal)" + relativePath}
 	if selected.Untracked {
-		arguments = []string{"clean", "-f", "--", ":(literal)"+relativePath}
+		arguments = []string{"clean", "-f", "--", ":(literal)" + relativePath}
 	}
 	if _, _, err := s.runGit(ctx, root, maxGitErrorBytes, arguments...); err != nil {
 		return engine.GitMutationResult{}, err
@@ -1096,7 +1096,7 @@ func parseStatus(output []byte, truncated bool) engine.GitStatus {
 func parseStatusRecord(record string) (engine.GitFileStatus, bool, bool) {
 	if strings.HasPrefix(record, "? ") {
 		return engine.GitFileStatus{
-			Path: strings.ToValidUTF8(strings.TrimPrefix(record, "? "), "�"),
+			Path:        strings.ToValidUTF8(strings.TrimPrefix(record, "? "), "�"),
 			IndexStatus: "?", WorktreeStatus: "?", Untracked: true,
 		}, false, true
 	}
@@ -1123,7 +1123,7 @@ func parseStatusRecord(record string) (engine.GitFileStatus, bool, bool) {
 		WorktreeStatus: string(y),
 		Staged:         x != '.',
 		Unstaged:       y != '.',
-		Conflicted:     x == 'U' || y == 'U' || string(x)+string(y) == "DD" ||
+		Conflicted: x == 'U' || y == 'U' || string(x)+string(y) == "DD" ||
 			string(x)+string(y) == "AU" || string(x)+string(y) == "UD" ||
 			string(x)+string(y) == "UA" || string(x)+string(y) == "DU" ||
 			string(x)+string(y) == "AA" || string(x)+string(y) == "UU",

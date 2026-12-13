@@ -71,6 +71,14 @@ type EngineService interface {
 	// GetOperation returns the latest authoritative operation snapshot.
 	GetOperation(ctx context.Context, request GetOperationRequest) (Operation, error)
 
+	// ListOperations returns the newest bounded task snapshots in this workspace.
+	// A SessionID filter limits the result to one durable conversation.
+	ListOperations(ctx context.Context, request ListOperationsRequest) (ListOperationsResult, error)
+
+	// PreviewTerminalOutput redacts and bounds text explicitly provided by the user.
+	// The engine never reads terminal buffers or PTY output itself.
+	PreviewTerminalOutput(ctx context.Context, request PreviewTerminalOutputRequest) (PreviewTerminalOutputResult, error)
+
 	// ListPendingApprovals returns the currently unresolved approvals for an
 	// operation. Hosts use it to recover after an event cursor expires.
 	ListPendingApprovals(ctx context.Context, request ListPendingApprovalsRequest) ([]Approval, error)
