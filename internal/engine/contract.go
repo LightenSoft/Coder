@@ -170,6 +170,19 @@ type EngineService interface {
 	// index and working tree, guarded by HEAD, status and index snapshots.
 	ResetSoftGitCommit(ctx context.Context, request ResetSoftGitCommitRequest) (GitMutationResult, error)
 
+	// ListGitBranches returns bounded local/remote refs for a workspace repository.
+	ListGitBranches(ctx context.Context, request ListGitBranchesRequest) (ListGitBranchesResult, error)
+
+	// CreateGitBranch creates a local branch at the reviewed current HEAD.
+	CreateGitBranch(ctx context.Context, request CreateGitBranchRequest) (GitBranchMutationResult, error)
+
+	// SwitchGitBranch switches to an existing local branch without forcing or
+	// discarding changes. Dirty worktree state requires explicit confirmation.
+	SwitchGitBranch(ctx context.Context, request SwitchGitBranchRequest) (GitBranchMutationResult, error)
+
+	// ListGitHistory returns bounded commit summaries using a stable snapshot cursor.
+	ListGitHistory(ctx context.Context, request ListGitHistoryRequest) (ListGitHistoryResult, error)
+
 	// Close stops accepting requests, cancels active operations, waits for
 	// owned work to settle subject to ctx, and releases process resources.
 	// It is safe to call more than once.

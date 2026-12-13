@@ -86,3 +86,44 @@ func (s *engineService) ResetSoftGitCommit(ctx context.Context, request engine.R
 	}
 	return s.runtime.GitService.ResetLastCommitSoft(ctx, request)
 }
+
+
+func (s *engineService) ListGitBranches(ctx context.Context, request engine.ListGitBranchesRequest) (engine.ListGitBranchesResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.ListGitBranchesResult{}, err
+	}
+	if s.runtime == nil || s.runtime.GitService == nil {
+		return engine.ListGitBranchesResult{}, engine.NewServiceError(engine.CodeUnavailable, "Git service is unavailable", true, nil)
+	}
+	return s.runtime.GitService.ListBranches(ctx, request)
+}
+
+func (s *engineService) CreateGitBranch(ctx context.Context, request engine.CreateGitBranchRequest) (engine.GitBranchMutationResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.GitBranchMutationResult{}, err
+	}
+	if s.runtime == nil || s.runtime.GitService == nil {
+		return engine.GitBranchMutationResult{}, engine.NewServiceError(engine.CodeUnavailable, "Git service is unavailable", true, nil)
+	}
+	return s.runtime.GitService.CreateBranch(ctx, request)
+}
+
+func (s *engineService) SwitchGitBranch(ctx context.Context, request engine.SwitchGitBranchRequest) (engine.GitBranchMutationResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.GitBranchMutationResult{}, err
+	}
+	if s.runtime == nil || s.runtime.GitService == nil {
+		return engine.GitBranchMutationResult{}, engine.NewServiceError(engine.CodeUnavailable, "Git service is unavailable", true, nil)
+	}
+	return s.runtime.GitService.SwitchBranch(ctx, request)
+}
+
+func (s *engineService) ListGitHistory(ctx context.Context, request engine.ListGitHistoryRequest) (engine.ListGitHistoryResult, error) {
+	if err := s.requireReady(ctx); err != nil {
+		return engine.ListGitHistoryResult{}, err
+	}
+	if s.runtime == nil || s.runtime.GitService == nil {
+		return engine.ListGitHistoryResult{}, engine.NewServiceError(engine.CodeUnavailable, "Git service is unavailable", true, nil)
+	}
+	return s.runtime.GitService.ListHistory(ctx, request)
+}
