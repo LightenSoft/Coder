@@ -252,7 +252,7 @@ func TestGitHistoryCursorIsBoundToRepositoryPath(t *testing.T) {
 	root := t.TempDir()
 	initTestRepository(t, root)
 	head := commitGitFile(t, root, "one.txt", "one\n", "first")
-	if _, err := decodeGitHistoryCursor(encodeGitHistoryCursor(".", head, 0), "nested"); err == nil {
+	if _, _, err := decodeGitHistoryCursor(encodeGitHistoryCursor(".", head, 0), "nested"); err == nil {
 		t.Fatal("history cursor must not be reusable for another repository")
 	}
 }
