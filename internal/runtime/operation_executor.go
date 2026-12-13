@@ -601,11 +601,11 @@ func mapActivityEvent(value activityevents.Event) (engine.Event, bool) {
 		return engine.Event{
 			Type: engine.EventTerminalHandoffProposed,
 			Handoff: &engine.TerminalHandoffProposal{
-				ID: value.Handoff.CallID,
-				CallID: value.Handoff.CallID,
-				Command: value.Handoff.Command,
+				ID:               value.Handoff.CallID,
+				CallID:           value.Handoff.CallID,
+				Command:          value.Handoff.Command,
 				WorkingDirectory: value.Handoff.WorkingDirectory,
-				CreatedAt: value.Handoff.At,
+				CreatedAt:        value.Handoff.At,
 			},
 		}, true
 	}
