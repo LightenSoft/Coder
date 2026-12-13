@@ -14,8 +14,8 @@ import (
 	"github.com/ubpat16/coder/internal/approval"
 	"github.com/ubpat16/coder/internal/commandsafety"
 	"github.com/ubpat16/coder/internal/config"
-	"github.com/ubpat16/coder/internal/executil"
 	"github.com/ubpat16/coder/internal/engine"
+	"github.com/ubpat16/coder/internal/executil"
 	"github.com/ubpat16/coder/internal/gitservice"
 	"github.com/ubpat16/coder/internal/session"
 	sshclient "github.com/ubpat16/coder/internal/ssh"
@@ -154,8 +154,8 @@ func (r *Registry) addReadTools(agent *agentic.Agent) error {
 		defer r.release()
 		return r.gitService.GetDiff(ctx, engine.GetGitDiffRequest{
 			RepositoryPath: in.RepositoryPath,
-			Path: in.Path,
-			Staged: in.Staged,
+			Path:           in.Path,
+			Staged:         in.Staged,
 		})
 	}); err != nil {
 		return err
