@@ -154,7 +154,9 @@ func TestEngineServicePreviewsOnlyBoundedRedactedTerminalOutput(t *testing.T) {
 	got, err := service.PreviewTerminalOutput(context.Background(), engine.PreviewTerminalOutputRequest{
 		Text: "{\"password\":\"sensitive value\",\"status\":\"failed\"}",
 	})
-	if err != nil { t.Fatalf("PreviewTerminalOutput() error = %v", err) }
+	if err != nil {
+		t.Fatalf("PreviewTerminalOutput() error = %v", err)
+	}
 	if strings.Contains(got.Preview, "sensitive value") || !strings.Contains(got.Preview, "[REDACTED]") {
 		t.Fatalf("preview leaked sensitive text: %#v", got)
 	}
