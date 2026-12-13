@@ -1420,6 +1420,10 @@ func cloneEvent(event Event) Event {
 		value := *event.ToolOutput
 		event.ToolOutput = &value
 	}
+	if event.Handoff != nil {
+		value := *event.Handoff
+		event.Handoff = &value
+	}
 	if event.Approval != nil {
 		value := *event.Approval
 		event.Approval = &value
