@@ -23,14 +23,24 @@ const (
 	EventExecutionFinished EventType = "execution_finished"
 	EventCompleted         EventType = "completed"
 	EventFailed            EventType = "failed"
-	EventSuspended         EventType = "suspended"
-	EventGap               EventType = "event_gap"
+	EventSuspended               EventType = "suspended"
+	EventTerminalHandoffProposed EventType = "terminal_handoff_proposed"
+	EventGap                     EventType = "event_gap"
 )
 
 const maxPayloadRunes = 6000
 
 // Event describes a tool handler lifecycle transition. CallID correlates the
 // event with the model-emitted tool call without adding it to chat history.
+// TerminalHandoffProposal is a structured, non-executing request for the host
+// to let the user review a command before placing it in an interactive PTY.
+type TerminalHandoffProposal struct {
+	CallID           string
+	Command          string
+	WorkingDirectory string
+	At               time.Time
+}
+
 type Event struct {
 	Type      EventType
 	SessionID string
@@ -40,6 +50,7 @@ type Event struct {
 	Arguments string
 	Result    string
 	Output    string
+	Handoff   *TerminalHandoffProposal
 	Error     string
 	Succeeded bool
 	At        time.Time

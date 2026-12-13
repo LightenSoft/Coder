@@ -338,6 +338,16 @@ const (
 	ToolActivitySuspended         ToolActivityState = "suspended"
 )
 
+// TerminalHandoffProposal is a validated command suggestion. It is never executable
+// until the user reviews it and explicitly places it in an interactive terminal.
+type TerminalHandoffProposal struct {
+	ID               string    `json:"id"`
+	CallID           string    `json:"call_id"`
+	Command          string    `json:"command"`
+	WorkingDirectory string    `json:"working_directory"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
 // ToolOutputDelta is a redacted, bounded incremental output segment for one tool call.
 type ToolOutputDelta struct {
 	CallID     string    `json:"call_id"`
@@ -481,7 +491,8 @@ const (
 	EventNarrationDelta       EventType = "narration.delta"
 	EventToolActivity         EventType = "tool.activity"
 	EventToolResultCommitted  EventType = "tool.result_committed"
-	EventToolOutputDelta      EventType = "tool.output.delta"
+	EventToolOutputDelta       EventType = "tool.output.delta"
+	EventTerminalHandoffProposed EventType = "terminal.handoff.proposed"
 	EventExecutionProgress    EventType = "execution.progress"
 	EventObservationGap       EventType = "observation.gap"
 	EventApprovalRequested    EventType = "approval.requested"
@@ -508,7 +519,8 @@ type Event struct {
 
 	Text       *TextDelta        `json:"text,omitempty"`
 	Tool       *ToolActivity     `json:"tool,omitempty"`
-	ToolOutput *ToolOutputDelta `json:"tool_output,omitempty"`
+	ToolOutput *ToolOutputDelta          `json:"tool_output,omitempty"`
+	Handoff    *TerminalHandoffProposal `json:"handoff,omitempty"`
 	Approval  *Approval               `json:"approval,omitempty"`
 	Plan      *PlanUpdate             `json:"plan,omitempty"`
 	Progress  *ExecutionProgress      `json:"progress,omitempty"`

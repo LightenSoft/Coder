@@ -594,6 +594,21 @@ func mapAgentStreamEvent(
 }
 
 func mapActivityEvent(value activityevents.Event) (engine.Event, bool) {
+	if value.Type == activityevents.EventTerminalHandoffProposed {
+		if value.Handoff == nil || value.Handoff.CallID == "" {
+			return engine.Event{}, false
+		}
+		return engine.Event{
+			Type: engine.EventTerminalHandoffProposed,
+			Handoff: &engine.TerminalHandoffProposal{
+				ID: value.Handoff.CallID,
+				CallID: value.Handoff.CallID,
+				Command: value.Handoff.Command,
+				WorkingDirectory: value.Handoff.WorkingDirectory,
+				CreatedAt: value.Handoff.At,
+			},
+		}, true
+	}
 	if value.Type == activityevents.EventGap {
 		return engine.Event{
 			Type: engine.EventObservationGap,
