@@ -56,22 +56,22 @@ func (r *Registry) suggestTerminalHandoff(ctx context.Context, input terminalHan
 
 	now := time.Now().UTC()
 	r.activity.Publish(ctx, activityevents.Event{
-		Type: activityevents.EventTerminalHandoffProposed,
+		Type:      activityevents.EventTerminalHandoffProposed,
 		SessionID: sessionID,
-		CallID: call.ID,
-		Name: "suggest_terminal_handoff",
+		CallID:    call.ID,
+		Name:      "suggest_terminal_handoff",
 		Handoff: &activityevents.TerminalHandoffProposal{
-			CallID: call.ID,
-			Command: command,
+			CallID:           call.ID,
+			Command:          command,
 			WorkingDirectory: workingDirectory,
-			At: now,
+			At:               now,
 		},
 		At: now,
 	})
 	return terminalHandoffOutput{
-		ProposalID: call.ID,
+		ProposalID:       call.ID,
 		WorkingDirectory: workingDirectory,
-		Message: "The command was proposed for user review. It has not been executed.",
+		Message:          "The command was proposed for user review. It has not been executed.",
 	}, nil
 }
 
