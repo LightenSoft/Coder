@@ -574,6 +574,39 @@ func (d *controlDispatcher) dispatchWithContext(ctx context.Context, request pro
 		value, err := d.service.ResetSoftGitCommit(ctx, params)
 		return engineDispatchResult(value, err)
 
+
+	case "git.branches.list":
+		var params engine.ListGitBranchesRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.branches.list parameters are invalid", false)
+		}
+		value, err := d.service.ListGitBranches(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "git.branch.create":
+		var params engine.CreateGitBranchRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.branch.create parameters are invalid", false)
+		}
+		value, err := d.service.CreateGitBranch(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "git.branch.switch":
+		var params engine.SwitchGitBranchRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.branch.switch parameters are invalid", false)
+		}
+		value, err := d.service.SwitchGitBranch(ctx, params)
+		return engineDispatchResult(value, err)
+
+	case "git.history.list":
+		var params engine.ListGitHistoryRequest
+		if err := decodeControlParams(request.Params, &params); err != nil {
+			return fail("invalid_argument", "git.history.list parameters are invalid", false)
+		}
+		value, err := d.service.ListGitHistory(ctx, params)
+		return engineDispatchResult(value, err)
+
 	case "operations.events.subscribe":
 		var params struct {
 			OperationID   string  `json:"operation_id"`

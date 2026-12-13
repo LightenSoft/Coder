@@ -105,6 +105,19 @@ func (*contractFake) CommitGitChanges(context.Context, CommitGitChangesRequest) 
 func (*contractFake) ResetSoftGitCommit(context.Context, ResetSoftGitCommitRequest) (GitMutationResult, error) {
 	return GitMutationResult{}, nil
 }
+
+func (*contractFake) ListGitBranches(context.Context, ListGitBranchesRequest) (ListGitBranchesResult, error) {
+	return ListGitBranchesResult{}, nil
+}
+func (*contractFake) CreateGitBranch(context.Context, CreateGitBranchRequest) (GitBranchMutationResult, error) {
+	return GitBranchMutationResult{}, nil
+}
+func (*contractFake) SwitchGitBranch(context.Context, SwitchGitBranchRequest) (GitBranchMutationResult, error) {
+	return GitBranchMutationResult{}, nil
+}
+func (*contractFake) ListGitHistory(context.Context, ListGitHistoryRequest) (ListGitHistoryResult, error) {
+	return ListGitHistoryResult{}, nil
+}
 func (*contractFake) RespondToApproval(context.Context, ApprovalResponse) error { return nil }
 func (*contractFake) Close(context.Context) error                               { return nil }
 

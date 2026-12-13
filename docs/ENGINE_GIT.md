@@ -63,6 +63,56 @@ that resolve outside the selected repository or workspace.
   contents within its snapshot limit. The UI must keep discard disabled when
   no snapshot token is returned.
 
+
+## Branches and history
+
+The Source Control host can inspect local/remote branch refs and recent commit
+history through the same workspace-scoped Git service:
+
+| Method | Request | Result |
+| --- | --- | --- |
+| git.branches.list | repository_path | Bounded local and remote branch names, commit IDs, upstreams and current marker |
+| git.branch.create | repository_path, branch_name, expected_head_commit_sha | Creates a local branch at the reviewed HEAD without switching the worktree |
+| git.branch.switch | repository_path, branch_name, expected HEAD/status/index snapshots, confirm_dirty | Switches to an existing local branch and returns fresh status |
+| git.history.list | repository_path, optional limit and cursor | Stable, paginated commit summaries with bounded changed-file previews |
+
+Branch names are validated by `git check-ref-format --branch` and are always
+passed as individual arguments. Remote refs are informational; the initial
+workflow does not fetch, pull, push, delete branches, or implicitly create a
+tracking branch from a remote ref.
+
+Branch creation requires the exact HEAD SHA shown by the status snapshot.
+It does not change the current branch or working tree. A duplicate local branch
+is rejected.
+
+Branch switching requires current HEAD, porcelain status and index snapshots.
+If the working tree or index contains changes, the caller must first display
+those files and obtain explicit confirmation. A confirmation is not permission
+to overwrite: the service uses ordinary `git switch` with no force/discard
+option. Git refuses a switch that would overwrite local changes, and the service
+returns the failure without retrying or cleaning the working tree. Switching is
+blocked while a merge/rebase/cherry-pick/revert/bisect operation is active or
+conflicts remain unresolved. The host must also block switching while editor
+buffers are dirty; Git status cannot detect unsaved in-memory editor content.
+
+History pages are bounded to 50 commits and the default page size is 20.
+The first page captures the current HEAD; the opaque cursor carries that pinned
+commit and the next offset, and is bound to the repository path. Later pages
+remain anchored to that snapshot if new commits are added, but fail with a
+refresh-required error if the captured HEAD is no longer an ancestor of the
+current HEAD. Cursors are not authorization tokens. Each commit includes
+bounded author/date/subject metadata and up to 12 changed paths; commit messages,
+patch contents and arbitrary object data are not returned. Output, page offsets,
+field lengths and changed-file summaries are capped.
+
+Conflicts are presented from the existing porcelain-v2 status. The host shows
+the active Git operation and conflicted paths, lets the user inspect the
+corresponding diff/editor content, and refreshes status after the user resolves
+and stages files. The engine does not auto-resolve conflicts or silently
+continue/abort an in-progress merge/rebase. Existing stage operations may be
+used for an explicitly reviewed resolution; commit remains blocked while
+conflicted entries remain.
+
 ## Agent tools
 
 The Agent registry exposes the shared read-only service through:

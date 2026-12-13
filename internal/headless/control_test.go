@@ -41,3 +41,20 @@ func TestControlCapabilitiesIncludeUsageReportingMethods(t *testing.T) {
 		}
 	}
 }
+
+func TestControlCapabilitiesIncludeGitBranchAndHistoryMethods(t *testing.T) {
+	available := make(map[string]struct{}, len(controlCapabilities))
+	for _, capability := range controlCapabilities {
+		available[capability] = struct{}{}
+	}
+	for _, capability := range []string{
+		"git.branches.list",
+		"git.branch.create",
+		"git.branch.switch",
+		"git.history.list",
+	} {
+		if _, ok := available[capability]; !ok {
+			t.Errorf("control capabilities do not include %q", capability)
+		}
+	}
+}

@@ -53,6 +53,10 @@ var controlCapabilities = []string{
 	"git.discard",
 	"git.commit",
 	"git.reset.soft",
+	"git.branches.list",
+	"git.branch.create",
+	"git.branch.switch",
+	"git.history.list",
 }
 
 // serveControlProtocol owns process stdin/stdout after the bootstrap readiness

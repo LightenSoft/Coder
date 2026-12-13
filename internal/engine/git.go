@@ -133,3 +133,70 @@ type GitCommitResult struct {
 	CommitSHA      string    `json:"commit_sha"`
 	Status         GitStatus `json:"status"`
 }
+ 
+// ListGitBranchesRequest lists local and remote refs for one workspace repository.
+type ListGitBranchesRequest struct {
+	RepositoryPath string `json:"repository_path"`
+}
+
+// GitBranch is a safe, bounded branch summary. Remote branches are informational
+// and cannot be switched to until a matching local branch exists.
+type GitBranch struct {
+	Name      string `json:"name"`
+	CommitSHA string `json:"commit_sha,omitempty"`
+	Upstream  string `json:"upstream,omitempty"`
+	Current   bool   `json:"current,omitempty"`
+	Remote    bool   `json:"remote,omitempty"`
+}
+
+type ListGitBranchesResult struct {
+	RepositoryPath string       `json:"repository_path"`
+	LocalBranches  []GitBranch  `json:"local_branches"`
+	RemoteBranches []GitBranch  `json:"remote_branches"`
+	Truncated      bool         `json:"truncated,omitempty"`
+}
+
+type CreateGitBranchRequest struct {
+	RepositoryPath       string `json:"repository_path"`
+	BranchName           string `json:"branch_name"`
+	ExpectedHeadCommitSHA string `json:"expected_head_commit_sha"`
+}
+
+type SwitchGitBranchRequest struct {
+	RepositoryPath          string `json:"repository_path"`
+	BranchName              string `json:"branch_name"`
+	ExpectedHeadCommitSHA   string `json:"expected_head_commit_sha"`
+	ExpectedStatusSnapshotID string `json:"expected_status_snapshot_id"`
+	ExpectedIndexSnapshotID  string `json:"expected_index_snapshot_id"`
+	ConfirmDirty            bool   `json:"confirm_dirty,omitempty"`
+}
+
+type GitBranchMutationResult struct {
+	RepositoryPath string    `json:"repository_path"`
+	Status         GitStatus `json:"status"`
+}
+
+type ListGitHistoryRequest struct {
+	RepositoryPath string `json:"repository_path"`
+	Limit          int    `json:"limit,omitempty"`
+	Cursor         string `json:"cursor,omitempty"`
+}
+
+type GitCommitSummary struct {
+	SHA            string   `json:"sha"`
+	ShortSHA       string   `json:"short_sha"`
+	Author         string   `json:"author"`
+	AuthoredAt     string   `json:"authored_at"`
+	Subject        string   `json:"subject"`
+	ChangedFiles   int      `json:"changed_files"`
+	Files          []string `json:"files"`
+	FilesTruncated bool     `json:"files_truncated,omitempty"`
+}
+
+type ListGitHistoryResult struct {
+	RepositoryPath string             `json:"repository_path"`
+	Commits        []GitCommitSummary `json:"commits"`
+	NextCursor     string             `json:"next_cursor,omitempty"`
+	HasMore        bool               `json:"has_more,omitempty"`
+}
+
