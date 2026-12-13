@@ -13,13 +13,13 @@ import (
 )
 
 const (
-	maxGitBranches             = 256
-	maxGitBranchOutputBytes    = 128 << 10
-	maxGitHistoryPageSize      = 50
-	maxGitHistoryOutputBytes   = 256 << 10
-	maxGitHistoryFileBytes     = 64 << 10
+	maxGitBranches              = 256
+	maxGitBranchOutputBytes     = 128 << 10
+	maxGitHistoryPageSize       = 50
+	maxGitHistoryOutputBytes    = 256 << 10
+	maxGitHistoryFileBytes      = 64 << 10
 	maxGitHistoryFilesPerCommit = 12
-	maxGitHistoryCursorOffset  = 100000
+	maxGitHistoryCursorOffset   = 100000
 )
 
 // ListBranches returns local and remote refs without contacting a remote.
@@ -74,10 +74,10 @@ func (s *Service) listBranchesLocked(ctx context.Context, root, repositoryPath s
 			continue
 		}
 		branch := engine.GitBranch{
-			Name:     strings.ToValidUTF8(name, "�"),
+			Name:      strings.ToValidUTF8(name, "�"),
 			CommitSHA: strings.TrimSpace(fields[2]),
-			Upstream: strings.ToValidUTF8(strings.TrimSpace(fields[3]), "�"),
-			Current:  strings.TrimSpace(fields[4]) == "*",
+			Upstream:  strings.ToValidUTF8(strings.TrimSpace(fields[3]), "�"),
+			Current:   strings.TrimSpace(fields[4]) == "*",
 		}
 		if strings.HasPrefix(fullRef, "refs/remotes/") {
 			branch.Remote = true
@@ -371,12 +371,12 @@ func parseGitHistory(output []byte) ([]engine.GitCommitSummary, error) {
 			return nil, fmt.Errorf("history record has an invalid commit ID")
 		}
 		commits = append(commits, engine.GitCommitSummary{
-			SHA:       sha,
-			ShortSHA:  shortSHA,
-			Author:    truncateGitText(strings.ToValidUTF8(string(fields[2]), "�"), 128),
+			SHA:        sha,
+			ShortSHA:   shortSHA,
+			Author:     truncateGitText(strings.ToValidUTF8(string(fields[2]), "�"), 128),
 			AuthoredAt: strings.TrimSpace(string(fields[3])),
-			Subject:   truncateGitText(strings.ToValidUTF8(strings.TrimSpace(string(fields[4])), "�"), 512),
-			Files:     make([]string, 0),
+			Subject:    truncateGitText(strings.ToValidUTF8(strings.TrimSpace(string(fields[4])), "�"), 512),
+			Files:      make([]string, 0),
 		})
 	}
 	return commits, nil

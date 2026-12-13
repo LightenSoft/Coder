@@ -18,11 +18,11 @@ import (
 type EventType string
 
 const (
-	EventStarted           EventType = "started"
-	EventOutput            EventType = "output"
-	EventExecutionFinished EventType = "execution_finished"
-	EventCompleted         EventType = "completed"
-	EventFailed            EventType = "failed"
+	EventStarted                 EventType = "started"
+	EventOutput                  EventType = "output"
+	EventExecutionFinished       EventType = "execution_finished"
+	EventCompleted               EventType = "completed"
+	EventFailed                  EventType = "failed"
 	EventSuspended               EventType = "suspended"
 	EventTerminalHandoffProposed EventType = "terminal_handoff_proposed"
 	EventGap                     EventType = "event_gap"
@@ -208,9 +208,9 @@ func (b *Broker) Publish(ctx context.Context, event Event) {
 }
 
 var (
-	bearerPattern = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+`)
+	bearerPattern     = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+`)
 	jsonSecretPattern = regexp.MustCompile(`(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization|credential|private[_-]?key)"\s*:\s*")((?:\\.|[^"\\])*)("`)
-	secretPattern = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`)
+	secretPattern     = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`)
 )
 
 // FormatPayload produces a bounded, pretty JSON preview with common secret

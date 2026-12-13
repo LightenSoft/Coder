@@ -498,24 +498,24 @@ type OperationReconciliationSnapshot struct {
 type EventType string
 
 const (
-	EventAssistantDelta       EventType = "assistant.delta"
-	EventThinkingDelta        EventType = "thinking.delta"
-	EventNarrationDelta       EventType = "narration.delta"
-	EventToolActivity         EventType = "tool.activity"
-	EventToolResultCommitted  EventType = "tool.result_committed"
-	EventToolOutputDelta       EventType = "tool.output.delta"
+	EventAssistantDelta          EventType = "assistant.delta"
+	EventThinkingDelta           EventType = "thinking.delta"
+	EventNarrationDelta          EventType = "narration.delta"
+	EventToolActivity            EventType = "tool.activity"
+	EventToolResultCommitted     EventType = "tool.result_committed"
+	EventToolOutputDelta         EventType = "tool.output.delta"
 	EventTerminalHandoffProposed EventType = "terminal.handoff.proposed"
-	EventExecutionProgress    EventType = "execution.progress"
-	EventObservationGap       EventType = "observation.gap"
-	EventApprovalRequested    EventType = "approval.requested"
-	EventApprovalResolved     EventType = "approval.resolved"
-	EventPlanUpdated          EventType = "plan.updated"
-	EventOperationUpdated     EventType = "operation.updated"
-	EventOperationCompleted   EventType = "operation.completed"
-	EventOperationFailed      EventType = "operation.failed"
-	EventOperationCancelled   EventType = "operation.cancelled"
-	EventOperationInterrupted EventType = "operation.interrupted"
-	EventStreamOverflow       EventType = "stream.overflow" // Subscriber must refresh its operation snapshot.
+	EventExecutionProgress       EventType = "execution.progress"
+	EventObservationGap          EventType = "observation.gap"
+	EventApprovalRequested       EventType = "approval.requested"
+	EventApprovalResolved        EventType = "approval.resolved"
+	EventPlanUpdated             EventType = "plan.updated"
+	EventOperationUpdated        EventType = "operation.updated"
+	EventOperationCompleted      EventType = "operation.completed"
+	EventOperationFailed         EventType = "operation.failed"
+	EventOperationCancelled      EventType = "operation.cancelled"
+	EventOperationInterrupted    EventType = "operation.interrupted"
+	EventStreamOverflow          EventType = "stream.overflow" // Subscriber must refresh its operation snapshot.
 )
 
 // Event is a typed notification associated with one operation. Sequence is
@@ -529,14 +529,14 @@ type Event struct {
 	Type        EventType `json:"type"`
 	OccurredAt  time.Time `json:"occurred_at"`
 
-	Text       *TextDelta        `json:"text,omitempty"`
-	Tool       *ToolActivity     `json:"tool,omitempty"`
-	ToolOutput *ToolOutputDelta          `json:"tool_output,omitempty"`
+	Text       *TextDelta               `json:"text,omitempty"`
+	Tool       *ToolActivity            `json:"tool,omitempty"`
+	ToolOutput *ToolOutputDelta         `json:"tool_output,omitempty"`
 	Handoff    *TerminalHandoffProposal `json:"handoff,omitempty"`
-	Approval  *Approval               `json:"approval,omitempty"`
-	Plan      *PlanUpdate             `json:"plan,omitempty"`
-	Progress  *ExecutionProgress      `json:"progress,omitempty"`
-	Operation *OperationEventSnapshot `json:"operation,omitempty"`
+	Approval   *Approval                `json:"approval,omitempty"`
+	Plan       *PlanUpdate              `json:"plan,omitempty"`
+	Progress   *ExecutionProgress       `json:"progress,omitempty"`
+	Operation  *OperationEventSnapshot  `json:"operation,omitempty"`
 }
 
 // SubscribeOperationEventsRequest subscribes to one operation. Events with a
