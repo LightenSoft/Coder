@@ -555,9 +555,13 @@ func TestMapPlanEventReloadsCurrentDurableSnapshot(t *testing.T) {
 
 func TestSafeToolOutputStreamEventsAreRedactedAndBounded(t *testing.T) {
 	store, err := session.NewStore(t.TempDir(), "/workspace/project")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	sessionID, err := store.New("test-model")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	broker := activityevents.NewBroker()
 	secret := "password=split-secret-value"
 	agent := &fakeAgentRuntime{
@@ -574,7 +578,9 @@ func TestSafeToolOutputStreamEventsAreRedactedAndBounded(t *testing.T) {
 		context.Background(), engine.Operation{ID: "op_output", SessionID: sessionID}, "prompt",
 		func(event engine.Event) { events = append(events, event) },
 	)
-	if err != nil { t.Fatalf("ExecuteOperation() error = %v", err) }
+	if err != nil {
+		t.Fatalf("ExecuteOperation() error = %v", err)
+	}
 	var output strings.Builder
 	for _, event := range events {
 		if event.Type == engine.EventToolOutputDelta && event.ToolOutput != nil {
