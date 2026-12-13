@@ -567,6 +567,9 @@ func TestSafeToolOutputStreamEventsAreRedactedAndBounded(t *testing.T) {
 	agent := &fakeAgentRuntime{
 		stream: makeAgentStream(agentic.StreamEvent{Type: agentic.StreamEventDone, FinishReason: agentic.FinishReasonStop}),
 		beforeRun: func() {
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventStarted, SessionID: sessionID, CallID: "call-other", Name: "read_file", Attempt: 1})
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventOutput, SessionID: sessionID, CallID: "call-other", Output: "This output must not be forwarded.\n"})
+			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventExecutionFinished, SessionID: sessionID, CallID: "call-other", Name: "read_file"})
 			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventStarted, SessionID: sessionID, CallID: "call-output", Name: "run_command", Attempt: 1})
 			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventOutput, SessionID: sessionID, CallID: "call-output", Output: secret[:len(secret)-5]})
 			broker.Publish(context.Background(), activityevents.Event{Type: activityevents.EventOutput, SessionID: sessionID, CallID: "call-output", Output: secret[len(secret)-5:] + "\n"})
